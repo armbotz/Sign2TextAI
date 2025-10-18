@@ -12,6 +12,7 @@ from .utils.logging import get_logger
 from .video_io import probe_video, VideoReader
 from .mp_runner import init_models
 from .viz import write_overlay_video
+from .manifest import build_manifest, save_manifest
 
 
 def _cmd_inspect_config(args: argparse.Namespace) -> int:
@@ -82,6 +83,20 @@ def _cmd_smoke_mp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_build_manifest(args: argparse.Namespace) -> int:
+    logger = get_logger("asl_pipeline.cli", args.verbosity)
+    logger.info("Loading config: %s", args.config)
+    cfg = load_config(args.config)
+
+    labels_rel = cfg.paths.get('labels_csv')
+    data_root = cfg.data_root
+    manifest_df = build_manifest(cfg.split, data_root, labels_rel)
+    out_p = Path(args.out).resolve()
+    save_manifest(manifest_df, str(out_p))
+    print('Wrote manifest:', out_p)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="asl-pipeline")
     parser.add_argument("--verbosity", choices=["quiet", "info", "debug"], default="info")
@@ -106,6 +121,11 @@ def main(argv=None):
     sm.add_argument("--target-fps", type=float, default=None, help="Downsample to a target fps to speed up processing")
     sm.add_argument("--max-width", type=int, default=0, help="Resize frames to max width to speed up processing")
     sm.set_defaults(func=_cmd_smoke_mp)
+
+    bm = sub.add_parser("build-manifest", help="Build manifest CSV from label CSV according to config")
+    bm.add_argument("--config", required=True, help="Path to YAML config")
+    bm.add_argument("--out", required=True, help="Output manifest CSV path")
+    bm.set_defaults(func=_cmd_build_manifest)
 
     args = parser.parse_args(argv)
     if not hasattr(args, "func"):
