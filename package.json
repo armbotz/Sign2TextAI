@@ -1,0 +1,9 @@
+{
+  "name": "sign2textai-monorepo",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "tools/*"
+  ]
+}

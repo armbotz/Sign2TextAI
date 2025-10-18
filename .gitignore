@@ -1,0 +1,25 @@
+# Node and build
+node_modules/
+dist/
+build/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+env/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# macOS
+.DS_Store
+
+# Ignore everything under data/ but keep the .gitkeep if present
+data/**
+!data/.gitkeep
+
+# Ignore local environment files
+.env
+.env.*
