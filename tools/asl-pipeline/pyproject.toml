@@ -7,3 +7,15 @@ name = "asl-pipeline"
 version = "0.0.0"
 description = "ASL pipeline utilities (iteration scaffold)"
 authors = [ { name = "" } ]
+dependencies = [
+	"mediapipe",
+	"opencv-python",
+	"numpy",
+	"pandas",
+	"pyarrow",
+	"tqdm",
+	"pyyaml",
+	"decord; extra == 'decord'",
+	"pyav; extra == 'pyav'",
+	"polars; extra == 'polars'"
+]
