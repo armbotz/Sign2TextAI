@@ -10,12 +10,14 @@ from pathlib import Path
 from .config import load_config
 from .utils.logging import get_logger
 from .video_io import probe_video, VideoReader
+import pandas as pd
 from .mp_runner import init_models, run_on_frames
 from .viz import write_overlay_video
 from .manifest import build_manifest, save_manifest
 from .postproc import pack_frame_row
 from .writers import FrameWriter, SequenceWriter
 from .schema import frame_row_schema
+from .processors import run_manifest
 
 
 def _cmd_inspect_config(args: argparse.Namespace) -> int:
@@ -138,6 +140,23 @@ def _cmd_build_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_process_manifest(args: argparse.Namespace) -> int:
+    logger = get_logger("asl_pipeline.cli", args.verbosity)
+    cfg = load_config(args.config)
+    manifest_path = Path(args.manifest)
+    if not manifest_path.exists():
+        logger.error("Manifest not found: %s", manifest_path)
+        return 2
+    manifest_df = pd.read_csv(manifest_path)
+
+    out_base = args.out_base if args.out_base else cfg.paths.get('out_dir_resolved')
+
+    results = run_manifest(manifest_df, cfg, out_base, limit_videos=args.limit_videos,
+                           limit_segments_per_video=args.limit_segments_per_video, resume=args.resume)
+    print("Processed manifest. Results per video:", results)
+    return 0
+
+
 def _cmd_extract_one(args: argparse.Namespace) -> int:
     logger = get_logger("asl_pipeline.cli", args.verbosity)
     cfg = load_config(args.config)
@@ -184,19 +203,28 @@ def _cmd_extract_one(args: argparse.Namespace) -> int:
         # table name per-video
         table_name = f"frames_{cfg.split}"
         p = fw.write_frame(table_name, row)
-        logger.info("Wrote frame parquet row to %s", p)
+        if p:
+            logger.info("Wrote frame parquet row to %s", p)
+        else:
+            logger.debug("Buffered frame row for split=%s video=%s", cfg.split, video_name)
         # capture a sequence row from first frame
         if seq_row is None:
             seq_row = {'split': cfg.split, 'video_name': video_name, 'video_id': video_name,
                        'sentence_id': '', 'segment_idx': 0, 'start_s': start_s, 'end_s': end_s,
                        'norm': 'image'}
 
+    # flush any buffered frames to disk
+    fw.close()
+
     if seq_row is not None:
         s_p = sw.append_sequence(seq_row)
         logger.info("Appended sequence row to %s", s_p)
 
-    print("Extract-one complete. Frames wrote to:", frames_out_dir)
-    print("Sequence file:", sequences_path)
+    print("Extract-one complete. Frames written under:", frames_out_dir)
+    if seq_row is not None:
+        print("Sequence file:", s_p)
+    else:
+        print("No sequence row written")
     return 0
 
 
@@ -240,6 +268,16 @@ def main(argv=None):
     bm.add_argument("--config", required=True, help="Path to YAML config")
     bm.add_argument("--out", required=True, help="Output manifest CSV path")
     bm.set_defaults(func=_cmd_build_manifest)
+
+    pm = sub.add_parser("process-manifest", help="Process manifest rows by video (parallel)")
+    pm.add_argument("--config", required=True, help="Path to YAML config")
+    pm.add_argument("--manifest", required=True, help="Path to manifest CSV")
+    pm.add_argument("--out-base", required=False, help="Base output dir for keypoints (optional)")
+    pm.add_argument("--limit-videos", type=int, default=None)
+    pm.add_argument("--limit-segments-per-video", type=int, default=None)
+    pm.add_argument("--resume", action="store_true", help="Resume: skip DONE manifest rows and retry FAILED")
+    pm.set_defaults(func=_cmd_process_manifest)
+
 
     args = parser.parse_args(argv)
     if not hasattr(args, "func"):

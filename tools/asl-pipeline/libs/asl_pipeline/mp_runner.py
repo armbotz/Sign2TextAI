@@ -77,6 +77,8 @@ def run_on_frames(frames_iter, context: Context, config: Optional[Dict[str, Any]
     face = context.face
     pose = context.pose
 
+    # collect raw results in-memory so we can apply temporal smoothing/gap-fill
+    raw_results = []
     for idx, ts, frame in frames_iter:
         rgb = frame[:, :, ::-1]
 
@@ -129,7 +131,7 @@ def run_on_frames(frames_iter, context: Context, config: Optional[Dict[str, Any]
         left_arr = _ensure_hand(left)
         right_arr = _ensure_hand(right)
 
-        results.append({
+        raw_results.append({
             "frame_idx": idx,
             "ts": ts,
             "pose": pose_arr if pose_arr is not None else np.full((33, 4), np.nan),
@@ -145,6 +147,95 @@ def run_on_frames(frames_iter, context: Context, config: Optional[Dict[str, Any]
             "pose_conf": pose_conf,
             "face_conf": face_conf,
             "handedness": handednesses,
+        })
+
+    # optionally apply EMA smoothing and gap-fill on normalized coords
+    cfg = config or {}
+    lm_cfg = cfg.get('landmarks', {}) if isinstance(cfg, dict) else {}
+    ema_alpha = float(lm_cfg.get('ema_alpha', 0.0) or 0.0)
+    gap_k = int(lm_cfg.get('gap_fill_k', 0) or 0)
+
+    def _apply_smoothing_and_gapfill(key, K_expected, dims):
+        # build array shape (T, K_expected, dims)
+        T = len(raw_results)
+        arr = np.full((T, K_expected, dims), np.nan, dtype=np.float32)
+        present = np.zeros((T, K_expected), dtype=bool)
+        for t, r in enumerate(raw_results):
+            a = r.get(key)
+            if a is None:
+                continue
+            a = np.asarray(a, dtype=np.float32)
+            n = min(a.shape[0], K_expected)
+            arr[t, :n, :a.shape[1]] = a[:n, :]
+            present[t, :n] = ~np.isnan(arr[t, :n, 0])
+
+        # gap-fill: if gaps of length <= gap_k, forward/backward fill (linear interpolation)
+        if gap_k > 0:
+            for k in range(K_expected):
+                valid_idx = np.where(present[:, k])[0]
+                if valid_idx.size == 0:
+                    continue
+                # fill short gaps
+                all_idx = np.arange(T)
+                missing_idx = np.where(~present[:, k])[0]
+                # find contiguous missing runs
+                if missing_idx.size == 0:
+                    continue
+                runs = np.split(missing_idx, np.where(np.diff(missing_idx) != 1)[0] + 1)
+                for run in runs:
+                    if len(run) <= gap_k:
+                        left = run[0] - 1
+                        right = run[-1] + 1
+                        if left >= 0 and right < T and present[left, k] and present[right, k]:
+                            # linear interp between left and right
+                            for i, tt in enumerate(range(run[0], run[-1] + 1), start=1):
+                                frac = i / (len(run) + 1)
+                                arr[tt, k, :] = (1 - frac) * arr[left, k, :] + frac * arr[right, k, :]
+                                present[tt, k] = True
+
+        # EMA smoothing
+        if ema_alpha > 0.0:
+            for k in range(K_expected):
+                s = None
+                for t in range(T):
+                    if present[t, k]:
+                        if s is None:
+                            s = arr[t, k, :].copy()
+                        else:
+                            s = (ema_alpha * arr[t, k, :] + (1 - ema_alpha) * s)
+                        arr[t, k, :] = s
+
+        return arr, present
+
+    T = len(raw_results)
+    if T == 0:
+        return []
+
+    pose_arrs, pose_pres = _apply_smoothing_and_gapfill('pose', 33, 4)
+    lh_arrs, lh_pres = _apply_smoothing_and_gapfill('left_hand', 21, 3)
+    rh_arrs, rh_pres = _apply_smoothing_and_gapfill('right_hand', 21, 3)
+    face_k = 468
+    face_arrs, face_pres = _apply_smoothing_and_gapfill('face', face_k, 3)
+
+    # rebuild results list with smoothed arrays and updated presence
+    results = []
+    for t, r in enumerate(raw_results):
+        results.append({
+            'frame_idx': r['frame_idx'],
+            'ts': r['ts'],
+            'pose': pose_arrs[t],
+            'left_hand': lh_arrs[t],
+            'right_hand': rh_arrs[t],
+            'face': face_arrs[t],
+            'left_present': bool(lh_pres[t].any()),
+            'right_present': bool(rh_pres[t].any()),
+            'pose_present': bool(pose_pres[t].any()),
+            'face_present': bool(face_pres[t].any()),
+            'left_conf': r.get('left_conf', 0.0),
+            'right_conf': r.get('right_conf', 0.0),
+            'pose_conf': r.get('pose_conf', 0.0),
+            'face_conf': r.get('face_conf', 0.0),
+            'handedness': r.get('handedness', []),
         })
 
     return results
