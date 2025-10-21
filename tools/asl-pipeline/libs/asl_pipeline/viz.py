@@ -23,6 +23,8 @@ def _draw_landmark_points(frame, points, color=(0,255,0)):
             if isinstance(y_raw, float) and math.isnan(y_raw):
                 continue
 
+            # If points are normalized (0..1), convert to pixel coords for drawing
+            # Do NOT modify the source values - this conversion is only for overlay.
             if 0 <= x_raw <= 1:
                 x = int(round(x_raw * w))
             else:
@@ -93,12 +95,12 @@ def write_overlay_video(reader: Iterable, context, config: Dict[str, Any], out_p
     p.parent.mkdir(parents=True, exist_ok=True)
 
     # stream-process: iterate frames from reader, run mediapipe via context per frame and write overlays
-    fps = getattr(reader, 'src_fps', config.get('src_fps', 25))
-    width = int(getattr(reader, 'width', config.get('width', 640)))
-    height = int(getattr(reader, 'height', config.get('height', 480)))
-
+    # Do not assume reader.width/height reflect actual frames (reader may resize frames).
+    # Create VideoWriter lazily after we have the first processed frame so the writer
+    # uses the true frame size. Use reader.target_fps if present, otherwise reader.src_fps.
+    fps = getattr(reader, 'target_fps', None) or getattr(reader, 'src_fps', config.get('src_fps', 25))
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    out = cv2.VideoWriter(out_path, fourcc, fps, (width, height))
+    out = None
 
     # local references
     hands = getattr(context, 'hands', None)
@@ -107,6 +109,10 @@ def write_overlay_video(reader: Iterable, context, config: Dict[str, Any], out_p
 
     written = 0
     for idx, ts, frame in reader:
+        # ensure writer initialized to match actual frame size
+        if out is None:
+            h, w = frame.shape[:2]
+            out = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
         rgb = frame[:, :, ::-1]
         hand_res = hands.process(rgb) if hands is not None else None
         face_res = face.process(rgb) if face is not None else None
@@ -176,10 +182,13 @@ def write_overlay_video(reader: Iterable, context, config: Dict[str, Any], out_p
         }
 
         over = draw_landmarks(frame, frame_result, config)
+        # ensure over shape matches writer dimensions (should, since we used the first frame)
         out.write(over.astype('uint8'))
         written += 1
         if max_frames and written >= max_frames:
             break
 
-    out.release()
+    # end for
+    if out is not None:
+        out.release()
     return out_path

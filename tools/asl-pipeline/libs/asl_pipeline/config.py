@@ -134,4 +134,13 @@ def load_config(path_or_dict: Any) -> Config:
     if "parallelism" not in cfg.runtime:
         cfg.runtime["parallelism"] = effective_parallelism()
 
+    # Landmarks normalization strategy default.
+    # 'image' means MediaPipe's normalized image coordinates (x,y in [0,1]) are
+    # preserved as-is (no scaling). This is the default and a no-op for raw MP outputs.
+    # Any optional derived normalizations (e.g., torso-normalized coords or hand-span
+    # scaling) will be implemented later as derived feature transforms (Iteration 10)
+    # and will NOT overwrite the raw stored landmark arrays.
+    if "normalize" not in cfg.landmarks:
+        cfg.landmarks["normalize"] = "image"
+
     return cfg

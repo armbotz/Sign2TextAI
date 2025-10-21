@@ -59,6 +59,10 @@ def _landmarks_to_array(landmarks, dims=3):
     import math
     if not landmarks:
         return None
+    # NOTE: MediaPipe returns normalized image coordinates for x,y in [0,1]
+    # (and z as relative depth). This function MUST NOT convert them to
+    # pixel coordinates by dividing by width/height. Preserve MP's normalized
+    # coords exactly. Any derived normalization will be applied later.
     arr = np.array([[getattr(p, "x", math.nan), getattr(p, "y", math.nan), getattr(p, "z", math.nan)][:dims] for p in landmarks])
     return arr
 
