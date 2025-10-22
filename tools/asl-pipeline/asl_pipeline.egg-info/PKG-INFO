@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: asl-pipeline
+Version: 0.0.0
+Summary: ASL pipeline utilities (iteration scaffold)
+Author: 
+Requires-Dist: mediapipe
+Requires-Dist: opencv-python
+Requires-Dist: numpy
+Requires-Dist: pandas
+Requires-Dist: pyarrow
+Requires-Dist: tqdm
+Requires-Dist: pyyaml
+Requires-Dist: decord; extra == "decord"
+Requires-Dist: pyav; extra == "pyav"
+Requires-Dist: polars; extra == "polars"

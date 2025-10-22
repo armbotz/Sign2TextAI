@@ -1,0 +1,16 @@
+mediapipe
+opencv-python
+numpy
+pandas
+pyarrow
+tqdm
+pyyaml
+
+[:extra == "decord"]
+decord
+
+[:extra == "polars"]
+polars
+
+[:extra == "pyav"]
+pyav
