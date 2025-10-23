@@ -129,14 +129,23 @@ def write_failure_record(base_dir: str, failure_row: Dict[str, Any]):
     failures_dir = base / 'failures'
     failures_dir.mkdir(parents=True, exist_ok=True)
     out_p = failures_dir / 'failures.parquet'
-    df = pd.DataFrame([failure_row])
+    df_new = pd.DataFrame([failure_row])
+    # normalize ids to string for reliable comparison
+    new_ids = str(failure_row.get('ids', ''))
     if out_p.exists():
         try:
             existing = pd.read_parquet(out_p)
-            out = pd.concat([existing, df], ignore_index=True)
+            # ensure 'ids' column exists as string
+            if 'ids' in existing.columns:
+                existing_ids = existing['ids'].astype(str)
+                # keep rows whose ids differ from the new one (i.e., drop duplicates)
+                keep_mask = existing_ids != new_ids
+                existing = existing[keep_mask]
+            # concatenate the cleaned existing rows with the new (overwriting any previous entry)
+            out = pd.concat([existing, df_new], ignore_index=True)
         except Exception:
-            out = df
+            out = df_new
     else:
-        out = df
+        out = df_new
     out.to_parquet(out_p, index=False)
     return out_p
