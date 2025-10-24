@@ -152,7 +152,9 @@ def run_manifest(manifest_df: pd.DataFrame, config: Any, out_base: str, limit_vi
         with multiprocessing.Pool(parallel) as p:
             # use safe_process_video in pool so exceptions are captured and returned
             pool_results = p.starmap(safe_process_video, args_list)
-            for (ok, err), gg in zip(pool_results, video_groups[:len(args_list)]):
+            # zip with args_list so we reference the exact (possibly truncated) group that was processed
+            for (ok, err), args in zip(pool_results, args_list):
+                gg = args[0]
                 results.append(ok)
                 if ok:
                     for rid in gg['id'].tolist():
