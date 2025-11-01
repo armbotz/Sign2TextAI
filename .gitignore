@@ -23,3 +23,6 @@ data/**
 # Ignore local environment files
 .env
 .env.*
+
+# Some other stuff
+asl_pipeline.egg-info/

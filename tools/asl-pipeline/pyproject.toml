@@ -19,3 +19,10 @@ dependencies = [
 	"pyav; extra == 'pyav'",
 	"polars; extra == 'polars'"
 ]
+
+
+[tool.setuptools]
+packages = {find = {where = ["libs"], include = ["asl_pipeline*"]}}
+
+
+
