@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASL Caption Web App</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="container">
+    <h1>
+      ASL Caption Web App
+      <small id="modeBadge" style="font-weight:400; margin-left:.5rem;">No ASL</small>
+    </h1>
+
+    <!-- controls -->
+    <div class="controls">
+      <!-- mode switch -->
+      <div id="mode-switch" class="mode-switch" role="group" aria-label="Mode">
+        <button id="mode-asl" class="mode-segment" aria-pressed="false" aria-label="ASL mode">ASL</button>
+        <button id="mode-speech" class="mode-segment active" aria-pressed="true" aria-label="No ASL mode">No ASL</button>
+      </div>
+      <button id="start" class="primary" aria-label="Start">Start</button>
+      <button id="pause" aria-label="Pause">Pause</button>
+      <button id="resume" aria-label="Resume">Resume</button>
+      <button id="stop" class="danger" aria-label="Stop">Stop</button>
+      <button id="clear" aria-label="Clear captions">Clear</button>
+      <button id="save" class="save" aria-label="Save transcript">Save</button>
+    </div>
+
+    <!-- size control -->
+    <div class="size-control">
+      <label for="captionSize">Caption size:</label>
+      <input type="range" id="captionSize" min="8" max="32" step="2" />
+      <span id="captionSizeLabel">16pt</span>
+    </div>
+
+    <!-- video + captions -->
+    <div class="video-row">
+      <!-- Camera preview (ASL mode) -->
+      <video id="video" class="video" playsinline autoplay muted></video>
+
+      <!-- Hidden canvas used to snapshot frames for the API -->
+      <canvas id="snap" width="224" height="224" style="display:none;"></canvas>
+
+      <!-- Captions output -->
+      <div id="captions" class="captions-container" role="status" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <!-- consent modal -->
+  <div id="consent-modal" class="consent-modal" style="display:none;">
+    <div class="modal-content">
+      <h2>Permission Required</h2>
+      <p>
+        To provide live captions, we need to access your camera and/or microphone.
+        Camera frames are processed locally or sent securely to the selected ASL interpreter backend;
+        microphone audio is processed in your browser for speech-to-text.
+      </p>
+      <div class="modal-actions">
+        <button id="consent-decline">Decline</button>
+        <button id="consent-accept" class="primary">Accept</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- App entry (will import other modules) -->
+  <script type="module" src="app.js"></script>
+
+  <noscript>
+    <p style="padding:1rem; color:#b91c1c;">
+      JavaScript is required to run the ASL Caption Web App.
+    </p>
+  </noscript>
+</body>
+</html>
