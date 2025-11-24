@@ -1,0 +1,10 @@
+Metadata-Version: 2.4
+Name: asl-training
+Version: 0.1.0
+Summary: ASL Training Tools: Preprocessing and ML
+Requires-Python: >=3.10
+Requires-Dist: pandas
+Requires-Dist: pyarrow
+Requires-Dist: tqdm
+Requires-Dist: pyyaml
+Requires-Dist: numpy
