@@ -48,7 +48,51 @@ The `mask` column is a flattened array of shape `(T * 4)`.
 *   **Per Frame**: 4 binary values `[Pose, Face, Left_Hand, Right_Hand]`.
 *   `1` indicates the component is present, `0` indicates it is missing/padded.
 
+## Training
+
+### 1. Install Dependencies (CUDA Required)
+The training script requires **PyTorch with CUDA support**. Please install the version matching your system (e.g., CUDA 11.8 or 12.1).
+
+```powershell
+# Example for CUDA 11.8
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+pip install tensorboard
+```
+
+### 2. Run Training
+```powershell
+python -m src.train --config configs/training.yaml
+```
+
+### 3. Monitor Progress
+We use **TensorBoard** for live visualization of Loss and Accuracy.
+Open a new terminal and run:
+```powershell
+tensorboard --logdir runs/
+```
+Then open your browser to [http://localhost:6006](http://localhost:6006).
+
+## Metrics Explanation
+
+We use standard speech-to-text metrics to evaluate the model:
+
+### CER (Character Error Rate)
+*   **Definition**: The percentage of characters that are incorrect.
+*   **Formula**: `(Substitutions + Deletions + Insertions) / Total Characters`
+*   **Interpretation**:
+    *   `0.0` = Perfect match.
+    *   `0.1` = 10% of characters are wrong.
+    *   `> 1.0` = The model is outputting more errors than there are characters in the text (common in early training).
+
+### WER (Word Error Rate)
+*   **Definition**: The percentage of words that are incorrect.
+*   **Formula**: `(Substitutions + Deletions + Insertions) / Total Words`
+*   **Interpretation**:
+    *   Usually **higher than CER** because one wrong letter makes the whole word wrong.
+    *   Example: "Hello" -> "Hullo" is 20% CER (1/5) but 100% WER (1/1).
+
 ## Roadmap
 
 *   [x] **Preprocessing**: Data slicing, resampling, and sharding.
-*   [ ] **ML Model**: Training loop and model architecture (Coming Next).
+*   [x] **ML Model**: Bi-LSTM + CTC Baseline.
+*   [ ] **Evaluation**: WER/CER calculation script.

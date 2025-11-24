@@ -10,6 +10,8 @@ class Config:
     split: str
     paths: Dict[str, str]
     processing: Dict[str, Any]
+    training: Dict[str, Any] = None
+    model: Dict[str, Any] = None
     
     @property
     def labels_path(self) -> Path:
@@ -38,5 +40,7 @@ def load_config(path: str) -> Config:
         data_root=raw['data_root'],
         split=raw['split'],
         paths=raw['paths'],
-        processing=raw['processing']
+        processing=raw.get('processing', {}),
+        training=raw.get('training', {}),
+        model=raw.get('model', {})
     )

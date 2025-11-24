@@ -117,14 +117,21 @@ def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, targe
         
         def flatten_lms(lms, expected_count):
             flat = []
+            # Truncate if more than expected (e.g., 478 face landmarks -> 468)
+            if len(lms) > expected_count:
+                lms = lms[:expected_count]
+                
             if len(lms) > 0:
                 for lm in lms:
                     x = lm.get('x', 0.0) or 0.0
                     y = lm.get('y', 0.0) or 0.0
                     z = lm.get('z', 0.0) or 0.0
                     flat.extend([x, y, z])
-            else:
-                flat.extend([0.0] * (expected_count * 3))
+            
+            # Pad if less than expected
+            if len(flat) < expected_count * 3:
+                flat.extend([0.0] * (expected_count * 3 - len(flat)))
+                
             return flat
 
         all_kps.extend(flatten_lms(pose, 33))
