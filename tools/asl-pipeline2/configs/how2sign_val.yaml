@@ -1,0 +1,19 @@
+data_root: "../../data/How2Sign"
+split: "val"
+
+paths:
+  # Input: data/How2Sign/{split}_raw_videos/raw_videos/*.mp4
+  videos_glob: "{split}_raw_videos/raw_videos/*.mp4"
+  
+  # Output: data/keypoints2/video_keypoints/
+  out_dir: "../../data/keypoints2"
+
+runtime:
+  worker_limit: 4  # Adjust based on CPU cores
+  batch_size: 1
+
+processing:
+  do_resize: false # Set to false to disable resizing
+  resolution_cap: 256  # Max width/height for MediaPipe inference
+  min_detection_confidence: 0.5
+  min_tracking_confidence: 0.5
