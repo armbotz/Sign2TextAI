@@ -156,23 +156,30 @@ def main():
     
     results = []
     
-    for exp in experiments:
-        overrides = exp.get('overrides', [])
-        try:
-            res = run_experiment(exp, base_config_path, overrides)
-            results.append(res)
-        except Exception as e:
-            print(f"Experiment {exp['name']} failed: {e}")
-            import traceback
-            traceback.print_exc()
-            results.append({
-                "name": exp['name'],
-                "best_val_loss": float('inf'),
-                "duration": 0,
-                "log_dir": "FAILED"
-            })
-            
-    generate_sweep_report(sweep_name, results)
+    try:
+        for exp in experiments:
+            overrides = exp.get('overrides', [])
+            try:
+                res = run_experiment(exp, base_config_path, overrides)
+                results.append(res)
+            except Exception as e:
+                print(f"Experiment {exp['name']} failed: {e}")
+                import traceback
+                traceback.print_exc()
+                results.append({
+                    "name": exp['name'],
+                    "best_val_loss": float('inf'),
+                    "duration": 0,
+                    "log_dir": "FAILED",
+                    "overrides": overrides
+                })
+    except KeyboardInterrupt:
+        print("\n\nSweep interrupted by user. Generating report for completed experiments...")
+    
+    if results:
+        generate_sweep_report(sweep_name, results)
+    else:
+        print("No results to report.")
 
 if __name__ == "__main__":
     main()

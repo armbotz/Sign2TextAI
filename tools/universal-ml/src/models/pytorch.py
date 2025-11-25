@@ -23,7 +23,8 @@ class PyTorchAdapter(BaseModelAdapter):
         
         # AMP Scaler
         self.use_amp = config.get('training', {}).get('amp', False) and device == 'cuda'
-        self.scaler = torch.cuda.amp.GradScaler(enabled=self.use_amp)
+        # Use new torch.amp API
+        self.scaler = torch.amp.GradScaler('cuda', enabled=self.use_amp)
         if self.use_amp:
             print("AMP Enabled: Using Automatic Mixed Precision")
         
@@ -41,7 +42,7 @@ class PyTorchAdapter(BaseModelAdapter):
         self.optimizer.zero_grad()
         
         # Forward with AMP
-        with torch.cuda.amp.autocast(enabled=self.use_amp):
+        with torch.amp.autocast('cuda', enabled=self.use_amp):
             logits = self.model(kps, lengths)
             logits = logits.permute(1, 0, 2)
             log_probs = nn.functional.log_softmax(logits, dim=2)

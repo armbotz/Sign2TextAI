@@ -1,18 +1,18 @@
 trainer:
-  epochs: 2
+  epochs: 20
   debug: true
   lr: 0.001
 
 data:
   type: asl
-  root: data
+  root: "../../data"
   split: train
   batch_size: 4
   num_workers: 0
 
 model:
   type: tcn
-  input_dim: 1629
+  input_dim: 172
   hidden_dim: 64  # Lightweight for debug
   num_layers: 2   # Lightweight for debug
   dropout: 0.1

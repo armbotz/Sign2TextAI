@@ -11,7 +11,18 @@ from typing import List, Dict, Any, Tuple
 import multiprocessing
 import glob
 
-from .config import load_config, Config
+# Fix imports for script execution
+try:
+    from config import load_config, Config
+    from imputation import Imputer
+    from feature_selection import FeatureSelector
+    from normalization import Normalizer
+except ImportError:
+    # Fallback if run as module
+    from .config import load_config, Config
+    from .imputation import Imputer
+    from .feature_selection import FeatureSelector
+    from .normalization import Normalizer
 
 # Configure logging
 logging.basicConfig(
@@ -20,6 +31,9 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)]
 )
 logger = logging.getLogger(__name__)
+
+# Pipeline Version to ensure data compatibility
+PIPELINE_VERSION = "2.0"
 
 # Schema for Training Data
 TRAIN_SCHEMA = pa.schema([
@@ -37,46 +51,24 @@ def load_video_parquet(path: Path) -> pd.DataFrame:
     return pd.read_parquet(path)
 
 def resample_segment(segment: pd.DataFrame, start_s: float, end_s: float, target_fps: float) -> pd.DataFrame:
-    """Resamples the segment to target_fps using nearest neighbor."""
+    """
+    Resamples the segment to target_fps using Linear Interpolation.
+    """
     if segment.empty:
         return segment
         
     duration = end_s - start_s
     if duration <= 0:
-        return segment.iloc[:0] # Empty
+        return segment.iloc[:0]
         
     # Generate target timestamps
-    # We want frames at start_s, start_s + 1/fps, ... < end_s
     target_times = np.arange(start_s, end_s, 1.0 / target_fps)
     
     if len(target_times) == 0:
         return segment.iloc[:0]
         
-    # Find nearest frame for each target time
-    # segment['timestamp'] should be sorted.
-    timestamps = segment['timestamp'].values
-    
-    # Use searchsorted to find insertion points, then check left/right for nearest
-    idxs = np.searchsorted(timestamps, target_times)
-    
-    # Clip to bounds
-    idxs = np.clip(idxs, 0, len(timestamps) - 1)
-    
-    # Refine: check if previous index is closer
-    final_idxs = []
-    for i, t_idx in enumerate(idxs):
-        curr_ts = timestamps[t_idx]
-        target_ts = target_times[i]
-        
-        # If we are not at index 0, check previous
-        if t_idx > 0:
-            prev_ts = timestamps[t_idx - 1]
-            if abs(prev_ts - target_ts) < abs(curr_ts - target_ts):
-                final_idxs.append(t_idx - 1)
-                continue
-        final_idxs.append(t_idx)
-        
-    return segment.iloc[final_idxs].copy()
+    # Return raw segment, handle resampling later in process_sentence
+    return segment
 
 def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, target_fps: float = None) -> Dict[str, Any]:
     """Slices and processes a single sentence segment."""
@@ -89,16 +81,14 @@ def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, targe
         
     segment = segment.sort_values('frame_index')
     
-    # Resample if needed
-    if target_fps:
-        segment = resample_segment(segment, start_s, end_s, target_fps)
-        if segment.empty:
-            return None
+    # Initialize Pipeline Components
+    imputer = Imputer()
+    selector = FeatureSelector()
+    normalizer = Normalizer()
     
-    T = len(segment)
-    
-    all_kps = []
-    all_masks = []
+    # Extract Raw Keypoints
+    raw_timestamps = segment['timestamp'].values
+    all_kps_flat = []
     
     for _, row in segment.iterrows():
         pose = row['pose'] if row['pose'] is not None else []
@@ -106,41 +96,60 @@ def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, targe
         left = row['left_hand'] if row['left_hand'] is not None else []
         right = row['right_hand'] if row['right_hand'] is not None else []
         
-        has_pose = len(pose) > 0
-        has_face = len(face) > 0
-        has_left = len(left) > 0
-        has_right = len(right) > 0
-        
-        # 4-element mask: [Pose, Face, Left, Right]
-        frame_mask = [1 if has_pose else 0, 1 if has_face else 0, 1 if has_left else 0, 1 if has_right else 0]
-        all_masks.extend(frame_mask)
-        
         def flatten_lms(lms, expected_count):
             flat = []
-            # Truncate if more than expected (e.g., 478 face landmarks -> 468)
             if len(lms) > expected_count:
                 lms = lms[:expected_count]
-                
             if len(lms) > 0:
                 for lm in lms:
-                    x = lm.get('x', 0.0) or 0.0
-                    y = lm.get('y', 0.0) or 0.0
-                    z = lm.get('z', 0.0) or 0.0
-                    flat.extend([x, y, z])
-            
-            # Pad if less than expected
+                    flat.extend([lm.get('x', 0.0), lm.get('y', 0.0), lm.get('z', 0.0)])
             if len(flat) < expected_count * 3:
                 flat.extend([0.0] * (expected_count * 3 - len(flat)))
-                
             return flat
 
-        all_kps.extend(flatten_lms(pose, 33))
-        all_kps.extend(flatten_lms(face, 468))
-        all_kps.extend(flatten_lms(left, 21))
-        all_kps.extend(flatten_lms(right, 21))
+        all_kps_flat.extend(flatten_lms(pose, 33))
+        all_kps_flat.extend(flatten_lms(face, 468))
+        all_kps_flat.extend(flatten_lms(left, 21))
+        all_kps_flat.extend(flatten_lms(right, 21))
+        
+    # Convert to Numpy (Raw Frames, 1629)
+    raw_data = np.array(all_kps_flat).reshape(len(segment), 1629)
+    
+    # Resample / Interpolate to Target FPS
+    if target_fps:
+        target_times = np.arange(start_s, end_s, 1.0 / target_fps)
+        if len(target_times) == 0:
+            return None
+            
+        # Interpolate each feature
+        # Let's use a simple linear interpolation helper
+        resampled_data = np.zeros((len(target_times), 1629))
+        for i in range(1629):
+            resampled_data[:, i] = np.interp(target_times, raw_timestamps, raw_data[:, i])
+            
+        current_data = resampled_data
+        T = len(target_times)
+    else:
+        current_data = raw_data
+        T = len(segment)
+
+    # 1. Impute Missing Data (Linear Interpolation for gaps)
+    # Flatten for Imputer
+    flat_data = current_data.flatten().tolist()
+    flat_data = imputer.process(flat_data, T)
+    
+    # 2. Feature Selection
+    flat_data = selector.process(flat_data, T)
+    num_selected = selector.num_selected
+    
+    # 3. Normalization
+    flat_data = normalizer.process(flat_data, T, num_selected)
+    
+    # Create Dummy Mask
+    all_masks = [1, 1, 1, 1] * T
 
     return {
-        'keypoints': all_kps,
+        'keypoints': flat_data,
         'mask': all_masks,
         'length': T
     }
@@ -185,6 +194,10 @@ class ShardWriter:
         self.current_buffer = []
         self.current_size = 0
         
+        # Feature Selector to get output dim
+        self.selector = FeatureSelector()
+        self.feature_dim = self.selector.num_selected * 2 # 2D (X, Y) only
+        
         # Find next shard index
         existing = list(self.output_dir.glob(f"{self.split}_data_*.parquet"))
         if existing:
@@ -202,7 +215,8 @@ class ShardWriter:
     def add(self, row: Dict[str, Any]):
         self.current_buffer.append(row)
         T = row['length']
-        self.current_size += T * (1629 * 4 + 4)
+        # Update size calculation based on new feature dim
+        self.current_size += T * (self.feature_dim * 4 + 4)
         
         if self.current_size >= self.shard_size_limit:
             self.flush()
@@ -221,7 +235,9 @@ class ShardWriter:
         # Add metadata
         fps_val = str(self.target_fps) if self.target_fps else "native"
         metadata = {
-            b'target_fps': fps_val.encode('utf-8')
+            b'target_fps': fps_val.encode('utf-8'),
+            b'feature_dim': str(self.feature_dim).encode('utf-8'),
+            b'pipeline_version': PIPELINE_VERSION.encode('utf-8')
         }
         table = table.replace_schema_metadata(metadata)
         
@@ -236,7 +252,7 @@ class ShardWriter:
 
 def validate_shards(output_dir: Path, split: str, target_fps: float) -> bool:
     """
-    Checks if existing shards match the current configuration (FPS).
+    Checks if existing shards match the current configuration (FPS and Version).
     Returns True if valid (or empty), False if mismatch (and deletes them).
     """
     shards = list(output_dir.glob(f"{split}_data_*.parquet"))
@@ -248,11 +264,22 @@ def validate_shards(output_dir: Path, split: str, target_fps: float) -> bool:
         schema = pq.read_schema(shards[-1])
         metadata = schema.metadata or {}
         saved_fps = metadata.get(b'target_fps', b'unknown').decode('utf-8')
+        saved_version = metadata.get(b'pipeline_version', b'1.0').decode('utf-8') # Default to 1.0 (old)
         
         current_fps = str(target_fps) if target_fps else "native"
         
+        is_valid = True
+        reason = ""
+        
         if saved_fps != current_fps:
-            logger.warning(f"Config mismatch! Found shards with FPS={saved_fps}, but current target is {current_fps}.")
+            is_valid = False
+            reason = f"FPS mismatch ({saved_fps} vs {current_fps})"
+        elif saved_version != PIPELINE_VERSION:
+            is_valid = False
+            reason = f"Version mismatch ({saved_version} vs {PIPELINE_VERSION})"
+            
+        if not is_valid:
+            logger.warning(f"Config mismatch! {reason}.")
             logger.warning("Deleting incompatible shards to restart cleanly...")
             for p in shards:
                 p.unlink()
@@ -324,7 +351,7 @@ def main():
         
     writer = ShardWriter(cfg.output_dir, cfg.split, cfg.processing.get('shard_size_mb', 200), target_fps)
     
-    num_workers = cfg.processing.get('num_workers', 1)
+    num_workers = cfg.processing.get('num_workers', 4) # Default to 4
     logger.info(f"Starting processing with {num_workers} workers...")
     
     processed_count = 0

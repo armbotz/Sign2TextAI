@@ -1,14 +1,16 @@
 [project]
+[project]
 name = "asl-training"
 version = "0.1.0"
 description = "ASL Training Tools: Preprocessing and ML"
 requires-python = ">=3.10"
 dependencies = [
     "pandas",
+    "numpy",
     "pyarrow",
     "tqdm",
     "pyyaml",
-    "numpy",
+    "omegaconf"
 ]
 
 [build-system]

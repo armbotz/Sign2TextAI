@@ -52,7 +52,9 @@ class ASLDataset(IterableDataset):
                     end = kp_offsets[i+1]
                     kps_flat = kp_values[start:end]
                     
-                    kps = kps_flat.reshape(T, 1629)
+                    # Reshape to (Time, Features)
+                    # New Pipeline v3.0: 86 landmarks * 2 coords = 172 features
+                    kps = kps_flat.reshape(T, 172)
                     text = sentence_list[i]
                     
                     yield {

@@ -1,5 +1,0 @@
-pandas
-pyarrow
-tqdm
-pyyaml
-numpy

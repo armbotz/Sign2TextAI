@@ -18,6 +18,9 @@ from models.dummy import DummyModelAdapter
 from models.pytorch import PyTorchAdapter
 from models.architectures.tcn import TCNModel
 from models.architectures.lstm import LSTMModel
+from models.architectures.transformer import TransformerModel
+from models.architectures.conformer import ConformerModel
+from models.architectures.gru import GRUModel
 
 logger = get_logger(__name__)
 
@@ -53,6 +56,38 @@ def get_model_adapter(config, device="cuda"):
             input_dim=config.get('model', {}).get('input_dim', 1629),
             hidden_dim=config.get('model', {}).get('hidden_dim', 256),
             num_layers=config.get('model', {}).get('num_layers', 3),
+            dropout=config.get('model', {}).get('dropout', 0.1)
+        )
+        return PyTorchAdapter(config, model, device)
+
+    elif model_type == 'gru':
+        model = GRUModel(
+            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
+            input_dim=config.get('model', {}).get('input_dim', 1629),
+            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
+            num_layers=config.get('model', {}).get('num_layers', 3),
+            dropout=config.get('model', {}).get('dropout', 0.1)
+        )
+        return PyTorchAdapter(config, model, device)
+
+    elif model_type == 'transformer':
+        model = TransformerModel(
+            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
+            input_dim=config.get('model', {}).get('input_dim', 1629),
+            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
+            num_layers=config.get('model', {}).get('num_layers', 4),
+            nhead=config.get('model', {}).get('nhead', 4),
+            dropout=config.get('model', {}).get('dropout', 0.1)
+        )
+        return PyTorchAdapter(config, model, device)
+
+    elif model_type == 'conformer':
+        model = ConformerModel(
+            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
+            input_dim=config.get('model', {}).get('input_dim', 1629),
+            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
+            num_layers=config.get('model', {}).get('num_layers', 4),
+            nhead=config.get('model', {}).get('nhead', 4),
             dropout=config.get('model', {}).get('dropout', 0.1)
         )
         return PyTorchAdapter(config, model, device)
