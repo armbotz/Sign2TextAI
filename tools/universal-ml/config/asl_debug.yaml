@@ -1,5 +1,5 @@
 trainer:
-  epochs: 20
+  epochs: 60
   debug: true
   lr: 0.0001
 

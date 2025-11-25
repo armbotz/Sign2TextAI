@@ -9,7 +9,7 @@ sweep:
         - "model.type=tcn"
         - "model.hidden_dim=256"
         - "model.num_layers=4"
-        - "training.lr=0.001"
+        - "training.lr=0.0005"
         - "trainer.debug=false"
         - "data.batch_size=64"
         - "data.num_workers=4"

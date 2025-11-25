@@ -31,7 +31,7 @@ def get_data_provider(config):
         return ASLDataProvider(config)
     return DummyDataProvider(config)
 
-def get_model_adapter(config, device="cuda"):
+def get_model_adapter(config, device="cuda", steps_per_epoch=None):
     """Factory for Model Adapters"""
     model_type = config.get('model', {}).get('type', 'dummy')
     
@@ -40,7 +40,7 @@ def get_model_adapter(config, device="cuda"):
     
     # For all other types (tcn, lstm, gru, transformer, conformer),
     # PyTorchAdapter now handles initialization internally.
-    return PyTorchAdapter(config, device)
+    return PyTorchAdapter(config, device, steps_per_epoch=steps_per_epoch)
 
 def get_device(config):
     import torch
@@ -80,7 +80,11 @@ def main():
     device = get_device(config)
     logger.info(f"Using device: {device}")
     
-    model_adapter = get_model_adapter(config, device)
+    # Get steps per epoch for scheduler
+    train_loader = data_provider.get_train_loader()
+    steps_per_epoch = len(train_loader)
+    
+    model_adapter = get_model_adapter(config, device, steps_per_epoch)
     
     # 4. Run Engine
     engine = Engine(config, data_provider, model_adapter)

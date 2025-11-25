@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 from typing import Any, Dict, Tuple, List
 from pathlib import Path
-from torchmetrics.text import WordErrorRate, BLEUScore
+from torchmetrics.text import WordErrorRate, BLEUScore, CharErrorRate
 
 from .base import BaseModelAdapter
 
@@ -11,7 +11,7 @@ class PyTorchAdapter(BaseModelAdapter):
     Generic Adapter for PyTorch models.
     Handles device placement, training steps, and checkpointing.
     """
-    def __init__(self, config: dict, device: str):
+    def __init__(self, config: dict, device: str, steps_per_epoch: int = None):
         super().__init__(config, device)
         self.device = device
         
@@ -24,15 +24,31 @@ class PyTorchAdapter(BaseModelAdapter):
         self.model = self._init_model(config)
         self.model.to(device)
         
-        # Optimizer
+        # Optimizer & Scheduler
         lr = config.get('training', {}).get('lr', 0.001)
-        self.optimizer = torch.optim.Adam(self.model.parameters(), lr=lr)
+        epochs = config.get('trainer', {}).get('epochs', 20)
+        
+        # Use AdamW for better regularization
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=1e-4)
+        
+        self.scheduler = None
+        if steps_per_epoch:
+            total_steps = epochs * steps_per_epoch
+            print(f"Initializing OneCycleLR with total_steps={total_steps} (epochs={epochs}, steps={steps_per_epoch})")
+            self.scheduler = torch.optim.lr_scheduler.OneCycleLR(
+                self.optimizer,
+                max_lr=lr,
+                total_steps=total_steps,
+                pct_start=0.1, # 10% warmup
+                anneal_strategy='cos'
+            )
         
         # Loss
         self.criterion = nn.CTCLoss(blank=0, zero_infinity=True)
         
         # Metrics
         self.wer = WordErrorRate().to(device)
+        self.cer = CharErrorRate().to(device)
         self.bleu = BLEUScore().to(device)
         
         # AMP Scaler
@@ -72,6 +88,15 @@ class PyTorchAdapter(BaseModelAdapter):
         self.scaler.step(self.optimizer)
         self.scaler.update()
         
+        if self.scheduler:
+            try:
+                self.scheduler.step()
+            except ValueError:
+                # OneCycleLR throws ValueError if stepped beyond total_steps.
+                # This can happen if DataLoader length is slightly off (e.g. due to filtering or sharding).
+                # We ignore it to allow training to finish.
+                pass
+        
         return {'loss': loss.item()}
         
     def val_step(self, batch: Any) -> Dict[str, float]:
@@ -98,17 +123,16 @@ class PyTorchAdapter(BaseModelAdapter):
             # Calculate Metrics
             # WER expects (preds, target)
             val_wer = self.wer(decoded_preds, texts)
+            val_cer = self.cer(decoded_preds, texts)
             
             # BLEU expects (preds, target) where target is list of lists
-            # But torchmetrics BLEU expects [str] and [[str]]?
-            # Let's check docs or just try. Usually [pred] and [[ref]].
-            # Actually torchmetrics BLEU: preds (List[str]), target (List[List[str]])
             bleu_targets = [[t] for t in texts]
             val_bleu = self.bleu(decoded_preds, bleu_targets)
             
         return {
             'val_loss': loss.item(),
             'val_wer': val_wer.item(),
+            'val_cer': val_cer.item(),
             'val_bleu': val_bleu.item()
         }
 

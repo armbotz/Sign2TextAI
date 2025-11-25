@@ -65,6 +65,7 @@ class Engine:
             self.writer.add_scalar('Epoch/Train_Loss', train_metrics.get('loss', 0), epoch)
             self.writer.add_scalar('Epoch/Val_Loss', val_metrics.get('val_loss', 0), epoch)
             self.writer.add_scalar('Epoch/Val_WER', val_metrics.get('val_wer', 0), epoch)
+            self.writer.add_scalar('Epoch/Val_CER', val_metrics.get('val_cer', 0), epoch)
             self.writer.add_scalar('Epoch/Val_BLEU', val_metrics.get('val_bleu', 0), epoch)
             
             # --- CHECKPOINTING ---
@@ -125,6 +126,7 @@ class Engine:
         pbar = tqdm(loader, desc=f"Epoch {self.state.epoch+1} [Val]")
         total_loss = 0.0
         total_wer = 0.0
+        total_cer = 0.0
         total_bleu = 0.0
         steps = 0
         
@@ -132,6 +134,7 @@ class Engine:
             metrics = self.model.val_step(batch)
             total_loss += metrics.get('val_loss', 0.0)
             total_wer += metrics.get('val_wer', 0.0)
+            total_cer += metrics.get('val_cer', 0.0)
             total_bleu += metrics.get('val_bleu', 0.0)
             steps += 1
             
@@ -141,10 +144,12 @@ class Engine:
                 
         avg_loss = total_loss / max(1, steps)
         avg_wer = total_wer / max(1, steps)
+        avg_cer = total_cer / max(1, steps)
         avg_bleu = total_bleu / max(1, steps)
         
         return {
             'val_loss': avg_loss,
             'val_wer': avg_wer,
+            'val_cer': avg_cer,
             'val_bleu': avg_bleu
         }

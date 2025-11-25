@@ -31,7 +31,16 @@ def run_experiment(exp_config: Dict, base_config_path: str, overrides: List[str]
     
     # Init Components
     data = get_data_provider(config)
-    model = get_model_adapter(config, device)
+    
+    # Get steps per epoch for scheduler
+    train_loader = data.get_train_loader()
+    try:
+        steps_per_epoch = len(train_loader)
+    except TypeError:
+        # Fallback if __len__ fails (shouldn't happen now)
+        steps_per_epoch = None
+        
+    model = get_model_adapter(config, device, steps_per_epoch)
     
     engine = Engine(config, data, model)
     

@@ -43,6 +43,9 @@ class ASLDataset(IterableDataset):
                 indices = list(range(num_rows))
                 random.shuffle(indices)
                 
+                # Get input_dim from config, default to 172 (new pipeline)
+                input_dim = self.config.get('model', {}).get('input_dim', 172)
+                
                 for i in indices:
                     T = length_list[i]
                     if T == 0:
@@ -53,8 +56,15 @@ class ASLDataset(IterableDataset):
                     kps_flat = kp_values[start:end]
                     
                     # Reshape to (Time, Features)
-                    # New Pipeline v3.0: 86 landmarks * 2 coords = 172 features
-                    kps = kps_flat.reshape(T, 172)
+                    try:
+                        kps = kps_flat.reshape(T, input_dim)
+                    except ValueError as e:
+                        # Fallback or error logging
+                        # If reshape fails, it might be old data (1629) or mismatch
+                        # Try to infer
+                        actual_dim = kps_flat.size // T
+                        kps = kps_flat.reshape(T, actual_dim)
+                        
                     text = sentence_list[i]
                     
                     yield {
@@ -66,6 +76,20 @@ class ASLDataset(IterableDataset):
             except Exception as e:
                 print(f"Error reading shard {shard_path}: {e}")
                 continue
+
+    def __len__(self):
+        # Estimate length by counting rows in shards
+        # This is expensive if we do it every time, but for sweep it's okay once.
+        # Better: Cache it or use metadata.
+        total_rows = 0
+        for shard_path in self.shards:
+            try:
+                # Read metadata only
+                metadata = pq.read_metadata(shard_path)
+                total_rows += metadata.num_rows
+            except:
+                pass
+        return total_rows
 
 def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     batch.sort(key=lambda x: x['length'], reverse=True)
