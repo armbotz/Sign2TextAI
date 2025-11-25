@@ -8,8 +8,12 @@ A modular, configuration-driven Machine Learning framework designed for reproduc
 -   **Advanced Logging**: Real-time TensorBoard metrics.
     ```bash
     # Run from project root
+-   **Advanced Logging**: Real-time TensorBoard metrics.
+    ```bash
+    # Run from project root
     tensorboard --logdir tools/universal-ml/reports/runs
     ```
+-   **Metrics**: Tracks Loss, WER (Word Error Rate), and BLEU scores.
 -   **Reporting**: Auto-generated HTML reports for individual runs and batch sweeps.
 -   **Optimization**: Automatic Mixed Precision (AMP) and optimized DataLoaders.
 -   **Portability**: Supports loading data from local folders or Zip archives.

@@ -38,62 +38,9 @@ def get_model_adapter(config, device="cuda"):
     if model_type == 'dummy':
         return DummyModelAdapter(config, device)
     
-    elif model_type == 'tcn':
-        # Instantiate TCN
-        model = TCNModel(
-            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
-            input_dim=config.get('model', {}).get('input_dim', 1629),
-            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
-            num_layers=config.get('model', {}).get('num_layers', 4),
-            dropout=config.get('model', {}).get('dropout', 0.1)
-        )
-        return PyTorchAdapter(config, model, device)
-        
-    elif model_type == 'lstm':
-        # Instantiate LSTM
-        model = LSTMModel(
-            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
-            input_dim=config.get('model', {}).get('input_dim', 1629),
-            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
-            num_layers=config.get('model', {}).get('num_layers', 3),
-            dropout=config.get('model', {}).get('dropout', 0.1)
-        )
-        return PyTorchAdapter(config, model, device)
-
-    elif model_type == 'gru':
-        model = GRUModel(
-            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
-            input_dim=config.get('model', {}).get('input_dim', 1629),
-            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
-            num_layers=config.get('model', {}).get('num_layers', 3),
-            dropout=config.get('model', {}).get('dropout', 0.1)
-        )
-        return PyTorchAdapter(config, model, device)
-
-    elif model_type == 'transformer':
-        model = TransformerModel(
-            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
-            input_dim=config.get('model', {}).get('input_dim', 1629),
-            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
-            num_layers=config.get('model', {}).get('num_layers', 4),
-            nhead=config.get('model', {}).get('nhead', 4),
-            dropout=config.get('model', {}).get('dropout', 0.1)
-        )
-        return PyTorchAdapter(config, model, device)
-
-    elif model_type == 'conformer':
-        model = ConformerModel(
-            num_classes=len(" abcdefghijklmnopqrstuvwxyz0123456789.,!?'") + 1,
-            input_dim=config.get('model', {}).get('input_dim', 1629),
-            hidden_dim=config.get('model', {}).get('hidden_dim', 256),
-            num_layers=config.get('model', {}).get('num_layers', 4),
-            nhead=config.get('model', {}).get('nhead', 4),
-            dropout=config.get('model', {}).get('dropout', 0.1)
-        )
-        return PyTorchAdapter(config, model, device)
-        
-    else:
-        raise ValueError(f"Unknown model type: {model_type}")
+    # For all other types (tcn, lstm, gru, transformer, conformer),
+    # PyTorchAdapter now handles initialization internally.
+    return PyTorchAdapter(config, device)
 
 def get_device(config):
     import torch

@@ -11,9 +11,10 @@ dependencies = [
     "pyyaml",
     "tqdm",
     "tensorboard",
-    "rich",  # For beautiful console output
-    "hydra-core>=1.3.0", # For robust configuration management
+    "rich",
+    "hydra-core>=1.3.0",
     "omegaconf",
+    "torchmetrics"
 ]
 
 [project.optional-dependencies]

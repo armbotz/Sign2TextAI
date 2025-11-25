@@ -64,6 +64,8 @@ class Engine:
             # Log epoch-level metrics
             self.writer.add_scalar('Epoch/Train_Loss', train_metrics.get('loss', 0), epoch)
             self.writer.add_scalar('Epoch/Val_Loss', val_metrics.get('val_loss', 0), epoch)
+            self.writer.add_scalar('Epoch/Val_WER', val_metrics.get('val_wer', 0), epoch)
+            self.writer.add_scalar('Epoch/Val_BLEU', val_metrics.get('val_bleu', 0), epoch)
             
             # --- CHECKPOINTING ---
             # (Simple logic for now, can be expanded)
@@ -122,11 +124,15 @@ class Engine:
     def _validate_epoch(self, loader):
         pbar = tqdm(loader, desc=f"Epoch {self.state.epoch+1} [Val]")
         total_loss = 0.0
+        total_wer = 0.0
+        total_bleu = 0.0
         steps = 0
         
         for i, batch in enumerate(pbar):
             metrics = self.model.val_step(batch)
-            total_loss += metrics.get('loss', 0.0)
+            total_loss += metrics.get('val_loss', 0.0)
+            total_wer += metrics.get('val_wer', 0.0)
+            total_bleu += metrics.get('val_bleu', 0.0)
             steps += 1
             
             if self.debug_mode and i >= 0:
@@ -134,4 +140,11 @@ class Engine:
                 break
                 
         avg_loss = total_loss / max(1, steps)
-        return {'val_loss': avg_loss}
+        avg_wer = total_wer / max(1, steps)
+        avg_bleu = total_bleu / max(1, steps)
+        
+        return {
+            'val_loss': avg_loss,
+            'val_wer': avg_wer,
+            'val_bleu': avg_bleu
+        }
