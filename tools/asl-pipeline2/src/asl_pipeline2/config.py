@@ -26,7 +26,7 @@ class Config:
     @property
     def keypoints_dir(self) -> Path:
         """Returns the directory for parquet files."""
-        return self.output_dir / "video_keypoints"
+        return self.output_dir / f"{self.split}_video_keypoints"
 
     @property
     def overlays_dir(self) -> Path:

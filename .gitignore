@@ -4,6 +4,7 @@ dist/
 build/
 *.log
 
+
 # Python
 __pycache__/
 *.py[cod]
@@ -24,5 +25,18 @@ data/**
 .env
 .env.*
 
+# asl-training
+*.ckpt
+runs
+tools/asl-training/data
+tools/universal-ml/data
+tools/asl-training/*.csv
+reports/
+
 # Some other stuff
 asl_pipeline.egg-info/
+*.egg-info/
+.coverage
+htmlcov/
+.idea/
+.vscode/

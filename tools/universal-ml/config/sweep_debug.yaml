@@ -1,0 +1,16 @@
+sweep:
+  name: "debug_sweep"
+  base_config: "tools/universal-ml/config/asl_debug.yaml"
+  
+  experiments:
+    - name: "tcn_amp_test"
+      overrides:
+        - "model.type=tcn"
+        - "training.amp=true"
+        - "trainer.debug=true"
+        
+    - name: "lstm_amp_test"
+      overrides:
+        - "model.type=lstm"
+        - "training.amp=true"
+        - "trainer.debug=true"

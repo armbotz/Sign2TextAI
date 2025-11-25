@@ -1,0 +1,10 @@
+trainer:
+  epochs: 10
+  debug: true
+
+data:
+  size: 500
+  batch_size: 8
+
+model:
+  type: dummy

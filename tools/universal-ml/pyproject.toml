@@ -1,0 +1,28 @@
+[project]
+name = "universal-ml"
+version = "0.1.0"
+description = "A modular, configuration-driven ML framework for Sequence, Tabular, and Vision tasks."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0.0",
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "pyyaml",
+    "tqdm",
+    "tensorboard",
+    "rich",  # For beautiful console output
+    "hydra-core>=1.3.0", # For robust configuration management
+    "omegaconf",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "black",
+    "isort",
+    "flake8",
+]
+
+[tool.setuptools]
+packages = ["src"]
