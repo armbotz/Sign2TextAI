@@ -1,0 +1,64 @@
+sweep:
+  name: "architecture_search_v2"
+  base_config: "config/asl_debug.yaml"
+  
+  experiments:
+    # --- TCN (Baseline) ---
+    - name: "tcn_baseline"
+      overrides:
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "training.lr=0.0005"
+        - "trainer.debug=false"
+        - "data.batch_size=64"
+        - "data.num_workers=4"
+        - "training.amp=true"
+
+    # --- LSTM ---
+    - name: "lstm_baseline"
+      overrides:
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "training.lr=0.001"
+        - "trainer.debug=false"
+        - "data.batch_size=64"
+        - "data.num_workers=4"
+        - "training.amp=true"
+
+    # --- New Architectures ---
+    - name: "gru_baseline"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "training.lr=0.001"
+        - "trainer.debug=false"
+        - "data.batch_size=64"
+        - "data.num_workers=4"
+        - "training.amp=true"
+
+    - name: "transformer_baseline"
+      overrides:
+        - "model.type=transformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "training.lr=0.0005" # Transformers usually need lower LR
+        - "trainer.debug=false"
+        - "data.batch_size=64"
+        - "data.num_workers=4"
+        - "training.amp=true"
+
+    - name: "conformer_baseline"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+        - "trainer.debug=false"
+        - "data.batch_size=64"
+        - "data.num_workers=4"
+        - "training.amp=true"

@@ -1,9 +1,0 @@
-data_root: "../../data/How2Sign"
-split: "val"
-paths:
-  videos_glob: "{split}_raw_videos/raw_videos/*.mp4"
-  labels_csv: "{split}_raw_videos/how2sign_realigned_{split}.csv"
-  out_dir: "../../data/keypoints"
-runtime:
-  workers: "cpu_minus_4"
-verbosity: "info"

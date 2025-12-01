@@ -1,0 +1,25 @@
+data_root: "../../data"
+split: "val"
+
+paths:
+  # Input TSV (Tab Separated)
+  labels_csv: "{data_root}/How2Sign/{split}_raw_videos/how2sign_realigned_{split}.csv"
+  
+  # Input Raw Keypoints
+  raw_keypoints_dir: "{data_root}/keypoints2/{split}_video_keypoints"
+  
+  # Output Processed Shards
+  output_dir: "{data_root}/processed_data"
+
+processing:
+  # Max size of each parquet shard in MB
+  shard_size_mb: 500
+  
+  # Number of worker processes
+  num_workers: 8
+  
+  # Target FPS for resampling (null to keep original)
+  target_fps: 10
+  
+  # Limit number of sentences to process (null for all)
+  limit: null

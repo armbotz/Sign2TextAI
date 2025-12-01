@@ -1,0 +1,7 @@
+mediapipe
+opencv-python
+pandas
+pyarrow
+tqdm
+pyyaml
+absl-py

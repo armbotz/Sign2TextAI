@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asl_pipeline2"
+version = "0.1.0"
+description = "Optimized ASL processing pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "mediapipe",
+    "opencv-python",
+    "pandas",
+    "pyarrow",
+    "tqdm",
+    "pyyaml",
+    "absl-py"
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["asl_pipeline2*"]
