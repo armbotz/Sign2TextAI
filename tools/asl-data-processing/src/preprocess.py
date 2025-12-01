@@ -16,13 +16,15 @@ try:
     from config import load_config, Config
     from imputation import Imputer
     from feature_selection import FeatureSelector
-    from normalization import Normalizer
+    from normalization import RotationNormalizer
+    from kinematics import Kinematics
 except ImportError:
     # Fallback if run as module
     from .config import load_config, Config
     from .imputation import Imputer
     from .feature_selection import FeatureSelector
-    from .normalization import Normalizer
+    from .normalization import RotationNormalizer
+    from .kinematics import Kinematics
 
 # Configure logging
 logging.basicConfig(
@@ -32,14 +34,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Pipeline Version to ensure data compatibility
-PIPELINE_VERSION = "2.0"
+# Pipeline Version
+PIPELINE_VERSION = "3.0"
 
 # Schema for Training Data
 TRAIN_SCHEMA = pa.schema([
     ('video_id', pa.string()),
     ('sentence', pa.string()),
-    ('keypoints', pa.list_(pa.float32())),
+    ('keypoints', pa.list_(pa.float32())), # Flattened (T * 92 * 7)
     ('mask', pa.list_(pa.int8())),
     ('length', pa.int32())
 ])
@@ -49,26 +51,6 @@ def load_video_parquet(path: Path) -> pd.DataFrame:
     if not path.exists():
         return None
     return pd.read_parquet(path)
-
-def resample_segment(segment: pd.DataFrame, start_s: float, end_s: float, target_fps: float) -> pd.DataFrame:
-    """
-    Resamples the segment to target_fps using Linear Interpolation.
-    """
-    if segment.empty:
-        return segment
-        
-    duration = end_s - start_s
-    if duration <= 0:
-        return segment.iloc[:0]
-        
-    # Generate target timestamps
-    target_times = np.arange(start_s, end_s, 1.0 / target_fps)
-    
-    if len(target_times) == 0:
-        return segment.iloc[:0]
-        
-    # Return raw segment, handle resampling later in process_sentence
-    return segment
 
 def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, target_fps: float = None) -> Dict[str, Any]:
     """Slices and processes a single sentence segment."""
@@ -84,74 +66,147 @@ def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, targe
     # Initialize Pipeline Components
     imputer = Imputer()
     selector = FeatureSelector()
-    normalizer = Normalizer()
+    normalizer = RotationNormalizer()
+    kinematics = Kinematics(confidence_threshold=0.3)
     
-    # Extract Raw Keypoints
+    # Extract Raw Keypoints (x, y, z, visibility)
+    # Total 543 landmarks.
+    # Pose (33), Face (468), Left (21), Right (21)
+    
     raw_timestamps = segment['timestamp'].values
-    all_kps_flat = []
+    T_raw = len(segment)
     
-    for _, row in segment.iterrows():
-        pose = row['pose'] if row['pose'] is not None else []
-        face = row['face'] if row['face'] is not None else []
-        left = row['left_hand'] if row['left_hand'] is not None else []
-        right = row['right_hand'] if row['right_hand'] is not None else []
+    # Optimization: Pre-allocate memory and avoid iterrows/concatenation
+    # Shape: (T, 543, 4) -> (x, y, z, vis)
+    # Initialize with NaN to allow proper interpolation of missing data
+    raw_data = np.full((T_raw, 543, 4), np.nan, dtype=np.float32)
+    
+    # Get columns as numpy arrays of objects (lists of dicts)
+    poses = segment['pose'].values
+    faces = segment['face'].values
+    lefts = segment['left_hand'].values
+    rights = segment['right_hand'].values
+    
+    # Fast iteration
+    for i in range(T_raw):
+        # 1. Pose (0-33)
+        if len(poses[i]) > 0:
+            # We assume standard MediaPipe order. 
+            # Using list comprehension or direct loop is faster than generic extract function
+            for j, lm in enumerate(poses[i]):
+                if j >= 33: break
+                raw_data[i, j, 0] = lm.get('x', np.nan)
+                raw_data[i, j, 1] = lm.get('y', np.nan)
+                raw_data[i, j, 2] = lm.get('z', np.nan)
+                raw_data[i, j, 3] = lm.get('visibility', 0.0) # Pose has visibility
         
-        def flatten_lms(lms, expected_count):
-            flat = []
-            if len(lms) > expected_count:
-                lms = lms[:expected_count]
-            if len(lms) > 0:
-                for lm in lms:
-                    flat.extend([lm.get('x', 0.0), lm.get('y', 0.0), lm.get('z', 0.0)])
-            if len(flat) < expected_count * 3:
-                flat.extend([0.0] * (expected_count * 3 - len(flat)))
-            return flat
+        # 2. Face (33-501)
+        if len(faces[i]) > 0:
+            base = 33
+            for j, lm in enumerate(faces[i]):
+                if j >= 468: break
+                idx = base + j
+                raw_data[i, idx, 0] = lm.get('x', np.nan)
+                raw_data[i, idx, 1] = lm.get('y', np.nan)
+                raw_data[i, idx, 2] = lm.get('z', np.nan)
+                raw_data[i, idx, 3] = 1.0 # Synthesized visibility
+                
+        # 3. Left Hand (501-522)
+        if len(lefts[i]) > 0:
+            base = 501
+            for j, lm in enumerate(lefts[i]):
+                if j >= 21: break
+                idx = base + j
+                raw_data[i, idx, 0] = lm.get('x', np.nan)
+                raw_data[i, idx, 1] = lm.get('y', np.nan)
+                raw_data[i, idx, 2] = lm.get('z', np.nan)
+                raw_data[i, idx, 3] = 1.0
+                
+        # 4. Right Hand (522-543)
+        if len(rights[i]) > 0:
+            base = 522
+            for j, lm in enumerate(rights[i]):
+                if j >= 21: break
+                idx = base + j
+                raw_data[i, idx, 0] = lm.get('x', np.nan)
+                raw_data[i, idx, 1] = lm.get('y', np.nan)
+                raw_data[i, idx, 2] = lm.get('z', np.nan)
+                raw_data[i, idx, 3] = 1.0
 
-        all_kps_flat.extend(flatten_lms(pose, 33))
-        all_kps_flat.extend(flatten_lms(face, 468))
-        all_kps_flat.extend(flatten_lms(left, 21))
-        all_kps_flat.extend(flatten_lms(right, 21))
-        
-    # Convert to Numpy (Raw Frames, 1629)
-    raw_data = np.array(all_kps_flat).reshape(len(segment), 1629)
+    # 1. Impute Missing Data (at Native FPS)
+    # We must impute BEFORE resampling to avoid "smearing" zeros (missing data) 
+    # into valid data during interpolation, which causes "jumps" or artifacts.
+    flat_list = raw_data.reshape(-1).tolist()
+    imputed_list = imputer.process(flat_list, T_raw, num_features=543*4)
+    imputed_data = np.array(imputed_list).reshape(T_raw, 543, 4)
     
-    # Resample / Interpolate to Target FPS
+    # 2. Resample / Interpolate to Target FPS
     if target_fps:
         target_times = np.arange(start_s, end_s, 1.0 / target_fps)
         if len(target_times) == 0:
             return None
             
-        # Interpolate each feature
-        # Let's use a simple linear interpolation helper
-        resampled_data = np.zeros((len(target_times), 1629))
-        for i in range(1629):
-            resampled_data[:, i] = np.interp(target_times, raw_timestamps, raw_data[:, i])
+        # Interpolate each feature (x, y, z, vis)
+        # Shape: (T_new, 543, 4)
+        resampled_data = np.zeros((len(target_times), 543, 4))
+        
+        # Flatten spatial dims for interpolation: (T, 543*4)
+        # Use imputed_data source
+        flat_imputed = imputed_data.reshape(len(imputed_data), -1)
+        flat_resampled = np.zeros((len(target_times), 543*4))
+        
+        for i in range(flat_imputed.shape[1]):
+            flat_resampled[:, i] = np.interp(target_times, raw_timestamps, flat_imputed[:, i])
             
-        current_data = resampled_data
+        current_data = flat_resampled.reshape(-1, 543, 4)
         T = len(target_times)
     else:
-        current_data = raw_data
-        T = len(segment)
-
-    # 1. Impute Missing Data (Linear Interpolation for gaps)
-    # Flatten for Imputer
-    flat_data = current_data.flatten().tolist()
-    flat_data = imputer.process(flat_data, T)
+        current_data = imputed_data
+        T = T_raw
     
     # 2. Feature Selection
-    flat_data = selector.process(flat_data, T)
-    num_selected = selector.num_selected
+    # Selector expects flattened list but we can adapt it or just select manually here since we have structured array
+    # Selector.selected_indices is what we need.
+    selected_indices = selector.selected_indices # List of 92 indices
     
-    # 3. Normalization
-    flat_data = normalizer.process(flat_data, T, num_selected)
+    # Select: (T, 92, 4)
+    selected_data = current_data[:, selected_indices, :]
+    
+    # Split into Coords (x,y,z) and Confidence
+    coords_3d = selected_data[:, :, :3] # (T, 92, 3)
+    confidence = selected_data[:, :, 3] # (T, 92)
+    
+    # 3. Normalization (Rotation Agnostic)
+    # Returns (T, 92, 2)
+    coords_2d = normalizer.process(coords_3d)
+    
+    # 4. Kinematics
+    # Returns (T, 92, 4) -> [vx, vy, ax, ay]
+    kinematic_features = kinematics.compute(coords_2d, confidence)
+    
+    # 5. Assemble Final Vector
+    # [x, y, vx, vy, ax, ay, c]
+    # coords_2d: (T, N, 2)
+    # kinematic_features: (T, N, 4)
+    # confidence: (T, N) -> (T, N, 1)
+    
+    final_features = np.concatenate([
+        coords_2d, 
+        kinematic_features, 
+        confidence[:, :, np.newaxis]
+    ], axis=2) # (T, N, 7)
+    
+    # Flatten for storage
+    flat_final = final_features.flatten().tolist()
     
     # Create Dummy Mask
-    all_masks = [1, 1, 1, 1] * T
+    all_masks = [1] * T # Simple mask for now
 
     return {
-        'keypoints': flat_data,
+        'keypoints': flat_final,
         'mask': all_masks,
-        'length': T
+        'length': T,
+        'coords_3d': coords_3d.tolist() # Added for debug validation
     }
 
 def worker_task(args: Tuple[str, pd.DataFrame, Path, float]) -> List[Dict[str, Any]]:
@@ -196,7 +251,7 @@ class ShardWriter:
         
         # Feature Selector to get output dim
         self.selector = FeatureSelector()
-        self.feature_dim = self.selector.num_selected * 2 # 2D (X, Y) only
+        self.feature_dim = self.selector.num_selected * 7 # 7 channels
         
         # Find next shard index
         existing = list(self.output_dir.glob(f"{self.split}_data_*.parquet"))
@@ -215,7 +270,7 @@ class ShardWriter:
     def add(self, row: Dict[str, Any]):
         self.current_buffer.append(row)
         T = row['length']
-        # Update size calculation based on new feature dim
+        # Update size calculation
         self.current_size += T * (self.feature_dim * 4 + 4)
         
         if self.current_size >= self.shard_size_limit:
@@ -264,7 +319,7 @@ def validate_shards(output_dir: Path, split: str, target_fps: float) -> bool:
         schema = pq.read_schema(shards[-1])
         metadata = schema.metadata or {}
         saved_fps = metadata.get(b'target_fps', b'unknown').decode('utf-8')
-        saved_version = metadata.get(b'pipeline_version', b'1.0').decode('utf-8') # Default to 1.0 (old)
+        saved_version = metadata.get(b'pipeline_version', b'1.0').decode('utf-8')
         
         current_fps = str(target_fps) if target_fps else "native"
         

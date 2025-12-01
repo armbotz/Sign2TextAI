@@ -10,7 +10,8 @@ dependencies = [
     "pyarrow",
     "tqdm",
     "pyyaml",
-    "omegaconf"
+    "omegaconf",
+    "opencv-python"
 ]
 
 [build-system]

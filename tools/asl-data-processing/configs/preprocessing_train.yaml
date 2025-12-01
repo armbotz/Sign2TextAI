@@ -16,7 +16,7 @@ processing:
   shard_size_mb: 500
   
   # Number of worker processes
-  num_workers: 4
+  num_workers: 8
   
   # Target FPS for resampling (null to keep original)
   target_fps: 10

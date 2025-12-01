@@ -34,15 +34,22 @@ class Imputer:
         # Actually, let's look at the specific case: Missing Pose.
         # If the entire frame is 0.0, it's missing.
         
-        # Check for frames where all values are 0 (or close to 0)
-        frame_sums = np.abs(data).sum(axis=1)
-        missing_mask = frame_sums == 0
+        # Identify missing frames (all zeros or NaNs)
+        # Note: We now initialize missing data as NaN in preprocess.py
+        
+        # Check for NaNs
+        nan_mask = np.isnan(data).any(axis=1)
+        
+        # Check for Zeros (legacy support or if data came from elsewhere)
+        zero_mask = np.abs(data).sum(axis=1) == 0
+        
+        missing_mask = nan_mask | zero_mask
         
         if not np.any(missing_mask):
             return keypoints # No missing frames
             
-        # Convert missing frames to NaN so pandas can interpolate
-        data[missing_mask] = np.nan
+        # Convert zeros to NaN so pandas can interpolate (if mixed)
+        data[zero_mask] = np.nan
         
         # Create DataFrame for easy interpolation
         df = pd.DataFrame(data)
