@@ -1,0 +1,25 @@
+experiment_name: "asl_pretrain"
+
+trainer:
+  epochs: 50
+  lr: 0.001
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+
+data:
+  type: asl
+  root: data  # Assumes 'data/processed_data' exists
+  batch_size: 32
+  num_workers: 4
+  masking_ratio: 0.5 # 50% of frames masked
+
+model:
+  type: asl_translator
+  input_dim: 602 # 86 * 7
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.1
+
+training:
+  mode: pretrain # 'pretrain' or 'finetune'
+  amp: true

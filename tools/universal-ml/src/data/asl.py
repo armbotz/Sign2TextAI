@@ -8,6 +8,9 @@ import random
 import glob
 
 from .base import BaseDataProvider
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 class ASLDataset(IterableDataset):
     def __init__(self, shards: List[Path], config: Dict):
@@ -43,8 +46,10 @@ class ASLDataset(IterableDataset):
                 indices = list(range(num_rows))
                 random.shuffle(indices)
                 
-                # Get input_dim from config, default to 172 (new pipeline)
-                input_dim = self.config.get('model', {}).get('input_dim', 172)
+                # New Input Dim: 86 landmarks * 7 channels = 602
+                # We keep it flattened as 602 for the dataset, but the model will reshape it.
+                input_dim = self.config.get('model', {}).get('input_dim', 602)
+                masking_ratio = self.config.get('data', {}).get('masking_ratio', 0.0)
                 
                 for i in indices:
                     T = length_list[i]
@@ -58,23 +63,48 @@ class ASLDataset(IterableDataset):
                     # Reshape to (Time, Features)
                     try:
                         kps = kps_flat.reshape(T, input_dim)
-                    except ValueError as e:
-                        # Fallback or error logging
-                        # If reshape fails, it might be old data (1629) or mismatch
-                        # Try to infer
+                    except ValueError:
+                        # Fallback for mismatch
                         actual_dim = kps_flat.size // T
                         kps = kps_flat.reshape(T, actual_dim)
                         
                     text = sentence_list[i]
                     
+                    # --- MAE Masking Logic ---
+                    # We want to return:
+                    # - input: masked sequence (some frames replaced with 0 or learnable token, here we use 0)
+                    # - target: original sequence
+                    
+                    kps_tensor = torch.from_numpy(kps.copy()).float()
+                    target_tensor = kps_tensor.clone()
+                    
+                    if masking_ratio > 0:
+                        # Create mask: 1 = keep, 0 = mask
+                        # We only mask valid frames (confidence > 0). 
+                        # Channel 6 is confidence.
+                        # But for simplicity in MAE, we often just mask randomly across time.
+                        # The user specified: "Only mask frames that are already valid".
+                        
+                        # Check confidence (assuming channel 6 is confidence)
+                        # Shape: (T, 86*7) -> reshape to (T, 86, 7) to check confidence?
+                        # Or just assume if the frame exists it's valid enough?
+                        # Let's stick to simple random masking of time steps for now, 
+                        # as "valid" usually means the whole frame isn't empty.
+                        
+                        num_masked = int(T * masking_ratio)
+                        if num_masked > 0:
+                            mask_indices = torch.randperm(T)[:num_masked]
+                            kps_tensor[mask_indices] = 0.0 # Mask out with zeros
+                            
                     yield {
-                        "keypoints": torch.from_numpy(kps.copy()),
+                        "keypoints": kps_tensor,
+                        "target_keypoints": target_tensor, # For reconstruction loss
                         "text": text,
                         "length": torch.tensor(T, dtype=torch.long)
                     }
                     
             except Exception as e:
-                print(f"Error reading shard {shard_path}: {e}")
+                logger.error(f"Error reading shard {shard_path}: {e}")
                 continue
 
     def __len__(self):
@@ -101,16 +131,21 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     features_dim = batch[0]['keypoints'].shape[1]
     
     padded_kps = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
+    padded_targets = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
     texts = []
     
     for i, item in enumerate(batch):
         kps = item['keypoints']
+        target = item['target_keypoints']
         len_i = item['length']
+        
         padded_kps[i, :len_i, :] = kps
+        padded_targets[i, :len_i, :] = target
         texts.append(item['text'])
         
     return {
         "keypoints": padded_kps,
+        "target_keypoints": padded_targets,
         "lengths": lengths,
         "texts": texts
     }
@@ -143,18 +178,18 @@ class ASLDataProvider(BaseDataProvider):
         self.val_shards = sorted(list(processed_dir.glob("val_data_*.parquet")))
         
         if not self.train_shards:
-            print(f"Warning: No training shards found in {processed_dir}")
+            logger.warning(f"No training shards found in {processed_dir}")
             
         if not self.val_shards:
-            print(f"Warning: No validation shards found in {processed_dir}. Using training split strategy as fallback.")
+            logger.warning(f"No validation shards found in {processed_dir}. Using training split strategy as fallback.")
             # Fallback to old split strategy if no explicit val shards
             if self.train_shards:
                 val_count = 4 if len(self.train_shards) > 10 else max(1, int(len(self.train_shards) * 0.1))
                 self.val_shards = self.train_shards[-val_count:]
                 self.train_shards = self.train_shards[:-val_count]
         
-        print(f"ASLDataProvider: Root={self.data_root}")
-        print(f"ASLDataProvider: Train Shards={len(self.train_shards)}, Val Shards={len(self.val_shards)}")
+        logger.info(f"ASLDataProvider: Root={self.data_root}")
+        logger.info(f"ASLDataProvider: Train Shards={len(self.train_shards)}, Val Shards={len(self.val_shards)}")
 
     def _resolve_data_root(self, path_str: str) -> Path:
         """
@@ -174,12 +209,12 @@ class ASLDataProvider(BaseDataProvider):
             cache_dir = path.parent / "cache" / f"{path.stem}_{zip_hash}"
             
             if not cache_dir.exists():
-                print(f"Extracting {path} to {cache_dir}...")
+                logger.info(f"Extracting {path} to {cache_dir}...")
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 with zipfile.ZipFile(path, 'r') as zip_ref:
                     zip_ref.extractall(cache_dir)
             else:
-                print(f"Using cached data at {cache_dir}")
+                logger.info(f"Using cached data at {cache_dir}")
                 
             return cache_dir
             

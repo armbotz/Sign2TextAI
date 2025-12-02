@@ -12,9 +12,14 @@ from pathlib import Path
 from typing import List, Dict, Any, Tuple
 from tqdm import tqdm
 
-from .config import Config
-from .mediapipe_wrapper import MediaPipeWrapper
-from .writer import ParquetWriter
+try:
+    from .config import Config
+    from .mediapipe_wrapper import MediaPipeWrapper
+    from .writer import ParquetWriter
+except ImportError:
+    from config import Config
+    from mediapipe_wrapper import MediaPipeWrapper
+    from writer import ParquetWriter
 
 logger = logging.getLogger(__name__)
 

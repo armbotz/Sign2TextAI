@@ -17,10 +17,17 @@ LANDMARK_STRUCT = pa.struct([
     ('z', pa.float16())
 ])
 
+POSE_LANDMARK_STRUCT = pa.struct([
+    ('x', pa.float16()),
+    ('y', pa.float16()),
+    ('z', pa.float16()),
+    ('visibility', pa.float16())
+])
+
 SCHEMA = pa.schema([
     ('frame_index', pa.uint32()),
     ('timestamp', pa.float32()),
-    ('pose', pa.list_(LANDMARK_STRUCT)),
+    ('pose', pa.list_(POSE_LANDMARK_STRUCT)),
     ('face', pa.list_(LANDMARK_STRUCT)),
     ('left_hand', pa.list_(LANDMARK_STRUCT)),
     ('right_hand', pa.list_(LANDMARK_STRUCT)),

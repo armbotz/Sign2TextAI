@@ -35,8 +35,16 @@ class Engine:
             
         # TensorBoard Setup
         log_dir = config.get('trainer', {}).get('log_dir', 'reports/runs')
+        
+        # Run Naming
+        experiment_name = config.get('experiment_name', 'run')
+        model_type = config.get('model', {}).get('type', 'asl')
+        mode = config.get('training', {}).get('mode', 'finetune')
         timestamp = time.strftime("%Y%m%d-%H%M%S")
-        self.run_dir = Path(log_dir) / f"run_{timestamp}"
+        
+        run_name = f"{experiment_name}_{model_type}_{mode}_{timestamp}"
+        
+        self.run_dir = Path(log_dir) / run_name
         self.writer = SummaryWriter(log_dir=str(self.run_dir))
         logger.info(f"TensorBoard logging to {self.run_dir}")
 
@@ -64,9 +72,11 @@ class Engine:
             # Log epoch-level metrics
             self.writer.add_scalar('Epoch/Train_Loss', train_metrics.get('loss', 0), epoch)
             self.writer.add_scalar('Epoch/Val_Loss', val_metrics.get('val_loss', 0), epoch)
-            self.writer.add_scalar('Epoch/Val_WER', val_metrics.get('val_wer', 0), epoch)
-            self.writer.add_scalar('Epoch/Val_CER', val_metrics.get('val_cer', 0), epoch)
-            self.writer.add_scalar('Epoch/Val_BLEU', val_metrics.get('val_bleu', 0), epoch)
+            
+            if 'val_wer' in val_metrics:
+                self.writer.add_scalar('Epoch/Val_WER', val_metrics.get('val_wer', 0), epoch)
+                self.writer.add_scalar('Epoch/Val_CER', val_metrics.get('val_cer', 0), epoch)
+                self.writer.add_scalar('Epoch/Val_BLEU', val_metrics.get('val_bleu', 0), epoch)
             
             # --- CHECKPOINTING ---
             # (Simple logic for now, can be expanded)
@@ -133,9 +143,12 @@ class Engine:
         for i, batch in enumerate(pbar):
             metrics = self.model.val_step(batch)
             total_loss += metrics.get('val_loss', 0.0)
-            total_wer += metrics.get('val_wer', 0.0)
-            total_cer += metrics.get('val_cer', 0.0)
-            total_bleu += metrics.get('val_bleu', 0.0)
+            
+            if 'val_wer' in metrics:
+                total_wer += metrics.get('val_wer', 0.0)
+                total_cer += metrics.get('val_cer', 0.0)
+                total_bleu += metrics.get('val_bleu', 0.0)
+                
             steps += 1
             
             if self.debug_mode and i >= 0:
@@ -143,13 +156,12 @@ class Engine:
                 break
                 
         avg_loss = total_loss / max(1, steps)
-        avg_wer = total_wer / max(1, steps)
-        avg_cer = total_cer / max(1, steps)
-        avg_bleu = total_bleu / max(1, steps)
         
-        return {
-            'val_loss': avg_loss,
-            'val_wer': avg_wer,
-            'val_cer': avg_cer,
-            'val_bleu': avg_bleu
-        }
+        results = {'val_loss': avg_loss}
+        
+        if total_wer > 0 or total_cer > 0:
+            results['val_wer'] = total_wer / max(1, steps)
+            results['val_cer'] = total_cer / max(1, steps)
+            results['val_bleu'] = total_bleu / max(1, steps)
+        
+        return results

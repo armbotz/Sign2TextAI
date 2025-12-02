@@ -9,7 +9,7 @@ paths:
   out_dir: "../../data/keypoints2"
 
 runtime:
-  worker_limit: 4  # Adjust based on CPU cores
+  worker_limit: 5  # Adjust based on CPU cores
   batch_size: 1
 
 processing:

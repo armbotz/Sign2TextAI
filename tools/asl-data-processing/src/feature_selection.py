@@ -23,7 +23,7 @@ class FeatureSelector:
         # Shoulders (11,12), Elbows (13,14), Wrists (15,16), Hips (23,24)
         self.selected_pose_indices = [11, 12, 13, 14, 15, 16, 23, 24]
         
-        # 2. FACE (42 Points) - Grammar Subset
+        # 2. FACE (36 Points) - Grammar Subset
         self.selected_face_local_indices = [
             # -- BROWS (10) --
             336, 296, 334, 293, 300, # Left
@@ -33,7 +33,7 @@ class FeatureSelector:
             362, 263, 386, 374,      # Left
             33, 133, 159, 145,       # Right
             
-            # -- LIPS (20) --
+            # -- LIPS (14) --
             61, 291,                 # Corners
             37, 0, 267,              # Upper Center
             40, 270,                 # Upper Mid

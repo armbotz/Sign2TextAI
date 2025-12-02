@@ -1,0 +1,28 @@
+experiment_name: "asl_finetune"
+
+trainer:
+  epochs: 50
+  lr: 0.0001 # Lower LR for fine-tuning
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+
+data:
+  type: asl
+  root: data
+  batch_size: 16
+  num_workers: 4
+  masking_ratio: 0.0 # No masking for fine-tuning
+
+model:
+  type: asl_translator
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.1
+  # Path to the BEST pre-trained model. 
+  # Updated for verification with the recent run.
+  pretrained_checkpoint: "tools/universal-ml/reports/runs/asl_pretrain_asl_translator_pretrain_20251201-184126/models/best_model.ckpt"
+
+training:
+  mode: finetune
+  amp: true

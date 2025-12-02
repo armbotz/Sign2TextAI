@@ -15,12 +15,23 @@ import random
 import sys
 from pathlib import Path
 from tqdm import tqdm
+import cv2
+import threading
+import time
+import queue
 
-from .config import load_config
-from .manifest import ManifestSystem
-from .worker import process_video_task, run_inference_on_video, worker_init
-from .viz import create_debug_video
-from .writer import ParquetWriter
+try:
+    from .config import load_config
+    from .manifest import ManifestSystem
+    from .worker import process_video_task, run_inference_on_video, worker_init
+    from .viz import create_debug_video
+    from .writer import ParquetWriter
+except ImportError:
+    from config import load_config
+    from manifest import ManifestSystem
+    from worker import process_video_task, run_inference_on_video, worker_init
+    from viz import create_debug_video
+    from writer import ParquetWriter
 
 # Configure logging
 logging.basicConfig(
@@ -75,17 +86,25 @@ def run_smoke_test(config_path: str):
     create_debug_video(video_path, landmarks, out_path)
     logger.info("Smoke Test Complete.")
 
-import threading
-import time
-import queue
+def count_frames_fast(video_path: Path) -> int:
+    """
+    Quickly counts frames using OpenCV. 
+    Opening and reading header is fast enough if we don't decode.
+    """
+    try:
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return 0
+        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        cap.release()
+        return count
+    except:
+        return 0
 
 def monitor_progress(q: multiprocessing.Queue, pbar: tqdm, total_videos: int):
     """
     Monitor thread that reads from the queue and updates the progress bar.
-    Also estimates total frames based on average.
     """
-    frames_so_far = 0
-    
     while True:
         try:
             # Non-blocking get with timeout to allow checking for exit
@@ -93,7 +112,6 @@ def monitor_progress(q: multiprocessing.Queue, pbar: tqdm, total_videos: int):
             if inc is None: # Sentinel
                 break
                 
-            frames_so_far += inc
             pbar.update(inc)
             
         except queue.Empty:
@@ -128,16 +146,21 @@ def main():
     # Prepare args - only video path needed now, config is in initializer
     task_args = [f for f in todo_files]
     
-    # Global progress bars
-    # We prioritize frames, but we don't know total frames upfront.
-    # We'll use a dynamic tqdm for frames.
+    # Pre-scan for total frames
+    logger.info("Pre-scanning videos to calculate total frames (this might take a minute)...")
     
-    # Initial guess: 2000 frames per video? 
-    # We will update this as we go if we want, or just leave it dynamic.
-    # User asked for ETA. ETA needs a total.
-    # Let's start with a rough estimate and update it.
-    estimated_total = len(todo_files) * 2000 
-    pbar_frames = tqdm(total=estimated_total, desc="Total Frames", unit="fr")
+    total_frames_todo = 0
+    # Use a pool to scan headers quickly
+    with multiprocessing.Pool(num_workers) as scan_pool:
+        # We can use imap to get results as they come
+        counts = list(tqdm(scan_pool.imap(count_frames_fast, task_args), total=len(task_args), desc="Counting Frames", unit="vid"))
+        total_frames_todo = sum(counts)
+        
+    logger.info(f"Total frames to process: {total_frames_todo}")
+    
+    # Main Progress Bar
+    # smoothing=0.1 makes it more responsive to recent speed
+    pbar_frames = tqdm(total=total_frames_todo, desc="Processing", unit="fr", smoothing=0.1)
     
     total_frames_processed = 0
     videos_done = 0
@@ -157,14 +180,6 @@ def main():
             for video_name, frames_done in pool.imap_unordered(process_video_task, task_args):
                 videos_done += 1
                 total_frames_processed += frames_done
-                # Note: frames are already updated via queue live.
-                # We just need to update the ETA/Total estimate.
-                
-                # Update estimate
-                avg_frames = total_frames_processed / videos_done
-                new_total = int(avg_frames * total_videos)
-                pbar_frames.total = new_total
-                pbar_frames.refresh()
                 
                 # Print status update
                 pbar_frames.write(f"[{videos_done}/{total_videos}] Finished {video_name} ({frames_done} frames)")

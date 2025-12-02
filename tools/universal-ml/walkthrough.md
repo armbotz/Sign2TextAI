@@ -93,32 +93,30 @@ Ensure your ASL Parquet shards are available. The framework expects the followin
 ```
 
 ### Step 2: Create Configuration
-Create a file named `my_training_config.yaml` (e.g., in `tools/universal-ml/config/`):
+We now have two configurations for the two-phase training.
 
-```yaml
-trainer:
-  epochs: 50
-  lr: 1e-4
-  log_dir: tools/universal-ml/reports/runs  # Store logs inside the tool folder
+**Pre-training (MAE)**: `tools/universal-ml/config/asl_pretrain.yaml`
+- Learns physics/kinematics by reconstructing masked frames.
+- Loss: MSE.
 
-data:
-  type: asl
-  root: data  # Assumes 'data/processed_data' exists in project root
-  batch_size: 16
-  num_workers: 4
-
-model:
-  type: tcn
-  input_dim: 1629
-  hidden_dim: 256
-  num_layers: 4
-```
+**Fine-tuning (Translation)**: `tools/universal-ml/config/asl_finetune.yaml`
+- Learns to translate ASL to English.
+- Loss: CTC.
+- **Important**: You must set `model.pretrained_checkpoint` to the path of your best pre-trained model.
 
 ### Step 3: Run Training
-Execute the training script from the project root:
 
+**Phase 1: Pre-training**
 ```bash
-tools/universal-ml/.venv/Scripts/python tools/universal-ml/src/main.py --config tools/universal-ml/config/my_training_config.yaml
+python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_pretrain.yaml
+```
+
+**Phase 2: Fine-tuning**
+1. Find your best model: `tools/universal-ml/reports/runs/asl_pretrain_.../models/best_model.ckpt`
+2. Edit `tools/universal-ml/config/asl_finetune.yaml` and update `pretrained_checkpoint`.
+3. Run:
+```bash
+python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_finetune.yaml
 ```
 
 ### Step 4: Monitor Progress

@@ -8,9 +8,6 @@ A modular, configuration-driven Machine Learning framework designed for reproduc
 -   **Advanced Logging**: Real-time TensorBoard metrics.
     ```bash
     # Run from project root
--   **Advanced Logging**: Real-time TensorBoard metrics.
-    ```bash
-    # Run from project root
     tensorboard --logdir tools/universal-ml/reports/runs
     ```
 -   **Metrics**: Tracks Loss, WER (Word Error Rate), and BLEU scores.
@@ -38,8 +35,6 @@ Imagine a single frame where the user is signing 'A'. The input for that frame l
 ```
 The model learns how these coordinates move over time to predict the sequence of characters (e.g., "h-e-l-l-o").
 
-The model learns how these coordinates move over time to predict the sequence of characters (e.g., "h-e-l-l-o").
-
 ## Deep Dive: Data Pipeline
 
 You asked about the specific data format and potential issues. Here is exactly what is happening under the hood:
@@ -55,20 +50,31 @@ You asked about the specific data format and potential issues. Here is exactly w
 ### 2. Time & Normalization
 -   **Variable Length**: We do **NOT** squash every video to a fixed number of frames (e.g., 100 frames).
     -   A short word might be 30 frames.
+
+## Quick Start
+
+### 1. Install Dependencies
+```bash
 python -m venv .venv
 .venv/Scripts/pip install -e .
 ```
 
-### 2. Run a Training Job
+### 2. Run Pre-training (MAE)
 ```bash
-# Run with default debug config
-python src/main.py --config config/asl_debug.yaml
+# Run with debug config (1 epoch, 1 batch)
+python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_pretrain.yaml --debug
 ```
 
-### 3. Run a Batch Sweep
+### 3. Run Fine-tuning (CTC)
+```bash
+# Update the pretrained_checkpoint path in asl_finetune.yaml first!
+python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_finetune.yaml --debug
+```
+
+### 4. Run a Batch Sweep
 ```bash
 # Run multiple experiments defined in a config
-python src/sweep.py --config config/sweep_debug.yaml
+python tools/universal-ml/src/sweep.py --config config/sweep_debug.yaml
 ```
 
 ## Documentation

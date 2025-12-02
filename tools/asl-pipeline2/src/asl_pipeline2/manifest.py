@@ -1,7 +1,10 @@
 import glob
 from pathlib import Path
 from typing import List, Set
-from .config import Config
+try:
+    from .config import Config
+except ImportError:
+    from config import Config
 import logging
 
 logger = logging.getLogger(__name__)
