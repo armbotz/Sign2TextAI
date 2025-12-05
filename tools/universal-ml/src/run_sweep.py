@@ -1,0 +1,171 @@
+import argparse
+import sys
+import copy
+from pathlib import Path
+import yaml
+
+# Add src to path
+sys.path.append(str(Path(__file__).parent))
+
+from utils.config import load_config
+from utils.logging import setup_logging, get_logger
+from core.engine import Engine
+from main import get_data_provider, get_model_adapter, get_device
+
+logger = get_logger(__name__)
+
+def merge_overrides(config, overrides):
+    """
+    Applies a list of dot-notation overrides to a config dictionary.
+    Example: "model.type=tcn" -> config['model']['type'] = 'tcn'
+    """
+    for override in overrides:
+        key, value = override.split('=', 1)
+        
+        # Parse value (int, float, bool, str)
+        if value.lower() == 'true': value = True
+        elif value.lower() == 'false': value = False
+        else:
+            try:
+                if '.' in value: value = float(value)
+                else: value = int(value)
+            except ValueError:
+                pass # Keep as string
+        
+        # Navigate and set
+        parts = key.split('.')
+        current = config
+        for part in parts[:-1]:
+            current = current.setdefault(part, {})
+        current[parts[-1]] = value
+    return config
+
+def get_next_sweep_id(log_dir: Path, experiment_name: str) -> int:
+    """
+    Scans log_dir for folders matching '{N}_{experiment_name}' or '{N}_{experiment_name}_*'.
+    Returns max(N) + 1.
+    """
+    if not log_dir.exists():
+        return 1
+    
+    max_id = 0
+    expected_start = f"_{experiment_name}"
+    
+    for path in log_dir.iterdir():
+        if path.is_dir():
+            parts = path.name.split('_')
+            if parts[0].isdigit():
+                current_id = int(parts[0])
+                # Check if the rest of the folder name matches the experiment name
+                # We check if path.name starts with "{current_id}_{experiment_name}"
+                # This covers "1_tcn" and "1_tcn_baseline" and "1_tcn_old_suffix"
+                prefix = f"{current_id}_{experiment_name}"
+                if path.name == prefix or path.name.startswith(prefix + "_"):
+                    max_id = max(max_id, current_id)
+    return max_id + 1
+
+def run_experiment(base_config, experiment, sweep_name):
+    name = experiment['name']
+    overrides = experiment['overrides']
+    resume_id = experiment.get('resume_id', None)
+    
+    # Determine Sweep ID for this specific experiment
+    if resume_id is not None and resume_id > 0:
+        sweep_id = resume_id
+        logger.info(f"♻️ Resuming Experiment '{name}' with Sweep ID: {sweep_id}")
+    else:
+        # Calculate next ID for this experiment name
+        log_dir = Path(base_config.get('trainer', {}).get('log_dir', 'reports/runs'))
+        sweep_id = get_next_sweep_id(log_dir, name)
+        logger.info(f"🆕 Starting Experiment '{name}' with New Sweep ID: {sweep_id}")
+
+    # Construct Run Name: ID_ModelName
+    run_name = f"{sweep_id}_{name}"
+    
+    # Validation: If resuming, check if directory exists
+    log_dir = Path(base_config.get('trainer', {}).get('log_dir', 'reports/runs'))
+    run_dir = log_dir / run_name
+    
+    if resume_id is not None and resume_id > 0 and not run_dir.exists():
+        logger.warning(f"⚠️ Resume requested (ID {resume_id}) but directory {run_dir} does not exist!")
+        # We proceed anyway, it will just start fresh in that folder
+    
+    logger.info(f"🚀 Starting Run: {run_name}")
+    
+    # Deep copy base config to avoid polluting other runs
+    config = copy.deepcopy(base_config)
+    
+    # Apply overrides
+    config = merge_overrides(config, overrides)
+    config['experiment_name'] = name
+    config['run_name'] = run_name # Pass explicit run name to Engine
+    
+    # Pass resume_checkpoint_type to config so Engine can see it
+    if 'resume_checkpoint_type' in experiment:
+        if 'trainer' not in config: config['trainer'] = {}
+        config['trainer']['resume_checkpoint_type'] = experiment['resume_checkpoint_type']
+    
+    # Initialize Components
+    data_provider = get_data_provider(config)
+    device = get_device(config)
+    
+    train_loader = data_provider.get_train_loader()
+    steps_per_epoch = len(train_loader)
+    
+    model_adapter = get_model_adapter(config, device, steps_per_epoch)
+    
+    # Run Engine
+    engine = Engine(config, data_provider, model_adapter)
+    engine.run()
+    
+    logger.info(f"✅ Run {run_name} Completed.")
+
+def main():
+    parser = argparse.ArgumentParser(description="Universal ML Sweep Runner")
+    parser.add_argument("--config", type=str, required=True, help="Path to sweep config file (e.g., architecture_sweep.yaml)")
+    args = parser.parse_args()
+    
+    # Load Sweep Config
+    with open(args.config, 'r') as f:
+        sweep_config = yaml.safe_load(f)
+        
+    if 'sweep' not in sweep_config:
+        logger.error("Config file does not contain a 'sweep' section.")
+        return
+
+    sweep = sweep_config['sweep']
+    base_config_path = sweep['base_config']
+    experiments = sweep['experiments']
+    sweep_name = sweep['name']
+    
+    logger.info(f"Running Sweep: {sweep_name}")
+    logger.info(f"Base Config: {base_config_path}")
+    logger.info(f"Found {len(experiments)} experiments.")
+    
+    # Load Base Config
+    base_config = load_config(base_config_path)
+    
+    # Run Experiments
+    for exp in experiments:
+        try:
+            run_experiment(base_config, exp, sweep_name)
+        except KeyboardInterrupt:
+            logger.info("🛑 Sweep Interrupted by User.")
+            sys.exit(0)
+        except FileNotFoundError as e:
+             if "checkpoint" in str(e):
+                 logger.error(f"❌ Experiment {exp['name']} Failed: {e} - Skipping to next.")
+                 continue
+             raise e
+        except Exception as e:
+            if "DataLoader worker" in str(e) and "exited unexpectedly" in str(e):
+                logger.error(f"🛑 Experiment {exp['name']} Interrupted (DataLoader worker crash). Stopping Sweep.")
+                sys.exit(0)
+                
+            logger.error(f"❌ Experiment {exp['name']} Failed: {e}")
+            import traceback
+            traceback.print_exc()
+
+if __name__ == "__main__":
+    setup_logging()
+    main()

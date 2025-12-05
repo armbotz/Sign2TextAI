@@ -1,0 +1,180 @@
+# Universal ML Sweep Architecture
+
+This document provides a high-level overview of the `universal-ml` system. It is designed to help developers and AI agents understand the codebase structure, design patterns, and extension points to ensure modularity and prevent code duplication.
+
+## 1. System Overview
+
+The system is designed as a **framework-agnostic training engine** that decouples the *training loop* from the *model implementation* and *data loading*.
+
+### Core Philosophy
+*   **The Engine is Generic**: `src/core/engine.py` handles the training loop, logging, checkpointing, and reporting. It should **rarely** need modification for specific models.
+*   **Adapters Handle Specifics**: `src/models/base.py` defines the interface. `src/models/pytorch.py` implements it for PyTorch. New frameworks (e.g., JAX, TensorFlow) would need their own adapters.
+*   **Config Driven**: Everything is controlled via YAML configuration files using `omegaconf`.
+
+### Data Flow
+```mermaid
+graph TD
+    Config[YAML Config] --> Runner[run_sweep.py]
+    Runner --> Engine[Engine (src/core/engine.py)]
+    
+    subgraph "Core Loop"
+        Engine --> Data[DataProvider (src/data/*)]
+        Engine --> Model[ModelAdapter (src/models/*)]
+        Engine --> State[TrainerState (src/core/state.py)]
+    end
+    
+    Data --> Batch[Batch Dict]
+    Batch --> Model
+    Model --> Metrics[Loss/Metrics]
+    Metrics --> Engine
+```
+
+## 2. Directory Structure
+
+```text
+tools/universal-ml/
+├── config/                 # Configuration files
+│   ├── asl_base.yaml       # Base settings (defaults)
+│   ├── architecture_sweep.yaml # Sweep definitions (experiments)
+│   └── ...
+├── reports/                # Output directory (logs, checkpoints, tensorboard)
+├── src/
+│   ├── core/               # The generic training machinery
+│   │   ├── engine.py       # Main training loop (Train/Val/Save)
+│   │   └── state.py        # Tracks global step, best metrics, epoch
+│   ├── data/               # Data loading logic
+│   │   ├── base.py         # Abstract Base Class for DataProviders
+│   │   ├── asl.py          # ASL-specific implementation
+│   │   └── tokenizer.json  # Shared tokenizer
+│   ├── models/             # Model logic
+│   │   ├── base.py         # Abstract Base Class for ModelAdapters
+│   │   ├── pytorch.py      # PyTorch generic adapter (handles device, amp, saving)
+│   │   └── architectures/  # Actual neural network definitions (nn.Module)
+│   ├── scripts/            # Utility scripts (e.g., train_tokenizer.py)
+│   └── run_sweep.py        # Entry point
+└── ARCHITECTURE.md         # This file
+```
+
+## 3. Key Components
+
+### 3.1. The Engine (`src/core/engine.py`)
+*   **Responsibility**: Iterates through epochs and batches, logs to TensorBoard, saves checkpoints, handles interrupts (`Ctrl+C`).
+*   **Input**: A `config` dict, a `DataProvider`, and a `ModelAdapter`.
+*   **Invariant**: The Engine does not know *what* the model is (CNN, Transformer, etc.) or *what* the data is (Images, Text, Audio). It just passes batches to `model.train_step()`.
+
+### 3.2. Model Adapter (`src/models/`)
+*   **Interface**: Defined in `base.py`.
+*   **Key Methods**:
+    *   `train_step(batch) -> metrics`: Performs forward/backward pass, returns loss dict.
+    *   `val_step(batch) -> metrics`: Performs inference, returns validation metrics.
+    *   `save(path)/load(path)`: Handles serialization.
+*   **PyTorchAdapter (`pytorch.py`)**:
+    *   Handles `device` movement (GPU/CPU).
+    *   Handles `AMP` (Automatic Mixed Precision).
+    *   Handles `GradScaler` and `Optimizer` stepping.
+    *   **Extension**: If you add a new Model Architecture (e.g., `MyNewModel`), you usually **do not** need to change `PyTorchAdapter`. You just instantiate `MyNewModel` inside `_init_model`.
+
+### 3.3. Data Provider (`src/data/`)
+*   **Interface**: Defined in `base.py`.
+*   **Key Methods**:
+    *   `get_train_loader() -> DataLoader`
+    *   `get_val_loader() -> DataLoader`
+*   **ASLDataProvider (`asl.py`)**:
+    *   Reads Parquet files.
+    *   Handles Tokenization (using `tokenizer.json`).
+    *   Handles Normalization (lowercase, regex).
+    *   Handles Filtering (`max_frames`).
+
+## 4. Configuration System
+
+The system uses a hierarchical configuration:
+
+1.  **Base Config** (e.g., `asl_base.yaml`): Sets defaults for `trainer`, `data`, `model`.
+2.  **Experiment Config** (in `architecture_sweep.yaml`): Defines a specific experiment (e.g., "tcn_baseline").
+3.  **Overrides**: The experiment config can override specific keys (e.g., `model.dropout=0.3`).
+
+**Merging Logic** (`run_sweep.py`):
+`Final Config = Base Config + Experiment Overrides`
+
+## 5. Extension Guide
+
+### How to Add a New Model Architecture
+1.  Create the PyTorch model file in `src/models/architectures/my_model.py`.
+2.  Update `src/models/pytorch.py`:
+    *   Import your model.
+    *   Update `_init_model` to instantiate it based on `config['model']['type']`.
+3.  Add a new entry in `architecture_sweep.yaml` with `model.type: my_model`.
+
+### How to Add a New Dataset
+1.  Create `src/data/my_dataset.py` implementing `BaseDataProvider`.
+2.  Update `run_sweep.py`'s `get_data_provider` function to return your new provider when `config['data']['type'] == 'my_dataset'`.
+3.  Create a config file (e.g., `my_dataset_base.yaml`).
+
+### How to Add a New Metric
+1.  Update `src/models/pytorch.py` (or relevant adapter).
+2.  Calculate the metric in `val_step`.
+3.  Add it to the returned `metrics` dictionary.
+4.  (Optional) Update `Engine._validate_epoch` if you need special logging casing (e.g., `val_wer` -> `Val_WER`).
+
+## 6. Best Practices for Refactoring
+
+*   **Don't Duplicate Logic**: If you need to change how checkpoints are saved, change it in `ModelAdapter.save`, not in `Engine`.
+*   **Keep Engine Clean**: The `Engine` should remain focused on the loop. Do not add data-specific preprocessing or model-specific loss calculations there.
+*   **Use Configs**: Avoid hardcoding constants. Put them in `yaml` and read them via `self.config`.
+
+## 7. Configuration Reference
+
+This section documents all available configuration keys found in the codebase.
+
+### 7.1. Trainer (`trainer`)
+Controls the training loop execution.
+
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `epochs` | `20` | Total number of epochs to train. |
+| `lr` | `0.001` | **Legacy**: Often overridden by `training.lr`. Initial learning rate. |
+| `log_dir` | `reports/runs` | Directory where logs and checkpoints are saved. |
+| `debug` | `False` | If `True`, runs only 1 epoch and minimal batches for testing. |
+| `overfit_batch` | `False` | If `True`, trains on a single batch repeatedly to verify model capacity. |
+| `resume_checkpoint_type` | `last` | Which checkpoint to load when resuming: `last`, `best`, or `interrupted`. |
+| `limit_train_batches` | `None` | (Debug) Limit number of batches per epoch. |
+| `accumulate_grad_batches` | `1` | Number of batches to accumulate gradients before stepping optimizer. |
+
+### 7.2. Data (`data`)
+Controls data loading and preprocessing.
+
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `type` | `asl` | The data provider to use (matches `get_data_provider` in `run_sweep.py`). |
+| `root` | `data` | Path to the dataset root (folder or zip). |
+| `batch_size` | `32` | Batch size per worker. |
+| `num_workers` | `4` | Number of DataLoader workers. |
+| `persistent_workers` | `False` | Keep workers alive between epochs (faster but uses more RAM). |
+| `prefetch_factor` | `2` | Number of batches to prefetch per worker. |
+| `masking_ratio` | `0.0` | (MAE) Percentage of frames to mask during training. |
+| `max_frames` | `None` | Filter out sequences longer than this (e.g., `500`). |
+
+### 7.3. Model (`model`)
+Controls model architecture instantiation.
+
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `type` | `asl` | Model architecture alias (e.g., `tcn`, `transformer`, `asl_translator`). |
+| `input_dim` | `602` | Input feature dimension (e.g., 86 landmarks * 7 channels). |
+| `hidden_dim` | `256` | Internal hidden dimension size. |
+| `num_layers` | `4` | Number of layers (depth). |
+| `dropout` | `0.1` | Dropout probability. |
+| `downsampling_factor` | `1` | Stride factor for CTC length calculation (e.g., `2` if model halves length). |
+| `pretrained_checkpoint` | `None` | Path to a checkpoint to load weights from (for fine-tuning). |
+
+### 7.4. Training (`training`)
+Controls optimization and loss functions.
+
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `mode` | `finetune` | `pretrain` (reconstruction loss) or `finetune` (CTC loss). |
+| `amp` | `False` | Enable Automatic Mixed Precision (FP16). |
+| `lr` | `0.001` | Learning rate for the optimizer. |
+| `weight_decay` | `1e-4` | L2 regularization factor. |
+| `zero_infinity` | `True` | If `True`, zero out infinite CTC losses (prevents NaNs). |
+| `anti_blank_weight` | `0.0` | Penalty weight for predicting the Blank token (prevents "safe" blank predictions). |

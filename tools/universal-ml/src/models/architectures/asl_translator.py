@@ -79,9 +79,20 @@ class ASLTranslator(nn.Module):
         # Aggregate 86 nodes into 1 feature vector per frame
         x = torch.mean(x, dim=2) # (B, T, H)
         
+        # Create Padding Mask
+        # lengths: (B,)
+        # mask: (B, T) where True = Padding (Ignored)
+        if lengths is not None:
+            # Create boolean mask: True where idx >= length
+            # Ensure lengths is on same device
+            batch_size, max_len = x.shape[:2]
+            mask = torch.arange(max_len, device=x.device).expand(batch_size, max_len) >= lengths.unsqueeze(1)
+        else:
+            mask = None
+        
         # 4. Temporal Encoder
         for layer in self.temporal_layers:
-            x = layer(x) # (B, T, H)
+            x = layer(x, key_padding_mask=mask) # (B, T, H)
             
         # 5. Head
         if self.mode == 'pretrain':

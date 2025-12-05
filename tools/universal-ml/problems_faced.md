@@ -1,0 +1,54 @@
+# Problems Faced & Solutions Log
+
+This document tracks the critical technical challenges encountered during the development of the ASL Translation Model, serving as a knowledge base for future debugging.
+
+## 1. The "Zero Loss" Trap (CTC Validity)
+**Symptom**: Training loss dropped to `0.0` immediately, but the model learned nothing.
+**Cause**:
+-   **CTC Requirement**: `Input_Frames >= 2 * Target_Tokens + 1`.
+-   **Data Issue**: Many samples had `Frames < Tokens`.
+-   **Result**: PyTorch's `CTCLoss` (with `zero_infinity=True`) silently zeroed out the loss for these impossible samples. The model was "perfect" because it was being asked to do nothing.
+**Fix**:
+-   Implemented strict data filtering in `ASLDataset`.
+-   Dropped samples where `Frames < Tokens`.
+-   Dropped "Long Outliers" (Frames > 11.7 * Words) and "Short Outliers" (Frames < 1.3 * Words).
+
+## 2. The "Exploding Gradient" (NaN Loss)
+**Symptom**: Loss suddenly spiked to `NaN` and training crashed.
+**Cause**:
+-   **BPE Tokenizer**: Switching from Character (Vocab 40) to BPE (Vocab 3000) increased the output layer size significantly.
+-   **Learning Rate**: The original LR (`0.001`) was too high for the larger parameter space, causing gradients to explode.
+**Fix**:
+-   Lowered Learning Rate to `0.0001`.
+-   Re-enabled `zero_infinity=True` as a safety net for rare "bad batches".
+
+## 3. The "Lazy Local Minimum" (Padding Mask Bug)
+**Symptom**: Model converged to ~5.0 loss and only predicted the first word (e.g., "So .", "And .").
+**Cause**:
+-   **Padding**: Batches contain videos of variable lengths, padded with Zeros.
+-   **Attention**: The Transformer was attending to the *entire* sequence, including the padding zeros.
+-   **Noise**: Since ~50% of the input was padding, the model was overwhelmed by noise and couldn't learn long-range dependencies.
+**Fix**:
+-   Passed `key_padding_mask` to `nn.MultiheadAttention` in `SqueezeFormer`.
+-   This forced the model to ignore the padded regions.
+
+## 4. The "Time Budget" Squeeze (Current)
+**Symptom**: Model starts learning but regresses to short predictions or gives up on longer sentences.
+**Cause**:
+-   **Input FPS**: Data is 10 FPS.
+-   **Architecture**: `SqueezeFormer` uses `Conv1d(stride=2)`, effectively downsampling to **5 FPS**.
+-   **The Math**: A 5-second sentence (50 frames) becomes 25 frames. If it has 15 tokens, CTC needs ~31 frames.
+-   **Result**: `25 < 31`. The model *physically cannot* fit the tokens into the time steps.
+**Fix**:
+-   **Disable Downsampling**: Remove the stride in `SqueezeFormer` to keep the full 10 FPS resolution.
+-   **Robustness**: Updated `ASLDataset` to check `Frames / Stride < Tokens` to prevent future regressions if stride is re-enabled.
+
+## 5. The "Safety Valley" (Anti-Blank Regularization)
+**Symptom**: Model learns to predict "So ." or "And ." (mostly blanks) because it's safer than guessing wrong words.
+**Cause**:
+-   **Local Minimum**: The loss for predicting "Blank" is lower than predicting "Garbage".
+-   **Confidence**: The model becomes 99% confident in predicting Blank.
+**Fix**:
+-   **Soft Penalty**: Added `anti_blank_weight` to the loss function.
+-   **Logic**: `Loss += Weight * Mean(Prob_Blank)`.
+-   **Effect**: Punishes the model for being *too confident* about blanks, forcing it to explore other tokens.

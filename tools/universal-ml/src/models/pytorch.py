@@ -19,10 +19,25 @@ class PyTorchAdapter(BaseModelAdapter):
         # Mode: 'pretrain' or 'finetune'
         self.mode = config.get('training', {}).get('mode', 'finetune')
         
-        # Vocab Definition
-        self.VOCAB = " abcdefghijklmnopqrstuvwxyz0123456789.,!?'"
-        self.char_to_idx = {c: i+1 for i, c in enumerate(self.VOCAB)} # 0 is blank
-        self.idx_to_char = {i+1: c for i, c in enumerate(self.VOCAB)}
+        # Tokenizer Setup
+        from tokenizers import Tokenizer
+        tokenizer_path = Path(__file__).parent.parent / "data" / "tokenizer.json"
+        if not tokenizer_path.exists():
+             raise FileNotFoundError(f"Tokenizer not found at {tokenizer_path}")
+        
+        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self.vocab_size = self.tokenizer.get_vocab_size()
+        
+        # CTC Blank Token
+        # Use [PAD] as blank token
+        self.blank_idx = self.tokenizer.token_to_id("[PAD]")
+        if self.blank_idx is None:
+             self.blank_idx = 0
+             
+        # We use the existing vocab size, no need to add +1 if we reuse PAD
+        # But we must ensure the model output size matches vocab_size
+        # The model init likely uses config['model']['num_classes'] or similar.
+        # Let's check how _init_model uses it.
         
         # Initialize Model
         self.model = self._init_model(config)
@@ -35,9 +50,10 @@ class PyTorchAdapter(BaseModelAdapter):
         
         # Optimizer & Scheduler
         lr = config.get('training', {}).get('lr', 0.001)
+        weight_decay = config.get('training', {}).get('weight_decay', 1e-4)
         epochs = config.get('trainer', {}).get('epochs', 20)
         
-        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=1e-4)
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
         
         self.scheduler = None
         if steps_per_epoch:
@@ -54,10 +70,9 @@ class PyTorchAdapter(BaseModelAdapter):
         if self.mode == 'pretrain':
             self.criterion = nn.MSELoss()
         else:
-            self.criterion_ctc = nn.CTCLoss(blank=0, zero_infinity=True)
-            # Label Smoothing (CrossEntropy) - Optional, for now just CTC
-            # To add CE, we need an autoregressive head or similar. 
-            # For this plan, we stick to CTC as primary.
+            # User requested ability to toggle zero_infinity
+            zero_inf = config.get('training', {}).get('zero_infinity', True)
+            self.criterion_ctc = nn.CTCLoss(blank=self.blank_idx, zero_infinity=zero_inf)
             
             self.wer = WordErrorRate().to(device)
             self.cer = CharErrorRate().to(device)
@@ -67,8 +82,17 @@ class PyTorchAdapter(BaseModelAdapter):
         self.use_amp = config.get('training', {}).get('amp', False) and device == 'cuda'
         self.scaler = torch.amp.GradScaler('cuda', enabled=self.use_amp)
         
-    def train_step(self, batch: Any) -> Dict[str, float]:
+        # Anti-Blank Regularization
+        self.anti_blank_weight = config.get('training', {}).get('anti_blank_weight', 0.0)
+        if self.anti_blank_weight > 0:
+            print(f"⚠️ Anti-Blank Regularization Enabled: Weight = {self.anti_blank_weight}")
+        
+    def train_step(self, batch: Any, batch_idx: int = 0, accum_steps: int = 1) -> Dict[str, float]:
         self.model.train()
+        
+        # Zero grad at the start of accumulation cycle
+        if batch_idx % accum_steps == 0:
+            self.optimizer.zero_grad()
         
         kps = batch['keypoints'].to(self.device)
         lengths = batch['lengths'].to(self.device)
@@ -76,42 +100,64 @@ class PyTorchAdapter(BaseModelAdapter):
         if self.mode == 'pretrain':
             targets = batch['target_keypoints'].to(self.device)
         else:
-            texts = batch['texts']
-            targets, target_lengths = self._encode_batch(texts)
-            targets = targets.to(self.device)
-            target_lengths = target_lengths.to(self.device)
-        
-        self.optimizer.zero_grad()
+            # Use pre-tokenized IDs from DataProvider
+            targets = batch['token_ids'].to(self.device)
+            target_lengths = batch['token_lengths'].to(self.device)
+            
+            # No shifting needed as we use [PAD] (index 0) as blank
+            # targets = targets + 1
         
         with torch.amp.autocast('cuda', enabled=self.use_amp):
             outputs = self.model(kps, lengths)
             
             if self.mode == 'pretrain':
-                # outputs: (B, T, 602), targets: (B, T, 602)
-                # Masked positions are 0 in input, but we want to predict them.
-                # Loss should be calculated on ALL frames or just masked ones?
-                # Standard MAE calculates on masked ones. 
-                # But here we just do MSE on everything for simplicity first.
                 loss = self.criterion(outputs, targets)
             else:
-                # outputs: (B, T, C) -> (T, B, C) for CTC
                 outputs = outputs.permute(1, 0, 2)
                 log_probs = nn.functional.log_softmax(outputs, dim=2)
                 loss = self.criterion_ctc(log_probs, targets, lengths, target_lengths)
+                
+                # Anti-Blank Penalty
+                if self.anti_blank_weight > 0:
+                    # log_probs: (T, N, C)
+                    # We want to penalize high probability of Blank (Index 0)
+                    probs = log_probs.exp()
+                    blank_probs = probs[:, :, self.blank_idx]
+                    penalty = blank_probs.mean()
+                    
+                    loss = loss + (self.anti_blank_weight * penalty)
+                    
+                    # Store for logging (hacky way to pass it out)
+                    self.last_blank_prob = penalty.item()
+        
+        # Scale loss for accumulation
+        loss = loss / accum_steps
         
         self.scaler.scale(loss).backward()
-        self.scaler.unscale_(self.optimizer)
-        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
         
-        if self.scheduler:
-            try:
-                self.scheduler.step()
-            except ValueError:
-                pass
+        metrics = {'loss': loss.item() * accum_steps}
         
-        return {'loss': loss.item()}
+        # Step Optimizer only at end of accumulation cycle
+        if (batch_idx + 1) % accum_steps == 0:
+            self.scaler.unscale_(self.optimizer)
+            
+            # Log Grad Norm
+            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+            metrics['grad_norm'] = grad_norm.item()
+            
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+            
+            if self.scheduler:
+                try:
+                    self.scheduler.step()
+                except ValueError:
+                    pass
+        
+        if hasattr(self, 'last_blank_prob'):
+            metrics['blank_prob'] = self.last_blank_prob
+            
+        return metrics
         
     def val_step(self, batch: Any) -> Dict[str, float]:
         self.model.eval()
@@ -130,9 +176,12 @@ class PyTorchAdapter(BaseModelAdapter):
                 metrics['val_loss'] = loss.item()
             else:
                 texts = batch['texts']
-                targets, target_lengths = self._encode_batch(texts)
-                targets = targets.to(self.device)
-                target_lengths = target_lengths.to(self.device)
+                # Use pre-tokenized IDs
+                targets = batch['token_ids'].to(self.device)
+                target_lengths = batch['token_lengths'].to(self.device)
+                
+                # No shifting needed
+                # targets = targets + 1
                 
                 outputs_perm = outputs.permute(1, 0, 2)
                 log_probs = nn.functional.log_softmax(outputs_perm, dim=2)
@@ -144,21 +193,46 @@ class PyTorchAdapter(BaseModelAdapter):
                 metrics['val_wer'] = self.wer(decoded_preds, texts).item()
                 metrics['val_cer'] = self.cer(decoded_preds, texts).item()
                 metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                
+                # Return predictions for logging (only needed for first batch usually, but we return always)
+                metrics['preds'] = decoded_preds
+                metrics['targets'] = texts
             
         return metrics
 
-    def save(self, path: str):
+    def save(self, path: str, epoch: int, global_step: int, best_val_loss: float = None):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        torch.save({
+        checkpoint = {
+            'epoch': epoch,
+            'global_step': global_step,
             'model_state_dict': self.model.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
-            'config': self.config
-        }, path)
+            'config': self.config,
+            'best_val_loss': best_val_loss
+        }
+        if self.scheduler:
+            checkpoint['scheduler_state_dict'] = self.scheduler.state_dict()
+            
+        torch.save(checkpoint, path)
 
-    def load(self, path: str):
-        checkpoint = torch.load(path, map_location=self.device)
-        self.model.load_state_dict(checkpoint['model_state_dict'])
-        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+    def load(self, path: str) -> Dict[str, Any]:
+        checkpoint = torch.load(path, map_location=self.device, weights_only=False)
+        missing, unexpected = self.model.load_state_dict(checkpoint['model_state_dict'], strict=False)
+        if missing:
+            print(f"⚠️ Warning: Missing keys in checkpoint: {len(missing)} keys (e.g., {missing[:3]})")
+        if unexpected:
+            print(f"⚠️ Warning: Unexpected keys in checkpoint: {len(unexpected)} keys (e.g., {unexpected[:3]})")
+            
+        if 'optimizer_state_dict' in checkpoint:
+            self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        if self.scheduler and 'scheduler_state_dict' in checkpoint:
+            self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            
+        return {
+            'epoch': checkpoint.get('epoch', 0),
+            'global_step': checkpoint.get('global_step', 0),
+            'best_val_loss': checkpoint.get('best_val_loss', float('inf'))
+        }
         
     def load_pretrained(self, path: str):
         """
@@ -166,7 +240,8 @@ class PyTorchAdapter(BaseModelAdapter):
         Ignores heads (decoder/classifier) mismatch.
         """
         print(f"Loading pre-trained weights from {path}...")
-        checkpoint = torch.load(path, map_location=self.device)
+        # weights_only=False needed for OmegaConf objects in checkpoint
+        checkpoint = torch.load(path, map_location=self.device, weights_only=False)
         state_dict = checkpoint['model_state_dict']
         
         model_dict = self.model.state_dict()
@@ -188,21 +263,34 @@ class PyTorchAdapter(BaseModelAdapter):
         decoded = []
         for i in range(preds.shape[0]):
             pred_indices = preds[i].tolist()
-            chars = []
+            
+            # CTC Decode: Collapse repeats and remove blank (0)
+            collapsed_indices = []
             prev_idx = -1
             for idx in pred_indices:
                 if idx != prev_idx and idx != 0:
-                    char = self.idx_to_char.get(idx, "")
-                    chars.append(char)
+                    # No shift needed
+                    collapsed_indices.append(idx)
                 prev_idx = idx
-            decoded.append("".join(chars))
+            
+            # Decode using tokenizer
+            if collapsed_indices:
+                try:
+                    text = self.tokenizer.decode(collapsed_indices)
+                except Exception:
+                    text = ""
+            else:
+                text = ""
+            decoded.append(text)
         return decoded
 
     def _init_model(self, config: dict) -> nn.Module:
         # Always use ASLTranslator for now
         from .architectures.asl_translator import ASLTranslator
         
-        num_classes = len(self.VOCAB) + 1
+        # Num classes = BPE Vocab (since we reuse [PAD] as Blank)
+        num_classes = self.vocab_size
+        print(f"Initializing Model with Num Classes: {num_classes} (Vocab {self.vocab_size})")
         input_dim = config.get('model', {}).get('input_dim', 602)
         hidden_dim = config.get('model', {}).get('hidden_dim', 256)
         num_layers = config.get('model', {}).get('num_layers', 4)

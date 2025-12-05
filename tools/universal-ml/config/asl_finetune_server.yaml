@@ -1,0 +1,31 @@
+trainer:
+  epochs: 90
+  debug: false
+  lr: 0.0002
+  log_dir: "reports/runs"
+  accumulate_grad_batches: 2 # Effective Batch Size = 32
+  limit_train_batches: null
+
+data:
+  type: asl
+  root: "data"
+  split: train
+  batch_size: 16 # Conservative start for A100 (Long sequences consume VRAM)
+  num_workers: 8
+  persistent_workers: true
+  prefetch_factor: 4
+
+model:
+  type: asl_translator
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.1
+  downsampling_factor: 1
+  # UPDATE THIS PATH AFTER PRE-TRAINING ON SERVER
+  pretrained_checkpoint: "reports/runs/YOUR_PRETRAIN_RUN_ID/models/best_model.ckpt"
+
+training:
+  mode: finetune
+  amp: true # CRITICAL: Enable AMP for A100
+  zero_infinity: true

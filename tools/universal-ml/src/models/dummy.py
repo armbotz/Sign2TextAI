@@ -22,7 +22,7 @@ class DummyModelAdapter(BaseModelAdapter):
         self.optimizer = optim.SGD(self.model.parameters(), lr=0.01)
         self.criterion = nn.MSELoss()
         
-    def train_step(self, batch: Any) -> Dict[str, float]:
+    def train_step(self, batch: Any, batch_idx: int = 0, accum_steps: int = 1) -> Dict[str, float]:
         self.model.train()
         X, y = batch
         X, y = X.to(self.device), y.to(self.device)

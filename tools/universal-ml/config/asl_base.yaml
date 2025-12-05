@@ -1,0 +1,26 @@
+trainer:
+  epochs: 55
+  debug: false
+  lr: 0.0001
+  log_dir: "tools/universal-ml/reports/runs"
+  accumulate_grad_batches: 4 # Effective Batch Size = 8
+
+data:
+  type: asl
+  root: "data"
+  split: train
+  batch_size: 2 # Safe for VRAM
+  num_workers: 4
+  max_frames: 500
+
+model:
+  type: tcn
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.1
+
+training:
+  amp: false # Enable AMP by default
+  weight_decay: 0.0001
+  #anti_blank_weight: 0.05 # Penalize confidence in Blank token to prevent "Safety Valley"

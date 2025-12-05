@@ -1,17 +1,20 @@
 experiment_name: "asl_finetune"
 
+
 trainer:
-  epochs: 50
-  lr: 0.0001 # Lower LR for fine-tuning
+  epochs: 90
+  lr: 0.0001 # Lowered for stability
   log_dir: tools/universal-ml/reports/runs
   debug: false
+  overfit_batch: false # Disabled for full training
 
 data:
   type: asl
   root: data
-  batch_size: 16
+  batch_size: 2 # Reverted to 2 to prevent OOM
   num_workers: 4
   masking_ratio: 0.0 # No masking for fine-tuning
+  max_frames: 500
 
 model:
   type: asl_translator
@@ -19,10 +22,14 @@ model:
   hidden_dim: 256
   num_layers: 4
   dropout: 0.1
-  # Path to the BEST pre-trained model. 
-  # Updated for verification with the recent run.
-  pretrained_checkpoint: "tools/universal-ml/reports/runs/asl_pretrain_asl_translator_pretrain_20251201-184126/models/best_model.ckpt"
+  downsampling_factor: 1 # Set to 1 because we disabled SqueezeFormer stride. Set to 2 if using stride 2.
+  # Path to the BEST pre-trained model from the LATEST run
+  pretrained_checkpoint: "tools/universal-ml/reports/runs/asl_pretrain_asl_translator_pretrain_20251201-212648/models/best_model.ckpt"
 
 training:
   mode: finetune
-  amp: true
+  amp: false # Keep disabled for stability
+  accumulate_grad_batches: 2 # Effective Batch Size = 4
+  zero_infinity: true # Enabled to prevent NaN from rare bad batches
+  lr: 0.0001 # Lowered to 0.0001 for maximum stability with BPE
+  anti_blank_weight: 0.05 # Start small. Penalize confidence in Blank token. 

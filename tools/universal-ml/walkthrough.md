@@ -208,3 +208,22 @@ data:
 training:
   amp: true
 ```
+## 8. Troubleshooting & Lessons Learned
+
+### Critical Bug: Padding Mask in Transformers
+**Symptom**: Model converges to a "Lazy Local Minimum" (predicts only the first word, e.g., "So .") and Validation Loss plateaus around 5.0.
+**Cause**:
+1.  **Variable Lengths**: ASL videos vary in length (e.g., 50 to 500 frames).
+2.  **Padding**: To batch them, shorter videos are padded with Zeros to match the longest video.
+3.  **Self-Attention**: Without a mask, the Transformer attends to *everything*, including the zeros.
+4.  **Noise**: Since ~50% of a batch is padding, the model sees 50% "darkness/noise" and fails to learn patterns.
+**Fix**:
+-   Pass `key_padding_mask` to `nn.MultiheadAttention`.
+-   This tells the model: "Ignore indices X, Y, Z".
+-   **Result**: Loss drops to < 1.0, and model learns complex sentences.
+
+### Common Issues
+-   **NaN Loss**: Usually caused by Exploding Gradients (High LR) or Infinite Loss (Bad Data).
+    -   *Fix*: Enable `zero_infinity=True` in CTCLoss and lower LR.
+-   **OOM (Out of Memory)**: Caused by long sequences.
+    -   *Fix*: Reduce `batch_size` and increase `accumulate_grad_batches`.

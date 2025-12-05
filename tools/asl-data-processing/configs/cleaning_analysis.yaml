@@ -1,0 +1,12 @@
+analysis:
+  # Thresholds to test (Multiplier of Expected Duration)
+  # Expected Duration = Word Count * Global Average Frames/Word
+  thresholds: [1.5, 2.0, 2.5, 3.0, 4.0, 5.0]
+  
+  # Strategies to simulate
+  strategies:
+    - "drop"   # Discard the entire sentence
+    - "trim"   # Cut the sentence to the threshold limit
+    
+  # Output settings
+  csv_report: "cleaning_report.csv"

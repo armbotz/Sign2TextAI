@@ -12,8 +12,9 @@ class SqueezeFormerBlock(nn.Module):
         self.input_dim = input_dim
         self.hidden_dim = hidden_dim
         
-        # 1. Downsample (Conv1d stride 2)
-        self.downsample = nn.Conv1d(input_dim, hidden_dim, kernel_size=3, stride=2, padding=1)
+        # 1. Downsample (Conv1d)
+        # CHANGED: Stride 1 (was 2) to fix Time Budget for 10 FPS data.
+        self.downsample = nn.Conv1d(input_dim, hidden_dim, kernel_size=3, stride=1, padding=1)
         
         # 2. Transformer Encoder Layer
         # batch_first=True is important
@@ -27,35 +28,40 @@ class SqueezeFormerBlock(nn.Module):
         )
         self.norm2 = nn.LayerNorm(hidden_dim)
         
-        # 3. Upsample (Transposed Conv1d stride 2)
-        self.upsample = nn.ConvTranspose1d(hidden_dim, input_dim, kernel_size=3, stride=2, padding=1, output_padding=1)
+        # 3. Upsample (Transposed Conv1d)
+        # CHANGED: Stride 1 (was 2) to match downsample.
+        self.upsample = nn.ConvTranspose1d(hidden_dim, input_dim, kernel_size=3, stride=1, padding=1)
         
         self.act = nn.SiLU()
 
-    def forward(self, x):
+    def forward(self, x, key_padding_mask=None):
         # x: (N, T, C)
+        # key_padding_mask: (N, T) boolean mask (True = ignored)
         
         # --- Downsample ---
         # Permute to (N, C, T) for Conv1d
         x_in = x.permute(0, 2, 1)
-        x_down = self.downsample(x_in) # (N, H, T/2)
+        x_down = self.downsample(x_in) # (N, H, T) - Stride 1 now
         x_down = self.act(x_down)
         
         # --- Transformer ---
-        # Permute back to (N, T/2, H)
+        # Permute back to (N, T, H)
         x_trans = x_down.permute(0, 2, 1)
         
+        # Downsample mask if provided
+        if key_padding_mask is not None:
+            # Mask is (N, T).
+            # Since Stride is 1, we don't need to slice.
+            mask_down = key_padding_mask
+            # Handle mismatch due to padding (safety)
+            if mask_down.shape[1] != x_trans.shape[1]:
+                mask_down = mask_down[:, :x_trans.shape[1]]
+        else:
+            mask_down = None
+            
         # Self-Attention
-        # attn_out, _ = self.attention(x_trans, x_trans, x_trans)
-        # x_trans = self.norm1(x_trans + attn_out)
-        
-        # FFN
-        # ffn_out = self.ffn(x_trans)
-        # x_trans = self.norm2(x_trans + ffn_out)
-        
-        # Simplified: Just use standard TransformerEncoderLayer logic manually or module
-        # Let's use the manual definition above
-        attn_out, _ = self.attention(x_trans, x_trans, x_trans)
+        # key_padding_mask: If True, value is ignored.
+        attn_out, _ = self.attention(x_trans, x_trans, x_trans, key_padding_mask=mask_down)
         x_trans = self.norm1(x_trans + attn_out)
         
         ffn_out = self.ffn(x_trans)

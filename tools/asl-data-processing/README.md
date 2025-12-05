@@ -93,3 +93,45 @@ To check the raw data for missing hip landmarks (critical for normalization):
 ```
 
 This will scan all raw parquet files and report any videos where the hips are missing for more than 10% of frames.
+
+## Data Cleaning & Analysis Tools
+
+We have developed a suite of tools to analyze dataset quality, outliers, and tokenization feasibility.
+
+### 1. Sentence Length Analysis (`check_lengths.py`)
+Checks for "Semantic Outliers" (sentences that are too long or too short for their word count).
+
+```bash
+.venv/Scripts/python src/check_lengths.py --dir ../../data/processed_data --csv ../../data/How2Sign/train_raw_videos/how2sign_realigned_train.csv --threshold 3.0
+```
+-   **Output**: Lists sentences where `Duration > 3.0 * Expected`.
+-   **Findings**: ~1% of data is "garbage" (excessive padding).
+
+### 2. Cleaning Strategy Simulation (`analyze_cleaning.py`)
+Simulates different cleaning strategies (Drop vs Trim) and Tokenizer types (Char vs BPE).
+
+```bash
+.venv/Scripts/python src/analyze_cleaning.py --config configs/cleaning_analysis.yaml --dir ../../data/processed_data
+```
+-   **Output**: Tables showing % data lost for each threshold and % of "Impossible" samples (Frames < Tokens).
+-   **Findings**: 
+    -   **Character Tokenizer**: 82% failure rate (Impossible to align).
+    -   **BPE Tokenizer**: 0.8% failure rate (Feasible).
+    -   **Recommendation**: Drop samples where `Duration > 3.0x Expected` or `Duration < 0.33x Expected`.
+
+### 3. Vocabulary Analysis (`analyze_vocab.py`)
+Analyzes the feasibility of a Word-Level tokenizer.
+
+```bash
+.venv/Scripts/python src/analyze_vocab.py --dir ../../data/processed_data
+```
+-   **Output**: Vocab size and alignment feasibility.
+-   **Findings**: Word-level is feasible (99.5%) but Vocab Size (16k) is too large for this dataset size.
+
+### 4. Train BPE Tokenizer (`train_bpe.py`)
+Trains a Byte-Pair Encoding (BPE) tokenizer on the dataset.
+
+```bash
+.venv/Scripts/python src/train_bpe.py --dir ../../data/processed_data --vocab_size 3000 --out tokenizer.json
+```
+-   **Output**: A `tokenizer.json` file ready for use with HuggingFace `tokenizers` library.

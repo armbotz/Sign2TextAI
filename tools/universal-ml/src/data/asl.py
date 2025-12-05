@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import List, Iterator, Dict, Optional
 import random
 import glob
+import re
 
 from .base import BaseDataProvider
 from utils.logging import get_logger
@@ -16,7 +17,7 @@ class ASLDataset(IterableDataset):
     def __init__(self, shards: List[Path], config: Dict):
         self.shards = shards
         self.config = config
-        self.columns = ['keypoints', 'length', 'sentence']
+        self.columns = ['keypoints', 'length', 'sentence', 'video_id']
         
     def __iter__(self) -> Iterator[Dict[str, torch.Tensor]]:
         worker_info = torch.utils.data.get_worker_info()
@@ -41,6 +42,7 @@ class ASLDataset(IterableDataset):
                 
                 length_list = table['length'].to_numpy()
                 sentence_list = table['sentence'].to_pylist()
+                video_id_list = table['video_id'].to_pylist()
                 
                 num_rows = table.num_rows
                 indices = list(range(num_rows))
@@ -51,9 +53,75 @@ class ASLDataset(IterableDataset):
                 input_dim = self.config.get('model', {}).get('input_dim', 602)
                 masking_ratio = self.config.get('data', {}).get('masking_ratio', 0.0)
                 
+                # Load Tokenizer (Lazy load to avoid pickling issues if needed, but here we load in init usually)
+                # Actually, we should load it once. But ASLDataset is re-initialized per worker.
+                # Let's load it here.
+                from tokenizers import Tokenizer
+                tokenizer_path = Path(__file__).parent / "tokenizer.json"
+                tokenizer = Tokenizer.from_file(str(tokenizer_path))
+                
+                total_count = 0
+                dropped_count = 0
+                max_frames = self.config.get('data', {}).get('max_frames', None)
+                
                 for i in indices:
+                    total_count += 1
                     T = length_list[i]
                     if T == 0:
+                        continue
+                    
+                    # --- Max Frame Filtering (User Request) ---
+                    if max_frames and T > max_frames:
+                        dropped_count += 1
+                        if total_count % 1000 == 0:
+                            pct = (dropped_count / total_count) * 100
+                            logger.info(f"Worker {worker_id if worker_info else 0}: Dropped {dropped_count}/{total_count} ({pct:.2f}%) > {max_frames} frames")
+                        continue
+                        
+                    text = str(sentence_list[i])
+                    
+                    # --- Normalization (Match Tokenizer Training) ---
+                    text = text.lower()
+                    text = re.sub(r"[^\w\s.']", '', text)
+                    
+                    num_words = len(text.split())
+                    
+                    
+                    # --- 1. Outlier Filtering (User Request) ---
+                    # Global Avg FPW = 3.91
+                    # Long Outlier: > 3x expected
+                    # Short Outlier: < 0.33x expected
+                    
+                    if num_words > 0:
+                        expected_frames = num_words * 3.91
+                        upper_limit = expected_frames * 3.0
+                        lower_limit = expected_frames * 0.33
+                        
+                        # Allow buffer for very short sentences
+                        upper_limit = max(upper_limit, 50)
+                        lower_limit = min(lower_limit, T - 1) if T > 10 else 0 # Be careful not to drop everything small
+                        
+                        if T > upper_limit:
+                            # logger.debug(f"Dropping Long Outlier: T={T}, Words={num_words}, Limit={upper_limit:.1f}")
+                            continue
+                            
+                        if T < lower_limit:
+                            # logger.debug(f"Dropping Short Outlier: T={T}, Words={num_words}, Limit={lower_limit:.1f}")
+                            continue
+                    
+                    # --- 2. Tokenization ---
+                    encoded = tokenizer.encode(text)
+                    token_ids = encoded.ids
+                    
+                    # --- 3. CTC Validity Check ---
+                    # Frames >= Tokens
+                    # CRITICAL: Must account for model downsampling!
+                    # If model has stride 2, effective frames = T / 2.
+                    downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
+                    effective_frames = T // downsampling_factor
+                    
+                    if effective_frames < len(token_ids):
+                        # logger.debug(f"Dropping CTC Invalid: T={T} (Eff={effective_frames}), Tokens={len(token_ids)}")
                         continue
                         
                     start = kp_offsets[i]
@@ -64,42 +132,24 @@ class ASLDataset(IterableDataset):
                     try:
                         kps = kps_flat.reshape(T, input_dim)
                     except ValueError:
-                        # Fallback for mismatch
                         actual_dim = kps_flat.size // T
                         kps = kps_flat.reshape(T, actual_dim)
                         
-                    text = sentence_list[i]
-                    
                     # --- MAE Masking Logic ---
-                    # We want to return:
-                    # - input: masked sequence (some frames replaced with 0 or learnable token, here we use 0)
-                    # - target: original sequence
-                    
                     kps_tensor = torch.from_numpy(kps.copy()).float()
                     target_tensor = kps_tensor.clone()
                     
                     if masking_ratio > 0:
-                        # Create mask: 1 = keep, 0 = mask
-                        # We only mask valid frames (confidence > 0). 
-                        # Channel 6 is confidence.
-                        # But for simplicity in MAE, we often just mask randomly across time.
-                        # The user specified: "Only mask frames that are already valid".
-                        
-                        # Check confidence (assuming channel 6 is confidence)
-                        # Shape: (T, 86*7) -> reshape to (T, 86, 7) to check confidence?
-                        # Or just assume if the frame exists it's valid enough?
-                        # Let's stick to simple random masking of time steps for now, 
-                        # as "valid" usually means the whole frame isn't empty.
-                        
                         num_masked = int(T * masking_ratio)
                         if num_masked > 0:
                             mask_indices = torch.randperm(T)[:num_masked]
-                            kps_tensor[mask_indices] = 0.0 # Mask out with zeros
+                            kps_tensor[mask_indices] = 0.0
                             
                     yield {
                         "keypoints": kps_tensor,
-                        "target_keypoints": target_tensor, # For reconstruction loss
+                        "target_keypoints": target_tensor,
                         "text": text,
+                        "token_ids": torch.tensor(token_ids, dtype=torch.long),
                         "length": torch.tensor(T, dtype=torch.long)
                     }
                     
@@ -134,6 +184,18 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     padded_targets = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
     texts = []
     
+    # Pad tokens
+    # We need to find max token length in this batch
+    token_lengths = [len(x['token_ids']) for x in batch]
+    max_token_len = max(token_lengths)
+    padded_tokens = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
+    # Wait, BPE might have specific PAD ID. 
+    # But for CTC, we usually don't pad targets with 0 if 0 is blank.
+    # Actually, PyTorch CTCLoss takes target_lengths, so padding value doesn't matter much as long as we ignore it.
+    # But let's use -1 or something safe if 0 is blank.
+    # However, tokenizer might use 0 for something else.
+    # Let's check tokenizer in PyTorchAdapter.
+    
     for i, item in enumerate(batch):
         kps = item['keypoints']
         target = item['target_keypoints']
@@ -143,11 +205,16 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
         padded_targets[i, :len_i, :] = target
         texts.append(item['text'])
         
+        tokens = item['token_ids']
+        padded_tokens[i, :len(tokens)] = tokens
+        
     return {
         "keypoints": padded_kps,
         "target_keypoints": padded_targets,
         "lengths": lengths,
-        "texts": texts
+        "texts": texts,
+        "token_ids": padded_tokens,
+        "token_lengths": torch.tensor(token_lengths, dtype=torch.long)
     }
 
 class ASLDataProvider(BaseDataProvider):
