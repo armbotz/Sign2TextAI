@@ -5,6 +5,9 @@ from pathlib import Path
 from torchmetrics.text import WordErrorRate, BLEUScore, CharErrorRate
 
 from .base import BaseModelAdapter
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 class PyTorchAdapter(BaseModelAdapter):
     """
@@ -56,7 +59,9 @@ class PyTorchAdapter(BaseModelAdapter):
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
         
         self.scheduler = None
-        if steps_per_epoch:
+        self.scheduler_type = config.get('training', {}).get('scheduler', 'one_cycle')
+        
+        if self.scheduler_type == 'one_cycle' and steps_per_epoch:
             total_steps = epochs * steps_per_epoch
             self.scheduler = torch.optim.lr_scheduler.OneCycleLR(
                 self.optimizer,
@@ -64,6 +69,13 @@ class PyTorchAdapter(BaseModelAdapter):
                 total_steps=total_steps,
                 pct_start=0.1,
                 anneal_strategy='cos'
+            )
+        elif self.scheduler_type == 'plateau':
+            self.scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+                self.optimizer,
+                mode='min',
+                factor=0.5,
+                patience=3
             )
         
         # Loss & Metrics
@@ -99,6 +111,7 @@ class PyTorchAdapter(BaseModelAdapter):
         
         if self.mode == 'pretrain':
             targets = batch['target_keypoints'].to(self.device)
+            mask = batch['mask'].to(self.device)
         else:
             # Use pre-tokenized IDs from DataProvider
             targets = batch['token_ids'].to(self.device)
@@ -111,7 +124,20 @@ class PyTorchAdapter(BaseModelAdapter):
             outputs = self.model(kps, lengths)
             
             if self.mode == 'pretrain':
-                loss = self.criterion(outputs, targets)
+                # MSE Loss ONLY on masked frames
+                # outputs: (B, T, C), targets: (B, T, C), mask: (B, T)
+                error = (outputs - targets) ** 2
+                mask_expanded = mask.unsqueeze(-1) # (B, T, 1)
+                
+                # Sum of errors in masked region
+                masked_error = error * mask_expanded
+                sum_error = masked_error.sum()
+                
+                # Count of masked elements (Time * Channels)
+                # Avoid division by zero
+                count = mask_expanded.sum() * outputs.shape[-1]
+                loss = sum_error / (count + 1e-6)
+                
             else:
                 outputs = outputs.permute(1, 0, 2)
                 log_probs = nn.functional.log_softmax(outputs, dim=2)
@@ -148,7 +174,7 @@ class PyTorchAdapter(BaseModelAdapter):
             self.scaler.step(self.optimizer)
             self.scaler.update()
             
-            if self.scheduler:
+            if self.scheduler and self.scheduler_type != 'plateau':
                 try:
                     self.scheduler.step()
                 except ValueError:
@@ -157,8 +183,19 @@ class PyTorchAdapter(BaseModelAdapter):
         if hasattr(self, 'last_blank_prob'):
             metrics['blank_prob'] = self.last_blank_prob
             
+            
         return metrics
         
+    def on_epoch_end(self, metrics: Dict[str, float]):
+        """
+        Called at the end of each epoch.
+        Used for ReduceLROnPlateau.
+        """
+        if self.scheduler and self.scheduler_type == 'plateau':
+            val_loss = metrics.get('val_loss')
+            if val_loss is not None:
+                self.scheduler.step(val_loss)
+
     def val_step(self, batch: Any) -> Dict[str, float]:
         self.model.eval()
         

@@ -1,0 +1,26 @@
+trainer:
+  epochs: 40  # Reduced for overnight sweep
+  lr: 0.0001 
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+  accumulate_grad_batches: 4 
+  early_stopping: true
+  patience: 20 # Reduced for overnight sweep
+
+data:
+  type: asl
+  root: data
+  batch_size: 2
+  num_workers: 4
+  max_frames: 500 
+
+model:
+  type: asl_translator
+  input_dim: 602 
+  hidden_dim: 256
+  num_layers: 4
+
+training:
+  mode: pretrain 
+  amp: false
+  scheduler: plateau

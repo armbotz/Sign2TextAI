@@ -2,87 +2,68 @@
 
 A modular, configuration-driven Machine Learning framework designed for reproducibility and scalability.
 
-## Features
--   **Modular Architecture**: Clean separation of Data, Model, and Engine.
--   **Configuration System**: Flexible YAML-based config with CLI overrides (OmegaConf).
--   **Advanced Logging**: Real-time TensorBoard metrics.
-    ```bash
-    # Run from project root
-    tensorboard --logdir tools/universal-ml/reports/runs
-    ```
--   **Metrics**: Tracks Loss, WER (Word Error Rate), and BLEU scores.
--   **Reporting**: Auto-generated HTML reports for individual runs and batch sweeps.
--   **Optimization**: Automatic Mixed Precision (AMP) and optimized DataLoaders.
--   **Portability**: Supports loading data from local folders or Zip archives.
+## 📚 Documentation
+*   **[Architecture & Config Reference](ARCHITECTURE.md)**: Detailed explanation of the system design and all configuration options.
 
-## Data Input Format
+## 🚀 Quick Start
 
-The models are trained on **Landmark Sequences**. Instead of raw video pixels, we feed the model the 3D coordinates of keypoints on the hands, face, and body.
-
-**Input Tensor Shape**: `(Batch_Size, Time_Steps, Features)`
--   **Time_Steps**: The number of frames in the video clip.
--   **Features**: 1629 values per frame. This represents flattened `(x, y, z)` coordinates for 543 landmarks (Hands + Face + Pose).
-
-**Example**:
-Imagine a single frame where the user is signing 'A'. The input for that frame looks like a long list of numbers:
-```python
-[
-  0.5, 0.2, 0.0,  # Nose (x, y, z)
-  0.4, 0.3, 0.1,  # Left Eye
-  ...,
-  0.8, 0.5, 0.2   # Right Wrist
-]
-```
-The model learns how these coordinates move over time to predict the sequence of characters (e.g., "h-e-l-l-o").
-
-## Deep Dive: Data Pipeline
-
-You asked about the specific data format and potential issues. Here is exactly what is happening under the hood:
-
-### 1. Input Dimensions & Features
--   **Landmarks**: We are currently using **543 landmarks** per frame.
-    -   **Face**: 468 points (This is very dense; likely contains redundant information).
-    -   **Pose**: 33 points (Body outline).
-    -   **Hands**: 21 points each (Left & Right).
--   **Total Features**: $543 \times 3 (x, y, z) = 1629$ floats per frame.
--   **Missing Data**: If a hand is missing in a frame, it is filled with `0.0`.
-
-### 2. Time & Normalization
--   **Variable Length**: We do **NOT** squash every video to a fixed number of frames (e.g., 100 frames).
-    -   A short word might be 30 frames.
-
-## Quick Start
-
-### 1. Install Dependencies
+### 1. Environment Setup
 ```bash
-python -m venv .venv
-.venv/Scripts/pip install -e .
+# Create venv
+python -m venv tools/universal-ml/.venv
+
+# Install dependencies (Windows/CUDA 11.8)
+tools/universal-ml/.venv/Scripts/pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+tools/universal-ml/.venv/Scripts/pip install -e tools/universal-ml
 ```
 
-### 2. Run Pre-training (MAE)
+### 2. Run a Sweep (Recommended)
+The most common way to train is using the sweep runner, which handles experiments defined in a config file.
+
 ```bash
-# Run with debug config (1 epoch, 1 batch)
-python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_pretrain.yaml --debug
+python tools/universal-ml/src/run_sweep.py --config tools/universal-ml/config/architecture_sweep.yaml
 ```
 
-### 3. Run Fine-tuning (CTC)
+### 3. Monitor Training
 ```bash
-# Update the pretrained_checkpoint path in asl_finetune.yaml first!
-python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_finetune.yaml --debug
+tensorboard --logdir tools/universal-ml/reports/runs
 ```
 
-### 4. Run a Batch Sweep
+---
+
+## 🛠️ Manual Usage
+
+You can also run individual training phases manually.
+
+### Phase 1: Pre-training (MAE)
+Learns to reconstruct masked frames (physics/kinematics).
 ```bash
-# Run multiple experiments defined in a config
-python tools/universal-ml/src/sweep.py --config config/sweep_debug.yaml
+python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_pretrain.yaml
 ```
 
-## Documentation
--   **[Walkthrough](walkthrough.md)**: Detailed setup, configuration guide, and ASL pipeline tutorial.
--   **[Implementation Plan](plan.md)**: Original design document.
+### Phase 2: Fine-tuning (CTC)
+Learns to translate ASL to text.
+**Note**: Update `pretrained_checkpoint` in `asl_finetune.yaml` first!
+```bash
+python tools/universal-ml/src/main.py --config tools/universal-ml/config/asl_finetune.yaml
+```
 
-## Project Structure
--   `src/core`: Training engine and state management.
--   `src/data`: Data providers (ASL, Dummy).
--   `src/models`: Model adapters and architectures (TCN, LSTM).
--   `src/utils`: Logging, config, and reporting utilities.
+## 📂 Project Structure
+```text
+tools/universal-ml/
+├── config/                # YAML Configs (Base + Experiments)
+├── reports/               # Logs, Checkpoints, HTML Reports
+├── src/                   # Source Code
+│   ├── core/              # Engine & State Management
+│   ├── data/              # Data Providers (ASL)
+│   ├── models/            # Model Architectures (TCN, Transformer)
+│   └── run_sweep.py       # Main Entry Point
+└── ARCHITECTURE.md        # Deep Dive & Config Reference
+```
+
+## 💡 Key Features
+*   **Resumable Training**: Automatically resumes from `last_model.ckpt` or `interrupted.ckpt`.
+*   **Graceful Interrupts**: Press `Ctrl+C` once to pause at the end of a batch and choose to save/exit.
+*   **Chunk Masking**: Prevents overfitting by masking contiguous blocks of frames.
+*   **Early Stopping**: Automatically stops if validation loss plateaus.
+*   **Automatic Mixed Precision (AMP)**: Faster training on modern GPUs.

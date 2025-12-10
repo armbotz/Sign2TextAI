@@ -1,0 +1,31 @@
+sweep:
+  name: "pretrain_tuning"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  experiments:
+    # 1. Baseline (The "Best Guess" so far)
+    - name: "baseline_wd05_mask75"
+      overrides:
+        - "data.masking_ratio=0.75"
+        - "model.dropout=0.2"
+        - "training.weight_decay=0.05"
+
+    # 2. Less Weight Decay (Maybe 0.05 was too strong?)
+    - name: "wd01_mask75"
+      overrides:
+        - "data.masking_ratio=0.75"
+        - "model.dropout=0.2"
+        - "training.weight_decay=0.01"
+
+    # 3. More Dropout (If 0.2 wasn't enough)
+    - name: "dropout30_wd05"
+      overrides:
+        - "data.masking_ratio=0.75"
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.05"
+
+    # 4. Harder Task (85% Masking) to force learning
+    - name: "mask85_wd01"
+      overrides:
+        - "data.masking_ratio=0.85"
+        - "model.dropout=0.2"
+        - "training.weight_decay=0.01"

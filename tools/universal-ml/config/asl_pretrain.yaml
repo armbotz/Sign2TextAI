@@ -1,29 +1,31 @@
 experiment_name: "asl_pretrain"
 
 trainer:
-  epochs: 10 # Increased to 10 as per user request
-  lr: 0.0001 # Lowered further for stability
+  epochs: 200
+  lr: 0.0001 
   log_dir: tools/universal-ml/reports/runs
   debug: false
-  # limit_train_batches: 500 # Commented out for full epoch
-  # memory_log_freq: 50 # Removed periodic logging
-  accumulate_grad_batches: 2 # Effective Batch Size = 2 * 2 = 4
+  accumulate_grad_batches: 4 # Effective Batch Size = 8
+  early_stopping: true
+  patience: 50
 
 data:
   type: asl
-  root: data  # Assumes 'data/processed_data' exists
-  batch_size: 2 # Reduced to 2 to handle GCN memory usage (86 nodes * 256 dim)
+  root: data
+  batch_size: 2
   num_workers: 4
-  masking_ratio: 0.5 # 50% of frames masked
-  max_length: 1300 # Increased to allow valid long videos, relying on smart filtering for outliers
+  masking_ratio: 0.75 # 75% Masking (Standard for MAE)
+  max_frames: 500 # Filter out outlier sequences
 
 model:
   type: asl_translator
-  input_dim: 602 # 86 * 7
+  input_dim: 602 
   hidden_dim: 256
   num_layers: 4
-  dropout: 0.1
+  dropout: 0.2
 
 training:
-  mode: pretrain # 'pretrain' or 'finetune'
-  amp: false # Disabled to prevent NaN instability
+  mode: pretrain 
+  amp: false
+  scheduler: plateau
+  weight_decay: 0.05 # Strong regularization for overfitting

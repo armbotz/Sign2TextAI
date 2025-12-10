@@ -138,16 +138,27 @@ class ASLDataset(IterableDataset):
                     # --- MAE Masking Logic ---
                     kps_tensor = torch.from_numpy(kps.copy()).float()
                     target_tensor = kps_tensor.clone()
+                    mask_tensor = torch.zeros(T, dtype=torch.float32)
                     
                     if masking_ratio > 0:
                         num_masked = int(T * masking_ratio)
                         if num_masked > 0:
-                            mask_indices = torch.randperm(T)[:num_masked]
-                            kps_tensor[mask_indices] = 0.0
+                            # Chunk Masking (User Request)
+                            # Mask contiguous blocks to prevent interpolation
+                            chunk_size = 10
+                            # We might mask slightly more or less due to overlaps, but that's fine.
+                            # We aim for roughly num_masked frames.
+                            num_chunks = int(num_masked / chunk_size) + 1
+                            
+                            for _ in range(num_chunks):
+                                start = random.randint(0, max(0, T - chunk_size))
+                                kps_tensor[start : start + chunk_size] = 0.0
+                                mask_tensor[start : start + chunk_size] = 1.0
                             
                     yield {
                         "keypoints": kps_tensor,
                         "target_keypoints": target_tensor,
+                        "mask": mask_tensor,
                         "text": text,
                         "token_ids": torch.tensor(token_ids, dtype=torch.long),
                         "length": torch.tensor(T, dtype=torch.long)
@@ -182,6 +193,7 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     
     padded_kps = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
     padded_targets = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
+    padded_masks = torch.zeros(batch_size, max_len, dtype=torch.float32)
     texts = []
     
     # Pad tokens
@@ -199,10 +211,14 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     for i, item in enumerate(batch):
         kps = item['keypoints']
         target = item['target_keypoints']
+        mask = item.get('mask')
         len_i = item['length']
         
         padded_kps[i, :len_i, :] = kps
         padded_targets[i, :len_i, :] = target
+        if mask is not None:
+            padded_masks[i, :len_i] = mask
+            
         texts.append(item['text'])
         
         tokens = item['token_ids']
@@ -211,6 +227,7 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     return {
         "keypoints": padded_kps,
         "target_keypoints": padded_targets,
+        "mask": padded_masks,
         "lengths": lengths,
         "texts": texts,
         "token_ids": padded_tokens,

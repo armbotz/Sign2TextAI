@@ -2,10 +2,13 @@ experiment_name: "asl_finetune"
 
 
 trainer:
-  epochs: 90
+  epochs: 150
   lr: 0.0001 # Lowered for stability
   log_dir: tools/universal-ml/reports/runs
   debug: false
+  accumulate_grad_batches: 4
+  early_stopping: true
+  patience: 30
   overfit_batch: false # Disabled for full training
 
 data:
@@ -13,7 +16,7 @@ data:
   root: data
   batch_size: 2 # Reverted to 2 to prevent OOM
   num_workers: 4
-  masking_ratio: 0.0 # No masking for fine-tuning
+  masking_ratio: 0.15 # Chunk Masking (15%) for regularization
   max_frames: 500
 
 model:
@@ -29,7 +32,7 @@ model:
 training:
   mode: finetune
   amp: false # Keep disabled for stability
-  accumulate_grad_batches: 2 # Effective Batch Size = 4
+  weight_decay: 0.0001
+  scheduler: one_cycle
   zero_infinity: true # Enabled to prevent NaN from rare bad batches
-  lr: 0.0001 # Lowered to 0.0001 for maximum stability with BPE
   anti_blank_weight: 0.05 # Start small. Penalize confidence in Blank token. 

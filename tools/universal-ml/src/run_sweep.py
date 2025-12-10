@@ -122,47 +122,78 @@ def run_experiment(base_config, experiment, sweep_name):
 
 def main():
     parser = argparse.ArgumentParser(description="Universal ML Sweep Runner")
-    parser.add_argument("--config", type=str, required=True, help="Path to sweep config file (e.g., architecture_sweep.yaml)")
+    parser.add_argument("--config", type=str, required=True, help="Path to config file")
+    parser.add_argument("overrides", nargs="*", help="Config overrides (e.g. training.epochs=5)")
     args = parser.parse_args()
     
-    # Load Sweep Config
+    # Load Config
     with open(args.config, 'r') as f:
-        sweep_config = yaml.safe_load(f)
+        config_data = yaml.safe_load(f)
         
-    if 'sweep' not in sweep_config:
-        logger.error("Config file does not contain a 'sweep' section.")
-        return
-
-    sweep = sweep_config['sweep']
-    base_config_path = sweep['base_config']
-    experiments = sweep['experiments']
-    sweep_name = sweep['name']
-    
-    logger.info(f"Running Sweep: {sweep_name}")
-    logger.info(f"Base Config: {base_config_path}")
-    logger.info(f"Found {len(experiments)} experiments.")
-    
-    # Load Base Config
-    base_config = load_config(base_config_path)
-    
-    # Run Experiments
-    for exp in experiments:
-        try:
-            run_experiment(base_config, exp, sweep_name)
-        except KeyboardInterrupt:
-            logger.info("🛑 Sweep Interrupted by User.")
-            sys.exit(0)
-        except FileNotFoundError as e:
-             if "checkpoint" in str(e):
-                 logger.error(f"❌ Experiment {exp['name']} Failed: {e} - Skipping to next.")
-                 continue
-             raise e
-        except Exception as e:
-            if "DataLoader worker" in str(e) and "exited unexpectedly" in str(e):
-                logger.error(f"🛑 Experiment {exp['name']} Interrupted (DataLoader worker crash). Stopping Sweep.")
+    # Check if it's a Sweep Config or a Single Run Config
+    if 'sweep' in config_data:
+        # --- SWEEP MODE ---
+        sweep = config_data['sweep']
+        base_config_path = sweep['base_config']
+        experiments = sweep['experiments']
+        sweep_name = sweep['name']
+        
+        logger.info(f"🔁 Running Sweep: {sweep_name}")
+        logger.info(f"   Base Config: {base_config_path}")
+        logger.info(f"   Found {len(experiments)} experiments.")
+        
+        # Load Base Config
+        base_config = load_config(base_config_path)
+        
+        # Run Experiments
+        for exp in experiments:
+            try:
+                run_experiment(base_config, exp, sweep_name)
+            except KeyboardInterrupt:
+                logger.info("🛑 Sweep Interrupted by User.")
                 sys.exit(0)
-                
-            logger.error(f"❌ Experiment {exp['name']} Failed: {e}")
+            except FileNotFoundError as e:
+                 if "checkpoint" in str(e):
+                     logger.error(f"❌ Experiment {exp['name']} Failed: {e} - Skipping to next.")
+                     continue
+                 raise e
+            except Exception as e:
+                if "DataLoader worker" in str(e) and "exited unexpectedly" in str(e):
+                    logger.error(f"🛑 Experiment {exp['name']} Interrupted (DataLoader worker crash). Stopping Sweep.")
+                    sys.exit(0)
+                    
+                logger.error(f"❌ Experiment {exp['name']} Failed: {e}")
+                import traceback
+                traceback.print_exc()
+
+    else:
+        # --- SINGLE RUN MODE ---
+        logger.info(f"▶️  Single Run Mode Detected")
+        
+        # The loaded config IS the base config
+        # We need to resolve imports if load_config wasn't used?
+        # Actually load_config handles imports if we used it, but here we just used yaml.safe_load
+        # Let's use load_config to be safe and consistent
+        base_config = load_config(args.config)
+        
+        # Create a synthetic experiment object
+        exp_name = base_config.get('experiment_name', Path(args.config).stem)
+        
+        experiment = {
+            'name': exp_name,
+            'overrides': args.overrides, # Apply CLI overrides
+            'resume_id': base_config.get('resume_id', None),
+            # Pass through any other relevant keys if needed
+            'resume_checkpoint_type': base_config.get('trainer', {}).get('resume_checkpoint_type', 'last')
+        }
+        
+        try:
+            run_experiment(base_config, experiment, sweep_name="manual")
+        except KeyboardInterrupt:
+            logger.info("🛑 Run Interrupted by User.")
+            sys.exit(0)
+        except Exception as e:
+            logger.error(f"❌ Run Failed: {e}")
             import traceback
             traceback.print_exc()
 

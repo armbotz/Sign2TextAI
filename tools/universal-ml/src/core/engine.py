@@ -130,6 +130,9 @@ class Engine:
         
         # Overfit Mode
         self.overfit_batch = config.get('trainer', {}).get('overfit_batch', False)
+        
+        self.patience_counter = 0
+        
         if self.overfit_batch:
             logger.warning("⚠️ OVERFIT MODE ENABLED: Training on a single batch!")
 
@@ -202,7 +205,24 @@ class Engine:
                 
                 self.model.save(str(models_dir / "last_model.ckpt"), epoch=epoch, global_step=self.state.global_step, best_val_loss=self.best_val_loss)
                 
+                # Scheduler Step (Plateau)
+                if hasattr(self.model, 'on_epoch_end'):
+                    self.model.on_epoch_end(val_metrics)
+                
                 logger.info(f"Epoch {epoch+1}/{num_epochs} completed.")
+                
+                # --- Early Stopping ---
+                early_stopping_enabled = self.config.get('trainer', {}).get('early_stopping', True)
+                patience = self.config.get('trainer', {}).get('patience', 10)
+                
+                if early_stopping_enabled:
+                    if is_best:
+                        self.patience_counter = 0
+                    else:
+                        self.patience_counter += 1
+                        if self.patience_counter >= patience:
+                            logger.info(f"🛑 Early Stopping triggered! No improvement for {patience} epochs.")
+                            return
                 
             # Generate Report
             from utils.report import generate_html_report

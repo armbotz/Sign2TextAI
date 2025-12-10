@@ -10,10 +10,10 @@ Assume you are in the `tools/asl-data-processing` directory:
 
 ```bash
 # Process Training Data
-.venv/Scripts/python src/preprocess.py --config configs/preprocessing_train.yaml
+.venv/Scripts/python -m src.main --config configs/preprocessing_train.yaml
 
 # Process Validation Data
-.venv/Scripts/python src/preprocess.py --config configs/preprocessing_val.yaml
+.venv/Scripts/python -m src.main --config configs/preprocessing_val.yaml
 ```
 
 ## The Pipeline

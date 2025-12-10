@@ -52,3 +52,14 @@ This document tracks the critical technical challenges encountered during the de
 -   **Soft Penalty**: Added `anti_blank_weight` to the loss function.
 -   **Logic**: `Loss += Weight * Mean(Prob_Blank)`.
 -   **Effect**: Punishes the model for being *too confident* about blanks, forcing it to explore other tokens.
+
+## 6. The "Identity Trap" (Pre-training Loss Dilution)
+**Symptom**: Pre-training loss started suspiciously low (`~0.3`) and dropped rapidly to `0.01`, yet the model wasn't robust.
+**Cause**:
+-   **Unmasked Majority**: In MAE, we mask only ~15-40% of frames. The remaining 60-85% are effectively "Identity Mapping" (Input == Target).
+-   **Loss Calculation**: We were averaging MSE over *all* frames.
+-   **Result**: The model got a "free pass" on the unmasked frames, diluting the total loss. A loss of 0.01 actually meant "I perfectly copied the unmasked parts and failed the masked parts".
+**Fix**:
+-   **Mask Passing**: Updated `ASLDataset` to yield a boolean `mask` tensor.
+-   **Masked Loss**: Updated `PyTorchAdapter` to calculate MSE **only** on the masked indices (`loss = ((out - target) * mask).sum() / count`).
+-   **Effect**: Loss jumped to a realistic value, reflecting the true reconstruction error.

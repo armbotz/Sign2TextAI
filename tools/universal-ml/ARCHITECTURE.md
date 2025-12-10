@@ -139,6 +139,8 @@ Controls the training loop execution.
 | `resume_checkpoint_type` | `last` | Which checkpoint to load when resuming: `last`, `best`, or `interrupted`. |
 | `limit_train_batches` | `None` | (Debug) Limit number of batches per epoch. |
 | `accumulate_grad_batches` | `1` | Number of batches to accumulate gradients before stepping optimizer. |
+| `early_stopping` | `True` | Stop training if validation loss doesn't improve for `patience` epochs. |
+| `patience` | `10` | Number of epochs to wait before early stopping. |
 
 ### 7.2. Data (`data`)
 Controls data loading and preprocessing.
@@ -151,7 +153,7 @@ Controls data loading and preprocessing.
 | `num_workers` | `4` | Number of DataLoader workers. |
 | `persistent_workers` | `False` | Keep workers alive between epochs (faster but uses more RAM). |
 | `prefetch_factor` | `2` | Number of batches to prefetch per worker. |
-| `masking_ratio` | `0.0` | (MAE) Percentage of frames to mask during training. |
+| `masking_ratio` | `0.0` | Percentage of frames to mask (uses **Chunk Masking** of 10 frames). |
 | `max_frames` | `None` | Filter out sequences longer than this (e.g., `500`). |
 
 ### 7.3. Model (`model`)
@@ -176,5 +178,6 @@ Controls optimization and loss functions.
 | `amp` | `False` | Enable Automatic Mixed Precision (FP16). |
 | `lr` | `0.001` | Learning rate for the optimizer. |
 | `weight_decay` | `1e-4` | L2 regularization factor. |
+| `scheduler` | `one_cycle` | LR Scheduler: `one_cycle` or `plateau`. |
 | `zero_infinity` | `True` | If `True`, zero out infinite CTC losses (prevents NaNs). |
 | `anti_blank_weight` | `0.0` | Penalty weight for predicting the Blank token (prevents "safe" blank predictions). |

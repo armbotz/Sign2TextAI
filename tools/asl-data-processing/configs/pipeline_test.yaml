@@ -1,0 +1,22 @@
+data_root: "../../data"
+split: "train"
+
+paths:
+  labels_csv: "{data_root}/How2Sign/{split}_raw_videos/how2sign_realigned_{split}.csv"
+  raw_keypoints_dir: "{data_root}/keypoints2/{split}_video_keypoints"
+  output_dir: "{data_root}/processed_data_test"
+
+processing:
+  shard_size_mb: 50
+  num_workers: 1
+  limit: 5
+
+pipeline:
+  - name: "imputation"
+    params: { method: "linear" }
+  - name: "selection"
+    params: { }
+  - name: "normalization"
+    params: { method: "rotation_agnostic" }
+  - name: "kinematics"
+    params: { compute_acceleration: true }
