@@ -1,0 +1,47 @@
+sweep:
+  name: "oom_verification"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # --- 1. The Crash Dummy (Should OOM) ---
+    - name: "crash_dummy"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=128" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+        - "training.lr=0.001"
+
+    - name: "crash_dummy2"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=64" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+
+    - name: "crash_dummy3"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=32" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+
+    - name: "crash_dummy4"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=16" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+
+    # --- 2. The Survivor (Should Run) ---
+    # If the script continues to this, the fix works.
+    - name: "survivor"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "data.batch_size=2"
+        - "trainer.epochs=1"

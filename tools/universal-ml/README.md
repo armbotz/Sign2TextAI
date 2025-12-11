@@ -67,3 +67,5 @@ tools/universal-ml/
 *   **Chunk Masking**: Prevents overfitting by masking contiguous blocks of frames.
 *   **Early Stopping**: Automatically stops if validation loss plateaus.
 *   **Automatic Mixed Precision (AMP)**: Faster training on modern GPUs.
+*   **Graph Neural Networks**: Native support for ST-GCN on skeletal data.
+*   **Dynamic Data**: Auto-configuration via `dataset_manifest.json`.

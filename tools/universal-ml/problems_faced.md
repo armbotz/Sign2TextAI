@@ -63,3 +63,15 @@ This document tracks the critical technical challenges encountered during the de
 -   **Mask Passing**: Updated `ASLDataset` to yield a boolean `mask` tensor.
 -   **Masked Loss**: Updated `PyTorchAdapter` to calculate MSE **only** on the masked indices (`loss = ((out - target) * mask).sum() / count`).
 -   **Effect**: Loss jumped to a realistic value, reflecting the true reconstruction error.
+
+## 7. The "Fake" Model Switch (Critical)
+**Issue:** The user attempted to sweep different architectures (`LSTM`, `Transformer`, `TCN`), but the `PyTorchAdapter` (`src/models/pytorch.py`) was hardcoded to always instantiate `ASLTranslator` (the TCN hybrid) regardless of the `model.type` config logic.
+**Impact:** All previous experiments purporting to be "LSTM" or "Transformer" were actually just TCN runs. The results for those architectures are invalid.
+**Detection:** Discovered during code review when inspecting `_init_model` in `pytorch.py`.
+**Fix:** Refactored `_init_model` to explicitly check `config['model']['type']` and instantiate the correct class (`GRUModel`, `LSTMModel`, etc.) or fall back to `ASLTranslator` only if unspecified. Also audited other model files (`lstm.py`, etc.) to use config parameters correctly.
+
+## 7. The "Fake" Model Switch (Critical)
+**Issue:** I used batch size of 2 instead of higher, because I thought seeing the shared memory go up it meant it will drastically slow down the training process, but I was wrong, it slowed dow the itterations but sped up the training process, so.... yeah.
+**Impact:** 5x speed up in the training process
+**Detection:** Discovered when testing out OOM error handling, it was wierdly not giving OOM when I tried big batches, and I realized, it was both faster and no OOM... wierd
+**Fix:** Increased batch size to 32.

@@ -14,6 +14,49 @@ from main import get_data_provider, get_model_adapter, get_device
 
 logger = get_logger(__name__)
 
+def set_high_priority():
+    """Sets the process priority to HIGH on Windows to prevent background throttling."""
+    import sys
+    import os
+    
+    if sys.platform == 'win32':
+        # Try psutil first (cleaner)
+        try:
+            import psutil
+            p = psutil.Process(os.getpid())
+            p.nice(psutil.HIGH_PRIORITY_CLASS)
+            logger.info("⚡ Process priority set to HIGH via psutil (Anti-Throttling Enabled)")
+            return
+        except ImportError:
+            pass # Fallback to ctypes
+        except Exception as e:
+            logger.warning(f"⚠️ psutil failed to set priority: {e}")
+
+        # Fallback to ctypes
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            
+            # CRITICAL: Define types to prevent 64-bit handle truncation
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.SetPriorityClass.restype = wintypes.BOOL
+            
+            # HIGH_PRIORITY_CLASS = 0x00000080
+            handle = kernel32.GetCurrentProcess()
+            success = kernel32.SetPriorityClass(handle, 0x00000080)
+            
+            if success:
+                logger.info("⚡ Process priority set to HIGH via ctypes (Anti-Throttling Enabled)")
+            else:
+                error_code = kernel32.GetLastError()
+                logger.warning(f"⚠️ Failed to set process priority via ctypes. Error Code: {error_code}")
+        except Exception as e:
+            logger.warning(f"⚠️ Could not set process priority: {e}")
+
+
+
 def merge_overrides(config, overrides):
     """
     Applies a list of dot-notation overrides to a config dictionary.
@@ -126,6 +169,9 @@ def main():
     parser.add_argument("overrides", nargs="*", help="Config overrides (e.g. training.epochs=5)")
     args = parser.parse_args()
     
+    # 0. Anti-Throttling
+    set_high_priority()
+    
     # Load Config
     with open(args.config, 'r') as f:
         config_data = yaml.safe_load(f)
@@ -158,6 +204,15 @@ def main():
                      continue
                  raise e
             except Exception as e:
+                # Check for OOM (RuntimeError or specific class if available)
+                if "out of memory" in str(e).lower() or "OutOfMemoryError" in str(type(e)):
+                    logger.error(f"⚠️ OOM Detected in Experiment: {exp['name']} (Batch Size too large?)")
+                    logger.error("♻️ Clearing Cache and Skipping to next experiment...")
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    continue
+
                 if "DataLoader worker" in str(e) and "exited unexpectedly" in str(e):
                     logger.error(f"🛑 Experiment {exp['name']} Interrupted (DataLoader worker crash). Stopping Sweep.")
                     sys.exit(0)

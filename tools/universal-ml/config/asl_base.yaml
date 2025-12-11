@@ -1,17 +1,17 @@
 trainer:
-  epochs: 200
+  epochs: 60
   debug: false
   lr: 0.0001
   log_dir: "tools/universal-ml/reports/runs"
-  accumulate_grad_batches: 4 # Effective Batch Size = 8
+  accumulate_grad_batches: 1 # Batch 32 is sufficient, no need to accumulate to 128
   early_stopping: true
-  patience: 135
+  patience: 15
 
 data:
   type: asl
   root: "data"
   split: train
-  batch_size: 2 # Safe for VRAM
+  batch_size: 32 # Safe for VRAM
   num_workers: 4
   max_frames: 500
   masking_ratio: 0.15 # Chunk Masking (15%)
@@ -25,7 +25,7 @@ model:
 
 training:
   mode: finetune
-  amp: false # Enable AMP by default
+  amp: false # disable AMP by default
   weight_decay: 0.0001
   scheduler: one_cycle # Options: one_cycle, plateau
   #anti_blank_weight: 0.05 # Penalize confidence in Blank token to prevent "Safety Valley"

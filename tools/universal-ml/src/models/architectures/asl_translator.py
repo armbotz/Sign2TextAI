@@ -22,11 +22,15 @@ class ASLTranslator(nn.Module):
         self.mode = mode
         self.hidden_dim = hidden_dim
         
+        self.input_dim = input_dim
+        self.num_nodes = 86
+        self.num_channels = input_dim // self.num_nodes
+        
         # --- 1. Input Embedding ---
-        # Input: (B, T, 86, 7)
-        # We project the 7 channels to hidden_dim, keeping 86 nodes.
+        # Input: (B, T, 86, C)
+        # We project the C channels to hidden_dim, keeping 86 nodes.
         # Output: (B, T, 86, hidden_dim)
-        self.embedding = nn.Linear(7, hidden_dim)
+        self.embedding = nn.Linear(self.num_channels, hidden_dim)
         
         # --- 2. Spatial Encoder (Shift-GCN) ---
         self.adj = get_adjacency_matrix()
@@ -48,10 +52,10 @@ class ASLTranslator(nn.Module):
         
         # --- 4. Heads ---
         if self.mode == 'pretrain':
-            # Decoder: Reconstruct (B, T, 86, 7)
-            # (B, T, H) -> (B, T, 86 * 7)
+            # Decoder: Reconstruct (B, T, 86, C)
+            # (B, T, H) -> (B, T, input_dim)
             self.decoder = nn.Sequential(
-                nn.Linear(hidden_dim, 86 * 7),
+                nn.Linear(hidden_dim, input_dim),
                 nn.Sigmoid() # Assuming normalized data in [-1, 1] or [0, 1]? 
                              # Data is normalized but not strictly bounded. 
                              # Sigmoid might limit range too much if data is [-1.7, 1.7].
@@ -63,9 +67,9 @@ class ASLTranslator(nn.Module):
             self.classifier = nn.Linear(hidden_dim, num_classes)
             
     def forward(self, x, lengths=None):
-        # x: (B, T, 602) -> Reshape to (B, T, 86, 7)
+        # x: (B, T, input_dim) -> Reshape to (B, T, 86, C)
         B, T, _ = x.size()
-        x = x.view(B, T, 86, 7)
+        x = x.view(B, T, self.num_nodes, self.num_channels)
         
         # 1. Embedding
         x = self.embedding(x) # (B, T, 86, H)

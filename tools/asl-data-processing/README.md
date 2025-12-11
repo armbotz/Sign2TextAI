@@ -8,13 +8,32 @@ This tool is responsible for cleaning, normalizing, and optimizing the raw Googl
 
 Assume you are in the `tools/asl-data-processing` directory:
 
-```bash
-# Process Training Data
-.venv/Scripts/python -m src.main --config configs/preprocessing_train.yaml
+### 1. Quick Start (Test Run)
+Run this to process a small subset (5 videos) and generate the **Dataset Manifest**. This is required before running any model sweeps if you haven't processed the full dataset.
 
-# Process Validation Data
-.venv/Scripts/python -m src.main --config configs/preprocessing_val.yaml
+```bash
+# Windows
+python src/main.py --config configs/pipeline_test.yaml
 ```
+
+### 2. Full Processing (Train Split)
+Processes the entire dataset. This takes significantly longer (~2 hours).
+
+```bash
+# Windows
+python src/main.py --config configs/pipeline_test.yaml
+# Note: Create/Use 'configs/pipeline.yaml' for full run settings (remove 'limit: 5')
+```
+
+### 3. Pre-defined Configurations
+- `configs/pipeline_test.yaml`: Fast test (~1 min). Generates `processed_data_test` and `dataset_manifest.json`.
+- `configs/preprocessing_train.yaml`: Standard training config.
+- `configs/preprocessing_val.yaml`: Standard validation config.
+
+## Outputs
+The pipeline generates:
+1.  **Parquet Shards**: `train_data_XXXX.parquet`
+2.  **Dataset Manifest**: `dataset_manifest.json` (Required for Universal ML to know input dimensions).
 
 ## The Pipeline
 

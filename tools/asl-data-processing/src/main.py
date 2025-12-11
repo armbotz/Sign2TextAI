@@ -8,6 +8,9 @@ from pathlib import Path
 from tqdm import tqdm
 from typing import List, Dict, Any, Tuple
 
+# Add src parent to path (so we can import src.x)
+sys.path.append(str(Path(__file__).parent.parent))
+
 from src.utils.config import load_config
 from src.core.pipeline import Pipeline
 from src.core.writer import ShardWriter
@@ -203,7 +206,7 @@ def main():
     # Prepare Output
     # For now, support single output path from config
     output_dir = cfg.output_dir
-    writer = ShardWriter(output_dir, cfg.split, cfg.processing.get('shard_size_mb', 200), feature_dim=92*7) # Hardcoded dim for now
+    writer = ShardWriter(output_dir, cfg.split, cfg.processing.get('shard_size_mb', 200), target_fps=cfg.processing.get('target_fps'), feature_dim=0) # Auto-detect dim
     
     logger.info(f"Loading labels from {cfg.labels_path}")
     df = pd.read_csv(cfg.labels_path, sep='\t')
@@ -215,7 +218,6 @@ def main():
     grouped = df.groupby('VIDEO_NAME')
     
     # Prepare args for workers
-    # We pass the raw dict for pipeline config to avoid pickling issues with custom classes if any
     config_dict = {'pipeline': cfg.pipeline}
     
     tasks = []
@@ -225,12 +227,37 @@ def main():
     num_workers = cfg.processing.get('num_workers', 4)
     
     processed_count = 0
+    detected_dim = 0
+    detected_channels = None
+    
     with multiprocessing.Pool(num_workers) as pool:
         for batch_results in tqdm(pool.imap_unordered(worker_task, tasks), total=len(tasks)):
             for res in batch_results:
+                # Auto-detect dimensions from first sample
+                if detected_dim == 0:
+                    kps = res['keypoints'] # Flat list
+                    T = res['length']
+                    if T > 0:
+                        detected_dim = len(kps) // T
+                        writer.feature_dim = detected_dim
+                        
+                        # Infer Channels
+                        # Standard 2D + Kinematics + Conf = 7 channels (x,y, vx,vy, ax,ay, c)
+                        # We assume 86 landmarks based on normalization logic
+                        num_landmarks = detected_dim // 7
+                        detected_channels = ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+                        
+                        logger.info(f"Auto-detected Feature Dim: {detected_dim} ({num_landmarks} landmarks, 7 channels)")
+
                 writer.add(res)
                 processed_count += 1
                 
+    if detected_channels:
+        writer.write_manifest(channels=detected_channels)
+    else:
+        # Fallback if no data was processed
+        writer.write_manifest(["x", "y", "vx", "vy", "ax", "ay", "confidence"])
+        
     writer.close()
     logger.info(f"Done. Processed {processed_count} sentences.")
 

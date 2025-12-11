@@ -73,6 +73,11 @@ tools/universal-ml/
     *   Handles `AMP` (Automatic Mixed Precision).
     *   Handles `GradScaler` and `Optimizer` stepping.
     *   **Extension**: If you add a new Model Architecture (e.g., `MyNewModel`), you usually **do not** need to change `PyTorchAdapter`. You just instantiate `MyNewModel` inside `_init_model`.
+    *   **Available Architectures**:
+        *   `tcn`: Temporal Convolutional Network.
+        *   `transformer`: Encoder-only Transformer.
+        *   `lstm` / `gru`: RNN baselines.
+        *   `gcn`: Spatial-Temporal Graph Convolutional Network (Uses `gcn.STGCN`). Requires 7-channel input.
 
 ### 3.3. Data Provider (`src/data/`)
 *   **Interface**: Defined in `base.py`.
@@ -81,6 +86,9 @@ tools/universal-ml/
     *   `get_val_loader() -> DataLoader`
 *   **ASLDataProvider (`asl.py`)**:
     *   Reads Parquet files.
+    *   Reads Parquet files.
+    *   **Dynamic Interface**: Reads `dataset_manifest.json` to auto-configure `input_dim` and `num_landmarks`.
+    *   **Channel Slicing**: Can filter input features on-the-fly via `used_channels` config (e.g., `[0, 1, 6]` for X, Y, Confidence), reshaping the flat input back to `(T, Landmarks, Channels)` first.
     *   Handles Tokenization (using `tokenizer.json`).
     *   Handles Normalization (lowercase, regex).
     *   Handles Filtering (`max_frames`).
@@ -155,6 +163,8 @@ Controls data loading and preprocessing.
 | `prefetch_factor` | `2` | Number of batches to prefetch per worker. |
 | `masking_ratio` | `0.0` | Percentage of frames to mask (uses **Chunk Masking** of 10 frames). |
 | `max_frames` | `None` | Filter out sequences longer than this (e.g., `500`). |
+| `processed_folder` | `processed_data` | Folder name within `root` to look for parquet shards. |
+| `used_channels` | `None` | List of channel indices to keep (e.g., `[0,1,6]`). If `None`, uses all. |
 
 ### 7.3. Model (`model`)
 Controls model architecture instantiation.

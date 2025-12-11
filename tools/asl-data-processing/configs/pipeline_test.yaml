@@ -10,6 +10,7 @@ processing:
   shard_size_mb: 50
   num_workers: 1
   limit: 5
+  target_fps: 10
 
 pipeline:
   - name: "imputation"

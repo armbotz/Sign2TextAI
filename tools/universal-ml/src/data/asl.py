@@ -14,9 +14,10 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 class ASLDataset(IterableDataset):
-    def __init__(self, shards: List[Path], config: Dict):
+    def __init__(self, shards: List[Path], config: Dict, manifest: Optional[Dict] = None):
         self.shards = shards
         self.config = config
+        self.manifest = manifest
         self.columns = ['keypoints', 'length', 'sentence', 'video_id']
         
     def __iter__(self) -> Iterator[Dict[str, torch.Tensor]]:
@@ -128,12 +129,61 @@ class ASLDataset(IterableDataset):
                     end = kp_offsets[i+1]
                     kps_flat = kp_values[start:end]
                     
-                    # Reshape to (Time, Features)
-                    try:
-                        kps = kps_flat.reshape(T, input_dim)
-                    except ValueError:
-                        actual_dim = kps_flat.size // T
-                        kps = kps_flat.reshape(T, actual_dim)
+                    # --- Dynamic Channel Slicing ---
+                    used_channels = self.config.get('data', {}).get('used_channels', None)
+                    
+                    if used_channels and self.manifest:
+                        # Handle Stringified List from Config (e.g., "[0, 1, 6]" or "null")
+                        if isinstance(used_channels, str):
+                            if used_channels.lower() == 'null':
+                                used_channels = None
+                            else:
+                                import ast
+                                try:
+                                    used_channels = ast.literal_eval(used_channels)
+                                except (ValueError, SyntaxError):
+                                    # Try crude comma split if ast fails
+                                    used_channels = [int(x.strip()) for x in used_channels.strip("[]").split(",")]
+
+                    if used_channels and self.manifest:
+                        # Force list of ints (handles ListConfig, list, or the parsed string)
+                        used_channels = [int(c) for c in used_channels]
+                            
+                        # Reshape: (T, input_dim) -> (T, NumLandmarks, OriginalChannels)
+                        total_channels = self.manifest.get('total_channels', 7)
+                        num_landmarks = self.manifest.get('num_landmarks', 0)
+                        
+                        # Verify we can reshape
+                        original_dim = self.manifest.get('input_dim', kps_flat.size // T)
+                        
+                        if num_landmarks == 0:
+                            num_landmarks = original_dim // total_channels
+
+                        try:
+                            # From Flat -> (T, Landmarks, Channels)
+                            kps_reshaped = kps_flat.reshape(T, num_landmarks, total_channels)
+                            
+                            # Slice Channels
+                            kps_sliced = kps_reshaped[:, :, used_channels] # (T, L, C_new)
+                            
+                            # Flatten back -> (T, L * C_new)
+                            kps = kps_sliced.reshape(T, -1)
+                            
+                        except ValueError as e:
+                            logger.error(f"Shape Mismatch during slicing: {e}. Flat={kps_flat.shape}, T={T}, L={num_landmarks}, C={total_channels}")
+                            # Fallback: Just use flat
+                            try:
+                                kps = kps_flat.reshape(T, input_dim)
+                            except:
+                                kps = kps_flat.reshape(T, -1)
+                    else:
+                        # Original Logic
+                        try:
+                            kps = kps_flat.reshape(T, input_dim)
+                        except ValueError:
+                            # If input_dim from config doesn't match data, infer it
+                            actual_dim = kps_flat.size // T
+                            kps = kps_flat.reshape(T, actual_dim)
                         
                     # --- MAE Masking Logic ---
                     kps_tensor = torch.from_numpy(kps.copy()).float()
@@ -248,14 +298,72 @@ class ASLDataProvider(BaseDataProvider):
         self.data_root = self._resolve_data_root(raw_root)
         
         # Find shards
-        processed_dir = self.data_root / "processed_data"
+        processed_folder = config.get('data', {}).get('processed_folder', 'processed_data')
+        processed_dir = self.data_root / processed_folder
         
         if not processed_dir.exists():
              # Fallback: maybe the root IS the processed dir
              if (self.data_root / "train_data_0000.parquet").exists():
                  processed_dir = self.data_root
+             # Fallback 2: Check standard 'processed_data' if custom folder fails
+             elif (self.data_root / "processed_data").exists():
+                 logger.warning(f"Could not find {processed_folder}, falling back to 'processed_data'")
+                 processed_dir = self.data_root / "processed_data"
              else:
-                 raise FileNotFoundError(f"Could not find processed_data in {self.data_root}")
+                 raise FileNotFoundError(f"Could not find {processed_folder} in {self.data_root}")
+
+        # Check for Manifest
+        manifest_path = processed_dir / "dataset_manifest.json"
+        if manifest_path.exists():
+            import json
+            with open(manifest_path, 'r') as f:
+                self.manifest = json.load(f)
+            logger.info(f"Loaded Dataset Manifest: {self.manifest}")
+            
+            # Inject Metadata into Config
+            # Always override input_dim based on used_channels to ensure consistency
+            if True:
+                # Calculate effective input dim if channels are sliced
+                used_channels = config.get('data', {}).get('used_channels', None)
+
+                # Handle Stringified List (e.g., "[0, 1, 6]" or "null") in Config Logic too if needed
+                # But simple retrieval above usually gets the raw value. 
+                # Let's rely on config being parsed or raw string.
+                # NOTE: run_sweep parse overrides might leave it as string "null" or "[...]"
+                # So we must parse it here to calculate dimension.
+                
+                if isinstance(used_channels, str):
+                    if used_channels.lower() == 'null':
+                        used_channels = None
+                    else:
+                        import ast
+                        try:
+                            used_channels = ast.literal_eval(used_channels)
+                        except:
+                            pass 
+
+                if used_channels:
+                     num_landmarks = self.manifest.get('num_landmarks', 0)
+                     if num_landmarks == 0:
+                         # Fallback inference if manifest is missing num_landmarks
+                         num_landmarks = self.manifest.get('input_dim', 0) // self.manifest.get('total_channels', 7)
+                     
+                     effective_dim = num_landmarks * len(used_channels)
+                     logger.info(f"Auto-Config: Slicing {len(used_channels)} channels. Input Dim {self.manifest.get('input_dim')} -> {effective_dim}")
+                     
+                     # Ensure model config exists
+                     if 'model' not in config: config['model'] = {}
+                     config['model']['input_dim'] = effective_dim
+                else:
+                    # Use full dim from manifest if not already correctly set, or just reinforce it
+                    if 'model' not in config: config['model'] = {}
+                    # Only override if it differs or if we want to ensure manifest truth
+                    if config['model'].get('input_dim') != self.manifest.get('input_dim'):
+                         logger.info(f"Auto-Config: Set Input Dim to {self.manifest.get('input_dim')} from manifest.")
+                         config['model']['input_dim'] = self.manifest.get('input_dim')
+        else:
+            self.manifest = None
+            logger.warning(f"No dataset_manifest.json found in {processed_dir}. Using manual config dimensions.")
 
         # Explicit Splits
         self.train_shards = sorted(list(processed_dir.glob("train_data_*.parquet")))
@@ -305,7 +413,7 @@ class ASLDataProvider(BaseDataProvider):
         return path
 
     def get_train_loader(self) -> DataLoader:
-        ds = ASLDataset(self.train_shards, self.config)
+        ds = ASLDataset(self.train_shards, self.config, manifest=self.manifest)
         return DataLoader(
             ds, 
             batch_size=self.batch_size, 
@@ -317,7 +425,7 @@ class ASLDataProvider(BaseDataProvider):
         )
 
     def get_val_loader(self) -> DataLoader:
-        ds = ASLDataset(self.val_shards, self.config)
+        ds = ASLDataset(self.val_shards, self.config, manifest=self.manifest)
         return DataLoader(
             ds, 
             batch_size=self.batch_size, 
