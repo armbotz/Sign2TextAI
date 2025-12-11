@@ -322,69 +322,42 @@ class PyTorchAdapter(BaseModelAdapter):
         return decoded
 
     def _init_model(self, config: dict) -> nn.Module:
-        model_type = config.get('model', {}).get('type', 'tcn')
+        model_config = config.get('model', {}).copy()
+        model_type = model_config.pop('type', 'tcn')
         
         # Num classes = BPE Vocab (since we reuse [PAD] as Blank)
         num_classes = self.vocab_size
         print(f"Initializing Model: {model_type.upper()} with Num Classes: {num_classes} (Vocab {self.vocab_size})")
         
-        input_dim = config.get('model', {}).get('input_dim', 602)
-        hidden_dim = config.get('model', {}).get('hidden_dim', 256)
-        num_layers = config.get('model', {}).get('num_layers', 4)
-        dropout = config.get('model', {}).get('dropout', 0.1)
+        # Inject standard params that aren't in config but needed
+        model_config['num_classes'] = num_classes
         
+        # Handle input_dim default if missing (backward compatibility)
+        if 'input_dim' not in model_config:
+            model_config['input_dim'] = 602
+
         if model_type == 'gru':
             from .architectures.gru import GRUModel
-            return GRUModel(
-                num_classes=num_classes,
-                input_dim=input_dim,
-                hidden_dim=hidden_dim,
-                num_layers=num_layers,
-                dropout=dropout
-            )
+            return GRUModel(**model_config)
         elif model_type == 'lstm':
             from .architectures.lstm import LSTMModel
-            return LSTMModel(
-                num_classes=num_classes,
-                input_dim=input_dim,
-                hidden_dim=hidden_dim,
-                num_layers=num_layers,
-                dropout=dropout
-            )
+            return LSTMModel(**model_config)
         elif model_type == 'transformer':
             from .architectures.transformer import TransformerModel
-            nhead = config.get('model', {}).get('nhead', 4)
-            return TransformerModel(
-                num_classes=num_classes,
-                input_dim=input_dim,
-                hidden_dim=hidden_dim,
-                num_layers=num_layers,
-                nhead=nhead,
-                dropout=dropout
-            )
+            return TransformerModel(**model_config)
         elif model_type == 'conformer':
             from .architectures.conformer import ConformerModel
-            nhead = config.get('model', {}).get('nhead', 4)
-            return ConformerModel(
-                num_classes=num_classes,
-                input_dim=input_dim,
-                hidden_dim=hidden_dim,
-                num_layers=num_layers,
-                nhead=nhead,
-                dropout=dropout
-            )
+            return ConformerModel(**model_config)
+        elif model_type == 'gcn':
+            from .gcn import STGCN
+            return STGCN(**model_config)
         else:
             # Default to ASLTranslator (Squeezeformer/TCN hybrid)
-            # Used for 'tcn' or explicit 'asl_translator'
             from .architectures.asl_translator import ASLTranslator
-            return ASLTranslator(
-                num_classes=num_classes,
-                input_dim=input_dim,
-                hidden_dim=hidden_dim,
-                num_layers=num_layers,
-                dropout=dropout,
-                mode=self.mode
-            )
+            # ASLTranslator expects specific args + mode. 
+            # We inject mode from adapter
+            model_config['mode'] = self.mode
+            return ASLTranslator(**model_config)
 
     def _encode_batch(self, texts: List[str]) -> Tuple[torch.Tensor, torch.Tensor]:
         encoded = []

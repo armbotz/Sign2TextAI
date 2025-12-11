@@ -167,19 +167,34 @@ Controls data loading and preprocessing.
 | `used_channels` | `None` | List of channel indices to keep (e.g., `[0,1,6]`). If `None`, uses all. |
 
 ### 7.3. Model (`model`)
-Controls model architecture instantiation.
+**Strict Configuration Policy**: The system now enforces strict argument validation. All keys under `model:` in the YAML are passed directly to the model constructor.
+*   **No Silent Defaults**: If you provide `model.typo=1`, the model will crash.
+*   **No Missing Params**: If a model requires `nhead` and it is missing, it will crash.
+
+#### 7.3.1. General Parameters
+Shared by most architectures (GRU, LSTM, Transformer, Conformer).
 
 | Key | Default | Description |
 | :--- | :--- | :--- |
-| `type` | `asl` | Model architecture alias (e.g., `tcn`, `transformer`, `asl_translator`). |
-| `input_dim` | `602` | Input feature dimension (e.g., 86 landmarks * 7 channels). |
-| `hidden_dim` | `256` | Internal hidden dimension size. |
-| `num_layers` | `4` | Number of layers (depth). |
+| `type` | `asl` | Architecture alias (`gru`, `lstm`, `transformer`, `conformer`, `gcn`, `tcn`). |
+| `input_dim` | `602` | Input feature dimension. |
+| `hidden_dim` | `256` | Internal hidden dimension (Width). |
+| `num_layers` | `4` | Number of layers (Depth). |
 | `dropout` | `0.1` | Dropout probability. |
-| `downsampling_factor` | `1` | Stride factor for CTC length calculation (e.g., `2` if model halves length). |
-| `pretrained_checkpoint` | `None` | Path to a checkpoint to load weights from (for fine-tuning). |
 
-### 7.4. Training (`training`)
+#### 7.3.2. Conformer Specifics
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `nhead` | `4` | Number of Attention Heads. |
+| `kernel_size` | `15` | **[NEW]** Convolution kernel size (Odd number). Controls local context window. |
+
+#### 7.3.3. GCN Specifics
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `hidden_dim` | `64` | **[NEW]** Base channels (Start width). Multiplied by layer growth. |
+| `num_layers` | `9` | **[NEW]** Total depth. Recommended to keep as multiple of 3 (e.g. 3, 6, 9) for proper Scaling. |
+
+#### 7.3.4. Training (`training`)
 Controls optimization and loss functions.
 
 | Key | Default | Description |

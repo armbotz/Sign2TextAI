@@ -73,7 +73,7 @@ class ConformerBlock(nn.Module):
         return self.norm_out(x)
 
 class ConformerModel(nn.Module):
-    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1):
+    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1, kernel_size=15):
         super().__init__()
         
         self.embedding = nn.Sequential(
@@ -84,7 +84,7 @@ class ConformerModel(nn.Module):
         )
         
         self.layers = nn.ModuleList([
-            ConformerBlock(hidden_dim, nhead, kernel_size=15, dropout=dropout)
+            ConformerBlock(hidden_dim, nhead, kernel_size=kernel_size, dropout=dropout)
             for _ in range(num_layers)
         ])
         
@@ -98,8 +98,13 @@ class ConformerModel(nn.Module):
         # Mask
         mask = None
         if lengths is not None:
-            batch_size, max_len = x.size(1), x.size(0)
-            mask = torch.arange(max_len, device=x.device).expand(batch_size, max_len) >= lengths.unsqueeze(1)
+            # lengths is likely on CPU or GPU, we need to ensure compatibility
+             # (Time, Batch, Feats) -> x.size(0) is Time, x.size(1) is Batch
+            time_steps, batch_size, _ = x.size()
+            
+            # Create mask (Batch, Time)
+            # mask[b, t] = True if t >= length[b] (Padding)
+            mask = torch.arange(time_steps, device=x.device).expand(batch_size, time_steps) >= lengths.unsqueeze(1)
             
         for layer in self.layers:
             x = layer(x, mask)
