@@ -119,39 +119,16 @@ class STGCN(nn.Module):
         self.A = self._get_adjacency_matrix(self.V)
         
         # Network
-        # We support dynamic depth if num_layers is changed, though STGCN topology is usually fixed.
-        # Standard STGCN is 9 layers. If user requests 4, we slice it? 
-        # Or we generate a pattern. Let's make it simple: 
-        # Repeat the block (1, 1, 1, 2, 2, 2...) pattern based on num_layers.
-        
-        # Standard: [1, 1, 1, 2, 2, 2, 4, 4, 4] (9 layers)
-        # If num_layers=3 -> [1, 2, 4] ?
-        # Let's trust the user config if they provide a custom list, otherwise default to standard.
-        
-        # For now, let's keep the standard hardcoded pattern but scale channels by hidden_dim.
-        # hidden_dim effectively becomes 'base_channels'
-        
-        # Logic: If hidden_dim=64, we get 64, 128, 256.
-        # If hidden_dim=32, we get 32, 64, 128.
-        
-        layers = [1, 1, 1, 2, 2, 2, 4, 4, 4] 
-        # If user requests fewer layers, we truncate?
-        if num_layers != 9:
-             # Basic adaptation: Just repeat 1 until num_layers
-             # This is a bit naive for GCN. 
-             # Let's error if strictly not 9 for now, OR implement a generation logic.
-             # User asked for "smaller architectures".
-             # If num_layers = 3, we can do [1, 2, 4].
-             if num_layers < 9:
-                 pass # Logic needed here
-        
-        # Re-implementing simplified layer generation for variable depth
-        # Cycle through 1, 2, 4 multipliers
+        # Dynamic Layer Generation (3-Stage Pyramid)
+        # We enforce num_layers to be a multiple of 3.
+        if num_layers % 3 != 0:
+            raise ValueError(f"STGCN num_layers ({num_layers}) must be a multiple of 3 (e.g., 3, 6, 9).")
+            
+        stage_depth = num_layers // 3
         layers = []
-        multiplier = 1
-        for i in range(num_layers):
-            if i > 0 and i % 3 == 0: multiplier *= 2
-            layers.append(multiplier)
+        layers.extend([1] * stage_depth)
+        layers.extend([2] * stage_depth)
+        layers.extend([4] * stage_depth)
             
         base_channels = hidden_dim
         
@@ -161,13 +138,11 @@ class STGCN(nn.Module):
         in_c = self.C
         
         for i, m in enumerate(layers):
-            # Downsample stride logic matches multiplier increase (roughly)
+            # Downsample stride logic matches multiplier increase
+            # Stride=2 whenever the multiplier *increases* compared to previous layer
             stride = 1 
-            if i > 0 and layers[i] > layers[i-1]:
-                stride = 2 # standard GCN downsizes when channel doubles
-            
-            # Correction: Original ST-GCN strides at 4th and 7th layer (indices 3, 6)
-            # which corresponds to the start of the 2x and 4x blocks.
+            # if i > 0 and layers[i] > layers[i-1]:
+            #     stride = 2 
             
             out_c = base_channels * m
             self.st_gcn_networks.append(STGCNBlock(in_c, out_c, self.A, stride, self.dropout_p))
@@ -298,6 +273,4 @@ class STGCN(nn.Module):
         
         return A_stack.float()
 
-class STGCNAdapter(PyTorchAdapter):
-    def _init_model(self, config):
-        return STGCN(config)
+

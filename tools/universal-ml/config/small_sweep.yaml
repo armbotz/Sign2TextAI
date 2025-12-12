@@ -1,0 +1,77 @@
+sweep:
+  name: "small_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. Conformer Micro 1 (Dim 128) ---
+    # - name: "conformer_micro_1"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "data.batch_size=32"
+
+    # # --- 2. Conformer Micro 2 (Dim 64 - Very Small) ---
+    # - name: "conformer_micro_2"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "data.batch_size=32"
+        
+    # # --- 3. Conformer Shallow (1 Layer) ---
+    # - name: "conformer_shallow"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+    #     - "data.batch_size=32"
+
+    # # --- 4. Conformer Regularized (Lite + Dropout 0.3) ---
+    # - name: "conformer_reg"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "model.dropout=0.3" 
+    #     - "data.batch_size=32"
+
+    # # --- 5. Conformer Plateau (Scheduler Test) ---
+    # - name: "conformer_plateau"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "training.scheduler=plateau"
+    #     - "data.batch_size=32"
+
+    # --- 6. GCN 6-Layer (Dim 32) ---
+    - name: "gcn_small_6"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=32"
+        - "model.num_layers=6"
+        - "data.batch_size=16" # GCN usually handles larger batch, but let's be safe logic wise
+
+    # --- 7. GCN 3-Layer (Dim 64) ---
+    - name: "gcn_small_3"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=64"
+        - "model.num_layers=3"
+        - "data.batch_size=16" 

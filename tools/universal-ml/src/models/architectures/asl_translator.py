@@ -17,8 +17,10 @@ class ASLTranslator(nn.Module):
                  hidden_dim=256, 
                  num_layers=4, 
                  dropout=0.1,
-                 mode='pretrain'): # 'pretrain' or 'finetune'
+                 mode='pretrain', **kwargs): # 'pretrain' or 'finetune'
         super().__init__()
+        if kwargs:
+            raise TypeError(f"ASLTranslator received unexpected arguments: {list(kwargs.keys())}")
         self.mode = mode
         self.hidden_dim = hidden_dim
         

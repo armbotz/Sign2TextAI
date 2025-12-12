@@ -1,11 +1,11 @@
 trainer:
-  epochs: 60
+  epochs: 80
   debug: false
   lr: 0.0001
   log_dir: "tools/universal-ml/reports/runs"
   accumulate_grad_batches: 1 # Batch 32 is sufficient, no need to accumulate to 128
   early_stopping: true
-  patience: 15
+  patience: 25
 
 data:
   type: asl

@@ -2,8 +2,10 @@ import torch
 import torch.nn as nn
 
 class GRUModel(nn.Module):
-    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=3, dropout=0.1):
+    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=3, dropout=0.1, **kwargs):
         super().__init__()
+        if kwargs:
+            raise TypeError(f"GRUModel received unexpected arguments: {list(kwargs.keys())}")
         
         self.lstm = nn.GRU(
             input_size=input_dim,

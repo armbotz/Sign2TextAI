@@ -2,8 +2,10 @@ import torch
 import torch.nn as nn
 
 class LSTMModel(nn.Module):
-    def __init__(self, num_classes: int, input_dim: int = 1629, hidden_dim: int = 256, num_layers: int = 3, dropout: float = 0.1):
+    def __init__(self, num_classes: int, input_dim: int = 1629, hidden_dim: int = 256, num_layers: int = 3, dropout: float = 0.1, **kwargs):
         super().__init__()
+        if kwargs:
+            raise TypeError(f"LSTMModel received unexpected arguments: {list(kwargs.keys())}")
         self.layer_norm = nn.LayerNorm(input_dim)
         self.projection = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),

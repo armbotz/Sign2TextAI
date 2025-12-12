@@ -192,7 +192,7 @@ Shared by most architectures (GRU, LSTM, Transformer, Conformer).
 | Key | Default | Description |
 | :--- | :--- | :--- |
 | `hidden_dim` | `64` | **[NEW]** Base channels (Start width). Multiplied by layer growth. |
-| `num_layers` | `9` | **[NEW]** Total depth. Recommended to keep as multiple of 3 (e.g. 3, 6, 9) for proper Scaling. |
+| `num_layers` | `9` | **[NEW]** Total depth. **MUST** be a multiple of 3 (e.g. 3, 6, 9) for proper Scaling logic. |
 
 #### 7.3.4. Training (`training`)
 Controls optimization and loss functions.
