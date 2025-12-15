@@ -3,6 +3,10 @@ import sys
 import copy
 from pathlib import Path
 import yaml
+import os
+
+# Suppress HuggingFace Hub Symlink Warning (Windows)
+os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
 
 # Add src to path
 sys.path.append(str(Path(__file__).parent))

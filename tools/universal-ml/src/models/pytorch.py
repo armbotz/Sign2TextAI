@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from typing import Any, Dict, Tuple, List
 from pathlib import Path
 from torchmetrics.text import WordErrorRate, BLEUScore, CharErrorRate
@@ -42,6 +43,12 @@ class PyTorchAdapter(BaseModelAdapter):
         # The model init likely uses config['model']['num_classes'] or similar.
         # Let's check how _init_model uses it.
         
+        # New: Tokenizer for CLIP (DistilBERT)
+        self.clip_tokenizer = None
+        if config.get('model', {}).get('architecture') == 'clip':
+             from transformers import DistilBertTokenizer
+             self.clip_tokenizer = DistilBertTokenizer.from_pretrained('distilbert-base-uncased')
+             
         # Initialize Model
         self.model = self._init_model(config)
         self.model.to(device)
@@ -94,11 +101,32 @@ class PyTorchAdapter(BaseModelAdapter):
         self.use_amp = config.get('training', {}).get('amp', False) and device == 'cuda'
         self.scaler = torch.amp.GradScaler('cuda', enabled=self.use_amp)
         
-        # Anti-Blank Regularization
+        # Anti-Blank Regularization & Label Smoothing
         self.anti_blank_weight = config.get('training', {}).get('anti_blank_weight', 0.0)
+        self.label_smoothing = config.get('training', {}).get('label_smoothing', 0.0)
+        
         if self.anti_blank_weight > 0:
             print(f"⚠️ Anti-Blank Regularization Enabled: Weight = {self.anti_blank_weight}")
+            
+        # Aux Count Head Weight
+        self.count_loss_weight = config.get('training', {}).get('count_loss_weight', 0.1)
+        if self.count_loss_weight > 0:
+             print(f"🔢 Count Head Loss Enabled: Weight = {self.count_loss_weight}")
+        # Freeze Encoder (if requested)
+        # -1 = Forever, >0 = Until epoch N
+        self.freeze_encoder_epochs = config.get('training', {}).get('freeze_encoder_epochs', 0)
         
+        if self.freeze_encoder_epochs != 0:
+             self._set_encoder_frozen(True)
+             
+    def _set_encoder_frozen(self, frozen: bool):
+        if not hasattr(self.model, 'encoder'):
+            return
+
+        print(f"❄️  Encoder Frozen: {frozen}")
+        for param in self.model.encoder.parameters():
+            param.requires_grad = not frozen
+            
     def train_step(self, batch: Any, batch_idx: int = 0, accum_steps: int = 1) -> Dict[str, float]:
         self.model.train()
         
@@ -112,49 +140,142 @@ class PyTorchAdapter(BaseModelAdapter):
         if self.mode == 'pretrain':
             targets = batch['target_keypoints'].to(self.device)
             mask = batch['mask'].to(self.device)
+        elif self.architecture == 'seq2seq':
+            # Seq2Seq Training (Teacher Forcing)
+            token_ids = batch['token_ids'].to(self.device)
+            token_lengths = batch['token_lengths'].to(self.device)
+            
+            # Create BOS/EOS
+            B = token_ids.size(0)
+            BOS_ID = self.tokenizer.token_to_id("[CLS]") or 1 
+            EOS_ID = self.tokenizer.token_to_id("[SEP]") or 2 
+            PAD_ID = self.blank_idx # Usually 0
+            UNK_ID = self.tokenizer.token_to_id("[UNK]") or 3
+            
+            bos = torch.full((B, 1), BOS_ID, device=self.device)
+            eos = torch.full((B, 1), EOS_ID, device=self.device)
+            
+            # Input: BOS + Tokens
+            tgt_in = torch.cat([bos, token_ids], dim=1) 
+            
+            # --- Input Token Masking (Posterior Collapse Fix) ---
+            # Randomly replace input tokens with UNK to force decoder to look at encoder
+            masking_prob = self.config.get('training', {}).get('token_masking_prob', 0.0)
+            if masking_prob > 0:
+                # Create mask: 1 = keep, 0 = mask
+                # Don't mask BOS (col 0) or PAD
+                mask_noise = torch.rand_like(tgt_in, dtype=torch.float) < masking_prob
+                
+                # Exclude BOS
+                mask_noise[:, 0] = False
+                # Exclude PAD
+                is_pad = (tgt_in == PAD_ID)
+                mask_noise = mask_noise & (~is_pad)
+                
+                # Apply Mask (Replace with UNK)
+                if masking_prob > 0.0:
+                     tgt_in = tgt_in.clone()
+                     tgt_in[mask_noise] = UNK_ID
+
+            # --- Scheduled Sampling Ratio ---
+            teacher_forcing_ratio = 1.0
+            scheduled_sampling = self.config.get('training', {}).get('scheduled_sampling', False)
+            if scheduled_sampling:
+                # Linear Decay: 1.0 -> 0.7 over N epochs (e.g., 30)
+                # Or just basic linear decay: 1.0 - (epoch * decay_rate)
+                # User requested 1.0 -> 0.7. Let's assume over 30 epochs.
+                decay_start_epoch = self.config.get('training', {}).get('ss_start_epoch', 5)
+                decay_end_epoch = self.config.get('training', {}).get('ss_end_epoch', 35)
+                min_ratio = self.config.get('training', {}).get('ss_min_ratio', 0.7)
+                
+                current_epoch = getattr(self.model, 'current_epoch', 0)
+                
+                if current_epoch >= decay_start_epoch:
+                    progress = min(1.0, (current_epoch - decay_start_epoch) / (decay_end_epoch - decay_start_epoch))
+                    teacher_forcing_ratio = 1.0 - (progress * (1.0 - min_ratio))
+            
+            # Output: Tokens + EOS
+            tgt_out = torch.cat([token_ids, eos], dim=1)
+            
+            # Masks
+            tgt_pad_mask = (tgt_in == self.blank_idx)
+            L = tgt_in.size(1)
+            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
+            
         else:
-            # Use pre-tokenized IDs from DataProvider
+            # Standard CTC
             targets = batch['token_ids'].to(self.device)
             target_lengths = batch['token_lengths'].to(self.device)
-            
-            # No shifting needed as we use [PAD] (index 0) as blank
-            # targets = targets + 1
         
+
         with torch.amp.autocast('cuda', enabled=self.use_amp):
-            outputs = self.model(kps, lengths)
+            if self.architecture == 'seq2seq':
+                 logits = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask, teacher_forcing_ratio=teacher_forcing_ratio)
+                 
+                 # Cross Entropy with Label Smoothing
+                 logits_flat = logits.view(-1, self.vocab_size)
+                 tgt_out_flat = tgt_out.view(-1)
+                 loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=self.blank_idx, label_smoothing=self.label_smoothing)
+                 
+                 loss = loss_ce
+                 
+                 # Hack to expose for logging
+                 self.last_ce = loss_ce.item()
+                 
+            elif self.architecture == 'clip':
+                 # --- Contrastive Loss (InfoNCE) ---
+                 # Get raw text
+                 texts = batch['texts']
+                 
+                 # Tokenize on the fly
+                 # We assume batch is small enough
+                 inputs = self.clip_tokenizer(texts, padding=True, truncation=True, return_tensors='pt').to(self.device)
+                 input_ids = inputs['input_ids']
+                 attention_mask = inputs['attention_mask']
+                 
+                 # Forward
+                 # video_features, text_features, logit_scale
+                 v_feats, t_feats, logit_scale = self.model(kps, lengths, input_ids, attention_mask)
+                 
+                 # Calculate Sim Matrix
+                 logits_per_image = logit_scale * v_feats @ t_feats.t()
+                 logits_per_text = logits_per_image.t()
+                 
+                 # Labels = Diagonal
+                 B = v_feats.size(0)
+                 labels = torch.arange(B, device=self.device)
+                 
+                 loss_i = F.cross_entropy(logits_per_image, labels)
+                 loss_t = F.cross_entropy(logits_per_text, labels)
+                 
+                 loss = (loss_i + loss_t) / 2
+                 self.last_ce = loss.item()
             
-            if self.mode == 'pretrain':
-                # MSE Loss ONLY on masked frames
-                # outputs: (B, T, C), targets: (B, T, C), mask: (B, T)
-                error = (outputs - targets) ** 2
-                mask_expanded = mask.unsqueeze(-1) # (B, T, 1)
-                
-                # Sum of errors in masked region
-                masked_error = error * mask_expanded
-                sum_error = masked_error.sum()
-                
-                # Count of masked elements (Time * Channels)
-                # Avoid division by zero
-                count = mask_expanded.sum() * outputs.shape[-1]
-                loss = sum_error / (count + 1e-6)
-                
             else:
-                outputs = outputs.permute(1, 0, 2)
-                log_probs = nn.functional.log_softmax(outputs, dim=2)
-                loss = self.criterion_ctc(log_probs, targets, lengths, target_lengths)
+                outputs = self.model(kps, lengths)
                 
-                # Anti-Blank Penalty
-                if self.anti_blank_weight > 0:
-                    # log_probs: (T, N, C)
-                    # We want to penalize high probability of Blank (Index 0)
-                    probs = log_probs.exp()
-                    blank_probs = probs[:, :, self.blank_idx]
-                    penalty = blank_probs.mean()
+                if self.mode == 'pretrain':
+                    # ... existing pretrain logic ...
+                    error = (outputs - targets) ** 2
+                    mask_expanded = mask.unsqueeze(-1)
+                    masked_error = error * mask_expanded
+                    sum_error = masked_error.sum()
+                    count = mask_expanded.sum() * outputs.shape[-1]
+                    loss = sum_error / (count + 1e-6)
                     
-                    loss = loss + (self.anti_blank_weight * penalty)
+                else:
+                    # CTC
+                    outputs = outputs.permute(1, 0, 2)
+                    log_probs = nn.functional.log_softmax(outputs, dim=2)
+                    loss = self.criterion_ctc(log_probs, targets, lengths, target_lengths)
                     
-                    # Store for logging (hacky way to pass it out)
-                    self.last_blank_prob = penalty.item()
+                    if self.anti_blank_weight > 0:
+                        probs = log_probs.exp()
+                        blank_probs = probs[:, :, self.blank_idx]
+                        penalty = blank_probs.mean()
+                        loss = loss + (self.anti_blank_weight * penalty)
+                        self.last_blank_prob = penalty.item()
+            
         
         # Scale loss for accumulation
         loss = loss / accum_steps
@@ -185,16 +306,36 @@ class PyTorchAdapter(BaseModelAdapter):
             
             
         return metrics
-        
+
     def on_epoch_end(self, metrics: Dict[str, float]):
         """
         Called at the end of each epoch.
-        Used for ReduceLROnPlateau.
+        Used for ReduceLROnPlateau and Unfreezing.
         """
+        # Scheduler Step
         if self.scheduler and self.scheduler_type == 'plateau':
             val_loss = metrics.get('val_loss')
             if val_loss is not None:
                 self.scheduler.step(val_loss)
+                
+        # Unfreeze Logic
+        if self.freeze_encoder_epochs > 0:
+            # Check if we just finished the epoch BEFORE the unfreeze target? 
+            # Or if we just finished the target epoch?
+            # Usually "freeze for 5 epochs" means unfreeze at start of epoch 6 (index 5).
+            # self.current_epoch is 0-indexed.
+            # If freeze=5, we want to unfreeze when epoch=5 is about to start? 
+            # Engine sets current_epoch at START of loop. 
+            # on_epoch_end is called at END of loop.
+            # So if we are at end of epoch 4 (5th epoch), next is 5.
+            
+            # Let's rely on checking at start of epoch? No, on_epoch_end is fine.
+            # If freeze=5. Run 0,1,2,3,4 (frozen). End of 4 -> Unfreeze. Start 5 (unfrozen).
+            current_epoch = getattr(self.model, 'current_epoch', -1)
+            
+            if current_epoch + 1 == self.freeze_encoder_epochs:
+                 print(f"🔥 Unfreezing Encoder at end of Epoch {current_epoch}!")
+                 self._set_encoder_frozen(False)
 
     def val_step(self, batch: Any) -> Dict[str, float]:
         self.model.eval()
@@ -205,21 +346,99 @@ class PyTorchAdapter(BaseModelAdapter):
         metrics = {}
         
         with torch.no_grad():
-            outputs = self.model(kps, lengths)
+            if self.architecture == 'seq2seq':
+                 # 1. Validation Loss (Teacher Forcing) - Matching Training Objective
+                 token_ids = batch['token_ids'].to(self.device)
+                 token_lengths = batch['token_lengths'].to(self.device)
+                 
+                 B = token_ids.size(0)
+                 BOS_ID = self.tokenizer.token_to_id("[CLS]") or 1 
+                 EOS_ID = self.tokenizer.token_to_id("[SEP]") or 2 
+                 
+                 bos = torch.full((B, 1), BOS_ID, device=self.device)
+                 eos = torch.full((B, 1), EOS_ID, device=self.device)
+                 
+                 tgt_in = torch.cat([bos, token_ids], dim=1)
+                 tgt_out = torch.cat([token_ids, eos], dim=1)
+                 
+                 tgt_pad_mask = (tgt_in == self.blank_idx)
+                 L = tgt_in.size(1)
+                 tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
+                 
+                 logits = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask)
+                 
+                 logits_flat = logits.view(-1, self.vocab_size)
+                 tgt_out_flat = tgt_out.view(-1)
+                 
+                 val_loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=self.blank_idx, label_smoothing=self.label_smoothing)
+                 
+                 # Combined Validation Loss
+                 metrics['val_loss'] = val_loss_ce.item()
+                 metrics['val_loss_ce'] = val_loss_ce.item()
+
+                 # 2. Greedy Generation (For WER/BLEU)
+                 generated_ids = self.model.generate(kps, lengths, BOS_ID, EOS_ID)
+                 
+                 decoded_preds = []
+                 texts = batch['texts']
+                 
+                 for i in range(generated_ids.size(0)):
+                     ids = generated_ids[i].tolist()
+                     if EOS_ID in ids: ids = ids[:ids.index(EOS_ID)]
+                     if ids and ids[0] == BOS_ID: ids = ids[1:]
+                     decoded_preds.append(self.tokenizer.decode(ids))
+                 
+                 try:
+                    metrics['val_wer'] = self.wer(decoded_preds, texts).item()
+                    metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                 except Exception:
+                    metrics['val_wer'] = 1.0
+                    metrics['val_bleu'] = 0.0
+                    
+                 metrics['preds'] = decoded_preds
+                 metrics['targets'] = texts
             
-            if self.mode == 'pretrain':
+            elif self.architecture == 'clip':
+                 # Validation for CLIP
+                 texts = batch['texts']
+                 # Ensure we have valid texts
+                 if not texts or all(not t for t in texts):
+                     metrics['val_loss'] = 0.0
+                     return metrics
+                     
+                 inputs = self.clip_tokenizer(texts, padding=True, truncation=True, return_tensors='pt').to(self.device)
+                 
+                 v_feats, t_feats, logit_scale = self.model(kps, lengths, inputs['input_ids'], inputs['attention_mask'])
+                 
+                 logits_per_image = logit_scale * v_feats @ t_feats.t()
+                 logits_per_text = logits_per_image.t()
+                 
+                 B = v_feats.size(0)
+                 labels = torch.arange(B, device=self.device)
+                 
+                 loss_i = F.cross_entropy(logits_per_image, labels)
+                 loss_t = F.cross_entropy(logits_per_text, labels)
+                 
+                 metrics['val_loss'] = ((loss_i + loss_t) / 2).item()
+                 
+                 # Accuracy
+                 preds = logits_per_image.argmax(dim=1)
+                 acc = (preds == labels).float().mean()
+                 metrics['val_acc'] = acc.item()
+
+            elif self.mode == 'pretrain':
                 targets = batch['target_keypoints'].to(self.device)
+                outputs = self.model(kps, lengths)
                 loss = self.criterion(outputs, targets)
                 metrics['val_loss'] = loss.item()
+
+            
             else:
                 texts = batch['texts']
-                # Use pre-tokenized IDs
                 targets = batch['token_ids'].to(self.device)
                 target_lengths = batch['token_lengths'].to(self.device)
                 
-                # No shifting needed
-                # targets = targets + 1
-                
+                outputs = self.model(kps, lengths)
                 outputs_perm = outputs.permute(1, 0, 2)
                 log_probs = nn.functional.log_softmax(outputs_perm, dim=2)
                 loss = self.criterion_ctc(log_probs, targets, lengths, target_lengths)
@@ -227,13 +446,17 @@ class PyTorchAdapter(BaseModelAdapter):
                 decoded_preds = self._decode_batch(log_probs)
                 
                 metrics['val_loss'] = loss.item()
-                metrics['val_wer'] = self.wer(decoded_preds, texts).item()
-                metrics['val_cer'] = self.cer(decoded_preds, texts).item()
-                metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                try:
+                    metrics['val_wer'] = self.wer(decoded_preds, texts).item()
+                    metrics['val_cer'] = self.cer(decoded_preds, texts).item()
+                    metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                except Exception:
+                     pass
                 
-                # Return predictions for logging (only needed for first batch usually, but we return always)
                 metrics['preds'] = decoded_preds
                 metrics['targets'] = texts
+            
+
             
         return metrics
 
@@ -265,34 +488,102 @@ class PyTorchAdapter(BaseModelAdapter):
         if self.scheduler and 'scheduler_state_dict' in checkpoint:
             self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
             
+        val_loss = checkpoint.get('best_val_loss', float('inf'))
+        epoch = checkpoint.get('epoch', 0)
+        
+        # Correct Freeze/Unfreeze State based on Epoch
+        if self.freeze_encoder_epochs > 0:
+            if epoch >= self.freeze_encoder_epochs:
+                print(f"🔥 Resuming at Epoch {epoch} >= {self.freeze_encoder_epochs}: Unfreezing Encoder!")
+                self._set_encoder_frozen(False)
+            else:
+                 print(f"❄️  Resuming at Epoch {epoch} < {self.freeze_encoder_epochs}: Keeping Encoder Frozen.")
+                 
         return {
-            'epoch': checkpoint.get('epoch', 0),
+            'epoch': epoch,
             'global_step': checkpoint.get('global_step', 0),
-            'best_val_loss': checkpoint.get('best_val_loss', float('inf'))
+            'best_val_loss': val_loss
         }
         
-    def load_pretrained(self, path: str):
+    def load_pretrained(self, path: str = None):
         """
         Loads encoder weights from a pre-trained checkpoint.
-        Ignores heads (decoder/classifier) mismatch.
+        Supports direct path OR dynamic resolution via config.
         """
+        if path is None:
+            # Dynamic Resolution
+            run_id = self.config.get('model', {}).get('pretrained_run_id') # e.g. "2_signclip_E_reg" or just "2" or substring
+            ckpt_type = self.config.get('model', {}).get('pretrained_ckpt_type', 'best') # 'best', 'last'
+            
+            if not run_id:
+                print("No 'pretrained_checkpoint' or 'pretrained_run_id' specified. Skipping load.")
+                return
+
+            # Search in reports/runs
+            runs_dir = Path("tools/universal-ml/reports/runs")
+            if not runs_dir.exists():
+                print(f"⚠️ Runs directory not found: {runs_dir}")
+                return
+                
+            # Find matching run folder
+            candidates = list(runs_dir.glob(f"*{run_id}*"))
+            if not candidates:
+                print(f"⚠️ Could not find run matching '{run_id}' in {runs_dir}")
+                return
+            if len(candidates) > 1:
+                print(f"⚠️ Ambiguous run ID '{run_id}'. Found multiple: {[c.name for c in candidates]}. Using first: {candidates[0].name}")
+                
+            run_path = candidates[0]
+            
+            # Resolve Checkpoint File
+            if ckpt_type == 'best':
+                path = run_path / "models" / "best_model.ckpt"
+            elif ckpt_type == 'last':
+                path = run_path / "models" / "last_model.ckpt"
+            else:
+                path = run_path / "models" / f"{ckpt_type}.ckpt"
+                
+            path = str(path)
+            print(f"Resolved pretrained path: {path}")
+
         print(f"Loading pre-trained weights from {path}...")
-        # weights_only=False needed for OmegaConf objects in checkpoint
-        checkpoint = torch.load(path, map_location=self.device, weights_only=False)
+        try:
+            checkpoint = torch.load(path, map_location=self.device, weights_only=False)
+        except Exception as e:
+            print(f"FAILED to load checkpoint: {e}")
+            return
+
         state_dict = checkpoint['model_state_dict']
-        
         model_dict = self.model.state_dict()
         
-        # Filter out unnecessary keys (heads)
-        # We assume encoder layers have same names
+        # --- Key Remapping Logic ---
+        new_state_dict = {}
+        
+        # Check if we are loading from CLIP (video_encoder.*) into Seq2Seq (encoder.*)
+        has_video_encoder = any('video_encoder.' in k for k in state_dict.keys())
+        has_encoder = any('encoder.' in k for k in model_dict.keys())
+        
+        if has_video_encoder and has_encoder:
+            print("Detected CLIP checkpoint -> Remapping 'video_encoder.*' to 'encoder.*'")
+            for k, v in state_dict.items():
+                if k.startswith('video_encoder.'):
+                    new_key = k.replace('video_encoder.', 'encoder.')
+                    new_state_dict[new_key] = v
+                else:
+                    new_state_dict[k] = v
+            state_dict = new_state_dict
+            
+        # Filter out unnecessary keys (heads, mismatched shapes)
         pretrained_dict = {k: v for k, v in state_dict.items() if k in model_dict and v.shape == model_dict[k].shape}
         
-        # Specific check: If loading pretrain (decoder) into finetune (classifier), skip head
-        # If keys don't match exactly (e.g. decoder vs classifier), they are filtered above.
+        print(f"Matched {len(pretrained_dict)} layers (out of {len(model_dict)} in current model).")
         
+        if len(pretrained_dict) == 0:
+            print("⚠️ WARNING: No layers matched! Checkpoint might be incompatible.")
+            
         model_dict.update(pretrained_dict)
         self.model.load_state_dict(model_dict)
-        print(f"Loaded {len(pretrained_dict)}/{len(model_dict)} layers.")
+        print("Weights loaded successfully.")
 
     def _decode_batch(self, log_probs: torch.Tensor) -> List[str]:
         log_probs = log_probs.permute(1, 0, 2)
@@ -326,8 +617,13 @@ class PyTorchAdapter(BaseModelAdapter):
         model_type = model_config.pop('type', 'tcn')
         
         # Num classes = BPE Vocab (since we reuse [PAD] as Blank)
-        num_classes = self.vocab_size
-        print(f"Initializing Model: {model_type.upper()} with Num Classes: {num_classes} (Vocab {self.vocab_size})")
+        if self.mode == 'pretrain':
+             # For pretraining (MAE), we predict input features, not classes
+             num_classes = model_config.get('input_dim', 602)
+        else:
+             num_classes = self.vocab_size
+             
+        print(f"Initializing Model: {model_type.upper()} with Num Classes: {num_classes} (Mode: {self.mode})")
         
         # Inject standard params that aren't in config but needed
         model_config['num_classes'] = num_classes
@@ -336,6 +632,41 @@ class PyTorchAdapter(BaseModelAdapter):
         if 'input_dim' not in model_config:
             model_config['input_dim'] = 602
 
+        # New: Architecture Mode (CTC vs Seq2Seq)
+        self.architecture = model_config.pop('architecture', 'ctc')
+        
+        if self.architecture == 'seq2seq':
+            print(f"Initializing Seq2Seq Model with Encoder: {model_type}")
+            
+            # Encoder Config
+            # We want the encoder to output features (hidden_dim), not classes.
+            encoder_kwargs = model_config.copy()
+            encoder_kwargs['num_classes'] = encoder_kwargs.get('hidden_dim', 256)
+            
+            # Filter out Decoder/Seq2Seq specific args so Conformer doesn't crash (Strict Configs)
+            for k in ['decoder_layers', 'decoder_heads', 'target_vocab_size', 'pretrained_checkpoint', 'pretrained_run_id', 'pretrained_ckpt_type']:
+                encoder_kwargs.pop(k, None)
+            
+            if model_type == 'conformer':
+                from .architectures.conformer import ConformerModel
+                encoder = ConformerModel(**encoder_kwargs)
+            else:
+                raise ValueError("Seq2Seq currently only supports 'conformer' encoder.")
+                
+            from .seq2seq import Seq2SeqModel
+            # Pass remaining config (hidden_dim, etc.) to Seq2SeqModel
+            # num_classes is already in model_config
+            # num_classes is already in model_config
+            return Seq2SeqModel(encoder=encoder, **model_config)
+
+        if self.architecture == 'clip':
+             print(f"Initializing SignCLIP Model")
+             from .clip import SignCLIPModel
+             # Filter args
+             clip_kwargs = model_config.copy()
+             return SignCLIPModel(vocab_size=self.vocab_size, **clip_kwargs)
+
+        # Standard CTC Initialization
         if model_type == 'gru':
             from .architectures.gru import GRUModel
             return GRUModel(**model_config)

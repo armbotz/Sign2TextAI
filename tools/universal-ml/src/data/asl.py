@@ -14,10 +14,11 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 class ASLDataset(IterableDataset):
-    def __init__(self, shards: List[Path], config: Dict, manifest: Optional[Dict] = None):
+    def __init__(self, shards: List[Path], config: Dict, manifest: Optional[Dict] = None, augment: bool = False):
         self.shards = shards
         self.config = config
         self.manifest = manifest
+        self.augment = augment
         self.columns = ['keypoints', 'length', 'sentence', 'video_id']
         
     def __iter__(self) -> Iterator[Dict[str, torch.Tensor]]:
@@ -185,6 +186,19 @@ class ASLDataset(IterableDataset):
                             actual_dim = kps_flat.size // T
                             kps = kps_flat.reshape(T, actual_dim)
                         
+                    # --- Data Augmentation (On-the-Fly) ---
+                    if getattr(self, 'augment', False):
+                        kps = self._augment(kps)
+                        # Re-calculate T after potential time scaling
+                        T = kps.shape[0]
+                        
+                        # --- Re-Verify CTC Validity after Augmentation ---
+                        # If scaling made it too short, we must drop it to prevent CTC Loss crash
+                        effective_frames = T // downsampling_factor
+                        if effective_frames < len(token_ids):
+                            # logger.debug(f"Dropping Augmented CTC Invalid: T={T}, Tokens={len(token_ids)}")
+                            continue
+                        
                     # --- MAE Masking Logic ---
                     kps_tensor = torch.from_numpy(kps.copy()).float()
                     target_tensor = kps_tensor.clone()
@@ -219,9 +233,19 @@ class ASLDataset(IterableDataset):
                 continue
 
     def __len__(self):
-        # Estimate length by counting rows in shards
-        # This is expensive if we do it every time, but for sweep it's okay once.
-        # Better: Cache it or use metadata.
+        # 1. Manifest Lookup (Fastest)
+        if self.manifest and 'total_samples' in self.manifest:
+             # If using train/val split, we might need to be careful if manifest is total-total.
+             # But usually manifest tracks the "processed_data" total. 
+             # If we are using a subset (shards), we can't trust manifest total trivially unless we know we use all shards.
+             # For now, let's rely on caching calculation which is safe.
+             pass
+
+        # 2. Caching (Fast)
+        if hasattr(self, '_len_cache') and self._len_cache is not None:
+             return self._len_cache
+
+        # 3. Calculation (Slow - One Time)
         total_rows = 0
         for shard_path in self.shards:
             try:
@@ -230,7 +254,44 @@ class ASLDataset(IterableDataset):
                 total_rows += metadata.num_rows
             except:
                 pass
+        
+        # Cache it for next time
+        self._len_cache = total_rows
         return total_rows
+
+    def _augment(self, kps: np.ndarray) -> np.ndarray:
+        """
+        Apply random augmentation:
+        1. Gaussian Noise
+        2. Time Scaling (Interpolation)
+        """
+        # 1. Gaussian Noise
+        sigma = self.config.get('data', {}).get('aug_noise_sigma', 0.0)
+        if sigma > 0:
+            noise = np.random.normal(0, sigma, kps.shape)
+            kps = kps + noise
+            
+        # 2. Time Scaling
+        scale_limit = self.config.get('data', {}).get('aug_time_scale', 0.0) # e.g., 0.2 means [0.8, 1.2]
+        if scale_limit > 0:
+            # Random scaling factor
+            scale_factor = 1.0 + np.random.uniform(-scale_limit, scale_limit)
+            
+            # Don't scale if it makes the sequence too short for tokens
+            # We don't have easy access to tokens *here* without parsing logic again,
+            # but we can just be conservative or accept some drops later.
+            # Actually, `kps` here is (T, D).
+            
+            new_len = int(kps.shape[0] * scale_factor)
+            if new_len > 10: # Minimum sanity check
+                 # Use PyTorch interpolate for speed/correctness
+                 # (T, D) -> (1, D, T) for interpolate 1D
+                 kps_torch = torch.from_numpy(kps).float().unsqueeze(0).permute(0, 2, 1)
+                 kps_scaled = torch.nn.functional.interpolate(kps_torch, size=new_len, mode='linear', align_corners=False)
+                 # (1, D, NewT) -> (NewT, D)
+                 kps = kps_scaled.squeeze(0).permute(1, 0).numpy()
+                 
+        return kps
 
 def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     batch.sort(key=lambda x: x['length'], reverse=True)
@@ -413,7 +474,8 @@ class ASLDataProvider(BaseDataProvider):
         return path
 
     def get_train_loader(self) -> DataLoader:
-        ds = ASLDataset(self.train_shards, self.config, manifest=self.manifest)
+        # Augment Training Data
+        ds = ASLDataset(self.train_shards, self.config, manifest=self.manifest, augment=True)
         return DataLoader(
             ds, 
             batch_size=self.batch_size, 

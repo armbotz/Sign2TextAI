@@ -78,6 +78,7 @@ tools/universal-ml/
         *   `transformer`: Encoder-only Transformer.
         *   `lstm` / `gru`: RNN baselines.
         *   `gcn`: Spatial-Temporal Graph Convolutional Network (Uses `gcn.STGCN`). Requires 7-channel input.
+        *   `clip`: SignCLIP (Contrastive Language-Image Pretraining). Uses Conformer (Video) + DistilBERT (Text).
 
 ### 3.3. Data Provider (`src/data/`)
 *   **Interface**: Defined in `base.py`.
@@ -92,6 +93,10 @@ tools/universal-ml/
     *   Handles Tokenization (using `tokenizer.json`).
     *   Handles Normalization (lowercase, regex).
     *   Handles Filtering (`max_frames`).
+    *   **Augmentation**:
+        *   **Gaussian Noise**: Jitter coordinates to prevent memorization (`aug_noise_sigma`).
+        *   **Time Scaling**: Stretching/Squeezing sequence length (`aug_time_scale`).
+        *   **Channel Slicing**: Dynamically slice 7-channel input to specific subsets.
 
 ## 4. Configuration System
 
@@ -187,8 +192,16 @@ Shared by most architectures (GRU, LSTM, Transformer, Conformer).
 | :--- | :--- | :--- |
 | `nhead` | `4` | Number of Attention Heads. |
 | `kernel_size` | `15` | **[NEW]** Convolution kernel size (Odd number). Controls local context window. |
+*    **Flash Attention**: Conformer uses `batch_first=True` to enable PyTorch SDPA Flash Attention.
+*    **Permutations**: Input is transposed to `(Batch, Time, Dim)` natively.
 
-#### 7.3.3. GCN Specifics
+#### 7.3.3. SignCLIP Specifics
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `architecture` | `clip` | Must be set to `clip` to use the CLIP wrapper. |
+| `model.type` | `conformer` | The video encoder to use inside CLIP. |
+
+#### 7.3.4. GCN Specifics
 | Key | Default | Description |
 | :--- | :--- | :--- |
 | `hidden_dim` | `64` | **[NEW]** Base channels (Start width). Multiplied by layer growth. |

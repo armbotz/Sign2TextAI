@@ -1,0 +1,114 @@
+sweep:
+  name: "decoder_overnight_mega_sweep"
+  base_config: "tools/universal-ml/config/decoder_finetune.yaml"
+  
+  experiments:
+    # ---------------------------------------------------------
+    # Group A: Architecture Size (Batch 32 for larger models)
+    # ---------------------------------------------------------
+
+    # 1. Large Static (4 Layers, 8 Heads)
+    - name: "A1_large_static"
+      overrides:
+        - "model.decoder_layers=4"
+        - "model.decoder_heads=8"
+        - "model.dropout=0.3"
+        - "training.freeze_encoder_epochs=-1"
+        - "data.batch_size=64"
+
+    # 2. Large Finetune (4 Layers, Unfreeze 10)
+    - name: "A2_large_finetune"
+      overrides:
+        - "model.decoder_layers=4"
+        - "model.decoder_heads=8"
+        - "model.dropout=0.3"
+        - "training.freeze_encoder_epochs=10"
+        - "data.batch_size=64"
+        
+    # 3. Medium Finetune (3 Layers, 4 Heads)
+    - name: "A3_medium_finetune"
+      overrides:
+        - "model.decoder_layers=3"
+        - "model.decoder_heads=4"
+        - "training.freeze_encoder_epochs=5"
+
+    # ---------------------------------------------------------
+    # Group B: Freezing Strategies (using conservative masking)
+    # ---------------------------------------------------------
+
+    # 4. Very Quick Unfreeze (Epoch 2)
+    - name: "B1_quick_unfreeze"
+      overrides:
+        - "training.freeze_encoder_epochs=2"
+        
+    # 5. Delayed Unfreeze (Epoch 15)
+    - name: "B2_delayed_unfreeze"
+      overrides:
+        - "training.freeze_encoder_epochs=15"
+
+    # ---------------------------------------------------------
+    # Group C: Regularization (Masking & Dropout)
+    # ---------------------------------------------------------
+
+    # 6. High Masking (0.30)
+    - name: "C1_high_mask"
+      overrides:
+        - "training.token_masking_prob=0.30"
+        
+    # 7. Low Masking (0.05)
+    - name: "C2_low_mask"
+      overrides:
+        - "training.token_masking_prob=0.05"
+        
+    # 8. High Dropout (0.3)
+    - name: "C3_high_dropout"
+      overrides:
+        - "model.dropout=0.3"
+
+    # ---------------------------------------------------------
+    # Group D: Schedulers & SS (Batch 64)
+    # ---------------------------------------------------------
+
+    # 9. Plateau Scheduler
+    - name: "D1_plateau"
+      overrides:
+        - "training.scheduler=plateau"
+        
+    # 10. Late Scheduled Sampling (Epoch 20)
+    - name: "D2_late_ss"
+      overrides:
+        - "training.ss_start_epoch=20"
+        
+    # 11. Very Late Scheduled Sampling (Epoch 40)
+    - name: "D3_very_late_ss"
+      overrides:
+        - "training.ss_start_epoch=40"
+
+    # ---------------------------------------------------------
+    # Group E: Wildcards
+    # ---------------------------------------------------------
+    
+    # 12. Large Batch (192) - Stress Test
+    # Base is 128, so we test 1.5x
+    - name: "E1_large_batch"
+      overrides:
+        - "data.batch_size=192"
+        
+    # 13. Aggressive + Large (Everything Hard)
+    - name: "E2_hard_mode"
+      overrides:
+        - "model.decoder_layers=4"
+        - "training.token_masking_prob=0.25"
+        - "model.dropout=0.3"
+        - "training.freeze_encoder_epochs=10"
+        - "data.batch_size=64"
+
+    # ---------------------------------------------------------
+    # Group F: Learning Rate
+    # ---------------------------------------------------------
+
+    # 14. High LR (5e-4)
+    # Test if 1e-4 is too conservative for the decoder.
+    - name: "F1_high_lr"
+      overrides:
+        - "training.lr=0.0005"

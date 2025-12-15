@@ -1,0 +1,65 @@
+trainer:
+  epochs: 40
+  patience: 15
+  resume_checkpoint_type: "last"
+  log_dir: "tools/universal-ml/reports/runs"
+  limit_train_batches: null
+  accumulate_grad_batches: 1
+  early_stopping: True
+
+data:
+  type: "asl"
+  root: "data"
+  batch_size: 128
+  num_workers: 4
+  persistent_workers: True
+  prefetch_factor: 2
+  max_frames: 500
+  # No masking or noise by default during validation, but train will have it
+  aug_noise_sigma: 0.01
+  aug_time_scale: 0.15
+
+model:
+  architecture: "seq2seq"     # Tells PyTorchAdapter to use Seq2SeqModel
+  type: "conformer"           # Encoder Type
+  
+  # Loading Pretrained Encoder (Dynamic Resolution)
+  pretrained_run_id: "2_signclip_E_reg"
+  pretrained_ckpt_type: "best"
+  
+  # Architecture Params
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4               # Encoder Layers (Must match Pretrained, or be careful)
+  nhead: 4                    # Encoder Heads
+  dropout: 0.1
+  
+  # Decoder Params
+  decoder_layers: 2
+  decoder_heads: 4
+  
+training:
+  mode: "finetune"
+  amp: True
+  lr: 0.0001
+  weight_decay: 0.0001
+  optimizer: "adamw"
+  scheduler: "one_cycle"
+  
+  # Seq2Seq Specifics
+  label_smoothing: 0.1
+  token_masking_prob: 0.15
+  
+  scheduled_sampling: True
+  ss_start_epoch: 5
+  ss_end_epoch: 40
+  ss_min_ratio: 0.5
+  
+  # Freezing
+  # -1 = Never unfreeze (Static Encoder)
+  # >0 = Unfreeze after N epochs
+  freeze_encoder_epochs: 5
+  
+  # Metrics
+  zero_infinity: True
+  anti_blank_weight: 0.0 

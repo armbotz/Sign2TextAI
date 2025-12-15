@@ -1,0 +1,44 @@
+sweep:
+  name: "decoder_initial_sweep"
+  base_config: "tools/universal-ml/config/decoder_finetune.yaml"
+  
+  experiments:
+    # 1. Conservative w/ Masking
+    # Freeze 5 epochs, Masking 0.15, SS starts late (15) to let it stabilize.
+    - name: "dec_conservative_mask"
+      overrides:
+        - "training.freeze_encoder_epochs=5"
+        - "training.token_masking_prob=0.15"
+        - "training.ss_start_epoch=15"
+        - "training.lr=0.0001"
+
+    # 2. Aggressive Adaptation
+    # Freeze 5 epochs, High Masking 0.25, Early SS (10).
+    # Harder task but unfreezes sooner relative to SS.
+    - name: "dec_aggressive_mask"
+      overrides:
+        - "training.freeze_encoder_epochs=5"
+        - "training.token_masking_prob=0.25"
+        - "training.ss_start_epoch=10"
+        - "training.lr=0.0001"
+
+    # 3. Delayed Unfreeze
+    # Freeze 10 epochs (Longer grammar phase), Normal Masking 0.15, Late SS (20).
+    # Learn better features before confusing it with SS.
+    - name: "dec_delayed_unfreeze"
+      overrides:
+        - "training.freeze_encoder_epochs=10"
+        - "training.token_masking_prob=0.15"
+        - "training.ss_start_epoch=20"
+        - "training.lr=0.0001"
+
+    # 4. Plateau Scheduler
+    # Use ReduceLROnPlateau instead of OneCycle. 
+    # might help if OneCycle decays too fast or too slow.
+    - name: "dec_plateau_scheduler"
+      overrides:
+        - "training.scheduler=plateau"
+        - "training.freeze_encoder_epochs=5"
+        - "training.token_masking_prob=0.15"
+        - "training.ss_start_epoch=15"
+        - "training.lr=0.0001"

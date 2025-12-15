@@ -1,0 +1,87 @@
+sweep:
+  name: "signclip_overnight_sweep"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  
+  experiments:
+    # # --- Experiment A: Deep & Narrow (Candidate) ---
+    # # L4 H128. Complex temporal, but forced bottleneck.
+    # - name: "signclip_A_narrow"
+    #   overrides:
+    #     - "model.architecture=clip"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=32"
+    #     - "trainer.epochs=80"
+    #     - "data.aug_noise_sigma=0.01"
+    #     - "data.aug_time_scale=0.15"
+
+    # # --- Experiment B: Standard & Shallow (Challenger) ---
+    # # L2 H256. Raw width capacity, less temporal depth.
+    # - name: "signclip_B_shallow"
+    #   overrides:
+    #     - "model.architecture=clip"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=64"
+    #     - "trainer.epochs=80"
+    #     - "data.aug_noise_sigma=0.01"
+    #     - "data.aug_time_scale=0.15"
+
+    # --- Experiment C: Deep & Standard (Previous Overfitter) ---
+    # L4 H256. Can augmentations save it?
+    - name: "signclip_C_standard"
+      resume_id: 2
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "training.lr=0.0001"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=32"
+        - "trainer.epochs=80"
+        - "data.aug_noise_sigma=0.01"
+        - "data.aug_time_scale=0.15"
+
+    # # --- Experiment D: Deep & Tiny (Compression) ---
+    # # L4 H96. Extreme bottlenecking to force semantic density.
+    # - name: "signclip_D_tiny"
+    #   overrides:
+    #     - "model.architecture=clip"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=96" # Very Narrow
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=64"
+    #     - "trainer.epochs=80"
+    #     - "data.aug_noise_sigma=0.01"
+    #     - "data.aug_time_scale=0.15"
+
+    # --- Experiment E: Wide & Regularized (Safety Net) ---
+    # L4 H256. If C fails, this adds handcuffs (Dropout).
+    - name: "signclip_E_reg"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.3"          # 3x Standard Dropout
+        - "training.weight_decay=0.05" # 5x Standard Decay
+        - "training.lr=0.0001"
+        - "data.batch_size=32"
+        - "trainer.epochs=80"
+        - "data.aug_noise_sigma=0.01"
+        - "data.aug_time_scale=0.15"

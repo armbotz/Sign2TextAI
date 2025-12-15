@@ -1,0 +1,77 @@
+sweep:
+  name: "seq2seq_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. Seq2Seq Tiny (Baseline) ---
+    # # Small model to baseline generalization
+    # - name: "seq2seq_tiny"
+    #   overrides:
+    #     - "model.architecture=seq2seq"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "model.decoder_layers=1"
+    #     - "model.decoder_heads=4"
+    #     - "training.lr=0.001"
+    #     - "model.dropout=0.1"
+    #     - "training.label_smoothing=0.1"
+    #     - "data.batch_size=32"
+
+    # # --- 2. Seq2Seq Masked (Posterior Fix) ---
+    # # Tiny model + Input Token Masking (15%) to force encoder usage
+    # - name: "seq2seq_masked"
+    #   overrides:
+    #     - "model.architecture=seq2seq"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "model.decoder_layers=1"
+    #     - "model.decoder_heads=4"
+    #     - "training.lr=0.001"
+    #     - "model.dropout=0.1"
+    #     - "training.label_smoothing=0.1"
+    #     - "training.token_masking_prob=0.15" # [NEW] Mask Inputs
+    #     - "data.batch_size=32"
+
+    # # --- 3. Seq2Seq Scheduled Sampling (True Autoregression) ---  # too much ram used, bad
+    # # Slow training but forces alignment (1.0 -> 0.7 ratio)
+    # - name: "seq2seq_scheduled"
+    #   overrides:
+    #     - "model.architecture=seq2seq"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2" 
+    #     - "model.nhead=4"
+    #     - "model.decoder_layers=2"
+    #     - "training.lr=0.001"
+    #     - "model.dropout=0.3"
+    #     - "training.label_smoothing=0.1"
+    #     - "training.scheduled_sampling=true" # [NEW] Enable Autoreg Loop
+    #     - "training.ss_start_epoch=5"
+    #     - "training.ss_end_epoch=40"
+    #     - "training.ss_min_ratio=0.7"
+    #     - "trainer.accumulate_grad_batches=8"
+    #     - "data.batch_size=8" # Reduced BS for slower loops
+
+    # --- 4. Seq2Seq Wide Shallow (User Config Fixed) ---
+    # High Reg, High Width
+    - name: "wide_shallow_fixed"
+      resume_id: 3
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.architecture=seq2seq"
+        - "model.type=conformer"
+        - "model.hidden_dim=512" 
+        - "model.nhead=8"
+        - "model.num_layers=2"      
+        - "model.decoder_layers=2"  
+        - "model.dropout=0.3"       
+        - "training.label_smoothing=0.15" 
+        - "training.weight_decay=0.001"
+        - "data.batch_size=32"
+        - "trainer.epochs=100"
+        - "training.lr=0.0005"
+        - "training.token_masking_prob=0.15"

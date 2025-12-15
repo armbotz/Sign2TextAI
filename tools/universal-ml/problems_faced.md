@@ -74,4 +74,27 @@ This document tracks the critical technical challenges encountered during the de
 **Issue:** I used batch size of 2 instead of higher, because I thought seeing the shared memory go up it meant it will drastically slow down the training process, but I was wrong, it slowed dow the itterations but sped up the training process, so.... yeah.
 **Impact:** 5x speed up in the training process
 **Detection:** Discovered when testing out OOM error handling, it was wierdly not giving OOM when I tried big batches, and I realized, it was both faster and no OOM... wierd
-**Fix:** Increased batch size to 32.
+77: **Fix:** Increased batch size to 32.
+78: 
+79: ## 8. The "Gloss Gap" (CTC vs CLIP)
+80: **Problem**: Our dataset has **Literal English** sentences (Search Phrases), not ASL Gloss.
+81: **Impact**: CTC models failed to converge because the number of tokens (words) often exceeded the number of sign frames (ASL is concise), or the alignment was impossible (grammar mismatch).
+82: **Fix**:
+83: -   **Pivot to SignCLIP**: Instead of forcing token-by-token alignment, we use Contrastive Learning to align the *entire video vector* with the *entire sentence vector* (DistilBERT).
+84: -   **Future**: Use this pretrained encoder for a Seq2Seq (Encoder-Decoder) model to handle translation without CTC constraints.
+85: 
+86: ## 9. The "Coordinate Memorization" (Overfitting 2.0)
+87: **Symptom**: Model reached 99% accuracy on Training but 0% on Validation.
+88: **Cause**: The model memorized the exact floating point coordinates of the training videos instead of learning "Sign Language".
+89: **Fix**: implemented **On-the-Fly Data Augmentation** in `ASLDataset`:
+90: -   **Gaussian Noise**: `sigma=0.01` (Tiny jitter).
+91: -   **Time Scaling**: `scale=0.15` (Stretch/squeeze +/- 15%).
+92: -   **Result**: Forces the model to learn robust motion patterns.
+93: 
+94: ## 10. The "Epoch Lag" (IO Storm)
+95: **Symptom**: Massive GPU utilization drops (0%) and 10-20s pauses between epochs or Train/Val transitions.
+96: **Cause**: `ASLDataset.__len__` was opening 20+ Parquet files *every time* a progress bar was created (Train start, Val start).
+97: **Fix**:
+98: -   **Caching**: Calculated length once in `__len__` and cached it.
+99: -   **Persistent Workers**: Enabled `persistent_workers=True` to prevent worker respawn overhead.
+100: -   **Manifest**: Added logic to read `total_samples` from `dataset_manifest.json` for 0-cost lookup.

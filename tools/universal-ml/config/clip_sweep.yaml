@@ -1,0 +1,64 @@
+sweep:
+  name: "signclip_baseline"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  
+  experiments:
+    # --- 1. SignCLIP Base (ARCHIVED - Overfit) ---
+    # - name: "signclip_base"
+    #   overrides:
+    #     - "model.architecture=clip" 
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=64" 
+    #     - "trainer.epochs=80"
+    #     - "training.scheduler=one_cycle" 
+
+    # --- 2. SignCLIP Tiny (L2 H128) ---
+    # Smaller, Less Layers. Forced generalization by bottleneck.
+    - name: "signclip_tiny"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256" # [SAME]
+        - "model.num_layers=2"   # [CHANGED] Less Layers
+        - "model.nhead=4"
+        - "training.lr=0.0001"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=64"
+        - "trainer.epochs=80"
+        - "training.scheduler=one_cycle"
+
+    # --- 3. SignCLIP Narrow (L4 H128) ---
+    # Same depth, but reduced width.
+    - name: "signclip_narrow"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=128" # [CHANGED] Smaller Width
+        - "model.num_layers=4"   # [SAME]
+        - "model.nhead=4"
+        - "training.lr=0.0001"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=64"
+        - "trainer.epochs=80"
+        - "training.scheduler=one_cycle"
+
+    # --- 4. SignCLIP Reg (L4 H256 HighDropout) ---
+    # Base model + Aggressive Regularization
+    - name: "signclip_reg"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.3"         # [CHANGED] High Dropout
+        - "training.weight_decay=0.05" # [CHANGED] High Decay
+        - "training.lr=0.0001"
+        - "data.batch_size=64"
+        - "trainer.epochs=80"
+        - "training.scheduler=one_cycle"

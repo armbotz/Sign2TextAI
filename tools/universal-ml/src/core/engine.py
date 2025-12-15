@@ -164,6 +164,8 @@ class Engine:
             
             for epoch in range(self.state.epoch, num_epochs):
                 self.state.epoch = epoch
+                # Inject epoch into model adapter for Scheduled Sampling / Schedulers
+                self.model.current_epoch = epoch
                 
                 # --- TRAIN LOOP ---
                 train_metrics = self._train_epoch(train_loader)
