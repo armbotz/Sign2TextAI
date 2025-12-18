@@ -24,6 +24,11 @@ Handles missing data (NaNs) or zero-values using Linear Interpolation.
 - **Method**: Linear interpolation followed by backward/forward fill.
 - **Goal**: Fix "jitter" caused by dropped frames.
 
+### Resampling (`src/processors/resampling.py`)
+Interpolates the keypoint sequence to a fixed frame rate (e.g., 10 FPS).
+-   **Method**: Linear Interpolation.
+-   **Goal**: Standardize temporal resolution and reduce data size.
+
 ### Feature Selection (`src/processors/selection.py`)
 Reduces the noisy 543 Mediapipe landmarks to a focused subset of ~86 landmarks.
 - **Holistic Subset**:
@@ -38,6 +43,14 @@ Makes the data invariant to camera position, scale, and varying body shapes.
 - **Scaling**: Resizes the skeleton based on torso height (90th percentile robust statistic).
 - **Centering**: Centers the skeleton on the neck.
 - **Output**: 2D Coordinates (X, Y). Z-axis is dropped.
+
+### Geometry (`src/processors/geometry.py`)
+Computes invariant geometric features to capture structural semantics.
+-   **Bone Vectors**: Difference vectors between connected joints (T, N_bones, 2).
+    -   *Topology*: Limbs (Pose), Finger Chains (Hands), Star Topology (Face -> Nose).
+-   **Joint Angles**: Cosine similarity between adjacent bone vectors (Pose/Hands).
+-   **Interactions**: Relative vectors for critical pairs (Wrist-Wrist, Wrist-Nose).
+-   **Output**: Adds geometric vector to the feature set.
 
 ### Kinematics (`src/processors/kinematics.py`)
 Computes temporal derivatives to capture motion dynamics.
@@ -57,8 +70,8 @@ The pipeline produces a folder (e.g., `data/processed_data`) containing:
     -   Example:
         ```json
         {
-            "input_dim": 602,
-            "num_landmarks": 86,
-            "channels": ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+            "input_dim": 804,
+            "fps": 10,
+            "feature_structure": { ... }
         }
         ```

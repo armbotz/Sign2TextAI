@@ -68,86 +68,17 @@ We augment the spatial data with temporal derivatives:
 -   **Masking**: If confidence is low (< 0.3), we force $V$ and $A$ to 0 to prevent noise spikes.
 
 ### 5. Final Output
-**Shape**: `(Time, 86, 7)`
-**Channels**: `[x, y, vx, vy, ax, ay, confidence]`
+### 5. Final Output
+**Shape**: `(Time, Total_Features)`
+**Total Features**: ~804 (86 landmarks * 7 + Geometry Features).
 
 ## Configuration
 Check `configs/preprocessing_train.yaml` to adjust:
 -   `target_fps`: Target frames per second (default: 10).
 -   `num_workers`: Number of CPU cores to use (default: 4).
 
-## Debugging
-
-To visualize the pipeline output (including normalization, rotation, and kinematics) on a single video:
-
-```bash
-.venv/Scripts/python src/debug_pipeline.py --video path/to/video.parquet --out debug.mp4 --fps 10
-```
-
-**Arguments:**
--   `--video`: Path to the input parquet file.
--   `--out`: Path to save the output video (default: `debug_output.mp4`).
--   `--fps`: Target FPS for resampling (default: 10).
--   `--raw_video`: (Optional) Path to the original MP4 to show side-by-side. If omitted, it tries to find it automatically.
-
-## Dataset Inspection
-
-To verify the quality of the processed data (check for NaNs, Infs, and outliers):
-
-```bash
-.venv/Scripts/python src/sanity_check.py --dir ../../data/processed_data/train_shards
-```
-
-This will:
-1.  Scan all parquet files in the directory.
-2.  Compute global statistics (Min, Max, Mean, Std) for all features.
-3.  Report the percentage of "outliers" (extreme values).
-
-## Hip Visibility Check
-
-To check the raw data for missing hip landmarks (critical for normalization):
-
-```bash
-.venv/Scripts/python src/inspect_hips.py --dir ../../data/keypoints2/train_video_keypoints --threshold 10
-```
-
-This will scan all raw parquet files and report any videos where the hips are missing for more than 10% of frames.
-
-## Data Cleaning & Analysis Tools
-
-We have developed a suite of tools to analyze dataset quality, outliers, and tokenization feasibility.
-
-### 1. Sentence Length Analysis (`check_lengths.py`)
-Checks for "Semantic Outliers" (sentences that are too long or too short for their word count).
-
-```bash
-.venv/Scripts/python src/check_lengths.py --dir ../../data/processed_data --csv ../../data/How2Sign/train_raw_videos/how2sign_realigned_train.csv --threshold 3.0
-```
--   **Output**: Lists sentences where `Duration > 3.0 * Expected`.
--   **Findings**: ~1% of data is "garbage" (excessive padding).
-
-### 2. Cleaning Strategy Simulation (`analyze_cleaning.py`)
-Simulates different cleaning strategies (Drop vs Trim) and Tokenizer types (Char vs BPE).
-
-```bash
-.venv/Scripts/python src/analyze_cleaning.py --config configs/cleaning_analysis.yaml --dir ../../data/processed_data
-```
--   **Output**: Tables showing % data lost for each threshold and % of "Impossible" samples (Frames < Tokens).
--   **Findings**: 
-    -   **Character Tokenizer**: 82% failure rate (Impossible to align).
-    -   **BPE Tokenizer**: 0.8% failure rate (Feasible).
-    -   **Recommendation**: Drop samples where `Duration > 3.0x Expected` or `Duration < 0.33x Expected`.
-
-### 3. Vocabulary Analysis (`analyze_vocab.py`)
-Analyzes the feasibility of a Word-Level tokenizer.
-
-```bash
-.venv/Scripts/python src/analyze_vocab.py --dir ../../data/processed_data
-```
--   **Output**: Vocab size and alignment feasibility.
--   **Findings**: Word-level is feasible (99.5%) but Vocab Size (16k) is too large for this dataset size.
-
-### 4. Train BPE Tokenizer (`train_bpe.py`)
+## Tokenization Tools
+### Train BPE Tokenizer (`src/train_bpe.py`)
 Trains a Byte-Pair Encoding (BPE) tokenizer on the dataset.
 
 ```bash

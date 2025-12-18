@@ -108,33 +108,29 @@ def process_sentence(video_df: pd.DataFrame, start_s: float, end_s: float, pipel
     if processed_data is None:
         return None
         
-    # Resampling (Special case: usually done inside pipeline or here?)
-    # The plan had "resampling" as a pipeline step.
-    # But resampling changes T.
-    # If we implement ResamplingProcessor, it needs to handle interpolation.
-    # For now, let's assume resampling is NOT in the pipeline yet (or I need to implement it).
-    # The plan listed: imputation, resampling, feature_selection...
-    # I haven't implemented ResamplingProcessor yet.
-    # I should probably implement it or keep it here.
-    # Given the plan, I should implement it.
-    # But for this iteration, I'll skip it or do it if I have time.
-    # Wait, the user plan explicitly listed "resampling".
-    # I missed creating `src/processors/resampling.py`.
-    # I will add it to the task list and implement it.
-    
-    # For now, let's assume the pipeline handles everything up to final features.
-    
     return processed_data
 
+# Global pipeline instance for workers
+_pipeline = None
+
+def init_worker(config_dict: Dict[str, Any]):
+    global _pipeline
+    try:
+        _pipeline = Pipeline(config_dict['pipeline'])
+    except Exception as e:
+        logger.error(f"Failed to initialize pipeline in worker: {e}")
+        raise
+
 def worker_task(args):
-    video_name, sentences_df, raw_dir, config_dict = args
+    video_name, sentences_df, raw_dir = args
     
-    # Reconstruct Config and Pipeline in worker
-    # (Config object might not be picklable or we just pass dict)
-    # Actually, we can pass the pipeline config list.
+    global _pipeline
+    if _pipeline is None:
+        logger.error("Pipeline not initialized in worker!")
+        return []
     
     try:
-        pipeline = Pipeline(config_dict['pipeline'])
+        # Pipeline is already initialized in _pipeline
         
         pq_path = raw_dir / f"{video_name}.parquet"
         video_df = load_video_parquet(pq_path)
@@ -148,10 +144,12 @@ def worker_task(args):
             end = row['END_REALIGNED']
             sentence = row['SENTENCE']
             video_id = row['VIDEO_ID']
+            gloss = row.get('GLOSS', None) # Get Gloss
             
             # Target FPS might be in resampling param
             # For now, we ignore target_fps passed to process_sentence if it's handled by pipeline
-            data = process_sentence(video_df, start, end, pipeline)
+            # Use global _pipeline
+            data = process_sentence(video_df, start, end, _pipeline)
             
             if data:
                 # Assemble Final Output based on 'outputs' config?
@@ -169,23 +167,43 @@ def worker_task(args):
                 # If we follow the "Multiple Outputs" plan, we might need to return multiple things.
                 # For simplicity in this step, let's assume one standard output.
                 
-                # Check what's in data
-                parts = []
+                # Assemble Final Output
+                # Standard Features (T, N, C)
+                standard_parts = []
                 if 'coords_2d' in data:
-                    parts.append(data['coords_2d'])
+                    standard_parts.append(data['coords_2d'])
                 if 'kinematics' in data:
-                    parts.append(data['kinematics'])
+                    standard_parts.append(data['kinematics'])
                 if 'confidence' in data:
-                    parts.append(data['confidence'][:, :, np.newaxis])
-                    
-                if parts:
-                    final_features = np.concatenate(parts, axis=2)
-                    flat_final = final_features.flatten().tolist()
-                    T = final_features.shape[0]
+                    standard_parts.append(data['confidence'][:, :, np.newaxis])
+                
+                final_array = None
+                
+                if standard_parts:
+                    # (T, N, 7)
+                    standard_feats = np.concatenate(standard_parts, axis=2)
+                    T = standard_feats.shape[0]
+                    # Flatten to (T, D_standard)
+                    final_array = standard_feats.reshape(T, -1)
+                
+                # Geometry Features (T, D_geo)
+                if 'geometry' in data:
+                    geo = data['geometry']
+                    if final_array is not None:
+                        # Concat on feature axis
+                        final_array = np.concatenate([final_array, geo], axis=1)
+                    else:
+                        final_array = geo
+                        T = geo.shape[0]
+                
+                if final_array is not None:
+                    flat_final = final_array.flatten().tolist()
+                    T = final_array.shape[0]
                     
                     results.append({
                         'video_id': str(video_id),
                         'sentence': str(sentence),
+                        'gloss': str(gloss) if gloss else "", # Pass Gloss
                         'keypoints': flat_final,
                         'mask': [1] * T,
                         'length': T
@@ -204,12 +222,45 @@ def main():
     cfg = load_config(args.config)
     
     # Prepare Output
-    # For now, support single output path from config
+    # Auto-cleanup old parquet files
     output_dir = cfg.output_dir
-    writer = ShardWriter(output_dir, cfg.split, cfg.processing.get('shard_size_mb', 200), target_fps=cfg.processing.get('target_fps'), feature_dim=0) # Auto-detect dim
+    cleanup_pattern = f"{cfg.split}_data_*.parquet"
+    logger.info(f"Cleaning up old files in {output_dir} matching {cleanup_pattern}...")
+    for old_file in output_dir.glob(cleanup_pattern):
+        try:
+            old_file.unlink()
+        except Exception as e:
+            logger.warning(f"Could not delete {old_file}: {e}")
+            
+    writer = ShardWriter(output_dir, cfg.split, cfg.processing.get('shard_size_mb', 200), target_fps=cfg.processing.get('target_fps'), feature_dim=0)
     
-    logger.info(f"Loading labels from {cfg.labels_path}")
-    df = pd.read_csv(cfg.labels_path, sep='\t')
+    # Load Data (Prioritize Gloss CSV if available)
+    df = None
+    if hasattr(cfg, 'paths') and 'gloss_csv' in cfg.paths:
+        gloss_path = Path(str(cfg.paths['gloss_csv']).format(data_root=cfg.data_root, split=cfg.split))
+        if gloss_path.exists():
+            logger.info(f"Loading GLOSS CSV from {gloss_path}")
+            df = pd.read_csv(gloss_path) # Comma separated
+            
+            # Check for missing glosses
+            if 'GLOSS' in df.columns:
+                missing_gloss = df['GLOSS'].isna() | (df['GLOSS'] == "")
+                missing_count = missing_gloss.sum()
+                if missing_count > 0:
+                     logger.warning(f"WARNING: Found {missing_count} sentences with MISSING GLOSSES. Skipping them.")
+                     if 'SENTENCE_ID' in df.columns:
+                        logger.warning(f"Examples (ID): {df[missing_gloss]['SENTENCE_ID'].head().tolist()}")
+                     
+                     df = df[~missing_gloss]
+                     logger.info(f"Filtered DataFrame to {len(df)} rows.")
+            else:
+                 logger.error("GLOSS column missing in Gloss CSV!")
+        else:
+             logger.warning(f"Gloss CSV configured but not found: {gloss_path}. Fallback to labels_csv.")
+    
+    if df is None:
+        logger.info(f"Loading labels from {cfg.labels_path}")
+        df = pd.read_csv(cfg.labels_path, sep='\t')
     
     if cfg.processing.get('limit'):
         limit = int(cfg.processing['limit'])
@@ -218,19 +269,20 @@ def main():
     grouped = df.groupby('VIDEO_NAME')
     
     # Prepare args for workers
-    config_dict = {'pipeline': cfg.pipeline}
-    
     tasks = []
     for video_name, group in grouped:
-        tasks.append((video_name, group, cfg.raw_keypoints_dir, config_dict))
+        tasks.append((video_name, group, cfg.raw_keypoints_dir))
         
     num_workers = cfg.processing.get('num_workers', 4)
+    config_dict = {'pipeline': cfg.pipeline}
     
     processed_count = 0
     detected_dim = 0
     detected_channels = None
+    extra_metadata = {}
     
-    with multiprocessing.Pool(num_workers) as pool:
+    # Initialize workers with pipeline config
+    with multiprocessing.Pool(num_workers, initializer=init_worker, initargs=(config_dict,)) as pool:
         for batch_results in tqdm(pool.imap_unordered(worker_task, tasks), total=len(tasks)):
             for res in batch_results:
                 # Auto-detect dimensions from first sample
@@ -241,21 +293,40 @@ def main():
                         detected_dim = len(kps) // T
                         writer.feature_dim = detected_dim
                         
-                        # Infer Channels
-                        # Standard 2D + Kinematics + Conf = 7 channels (x,y, vx,vy, ax,ay, c)
-                        # We assume 86 landmarks based on normalization logic
-                        num_landmarks = detected_dim // 7
-                        detected_channels = ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+                        # Infer Channels / Structure
+                        has_geometry = any(step.get('name') == 'geometry' for step in cfg.pipeline)
                         
-                        logger.info(f"Auto-detected Feature Dim: {detected_dim} ({num_landmarks} landmarks, 7 channels)")
+                        if has_geometry:
+                            # Standard 86 landmarks (7 channels) + Geometry (202) = 804
+                            # We construct explicit metadata
+                            extra_metadata = {
+                                "feature_structure": {
+                                    "landmarks": {
+                                        "count": 86, 
+                                        "dim": 602,
+                                        "channels": ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+                                    },
+                                    "geometry": {
+                                        "dim": detected_dim - 602, # Should be 202
+                                        "components": ["static_bones", "face_bones", "angles", "interactions"]
+                                    }
+                                }
+                            }
+                            detected_channels = [] # Custom structure
+                            logger.info(f"Auto-detected Feature Dim: {detected_dim}. Geometry enabled.")
+                        else:
+                            # Standard Fallback
+                            num_landmarks = detected_dim // 7
+                            detected_channels = ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+                            logger.info(f"Auto-detected Feature Dim: {detected_dim} ({num_landmarks} landmarks, 7 channels)")
 
                 writer.add(res)
                 processed_count += 1
                 
-    if detected_channels:
-        writer.write_manifest(channels=detected_channels)
+    if detected_channels is not None:
+        writer.write_manifest(channels=detected_channels, extra_metadata=extra_metadata)
     else:
-        # Fallback if no data was processed
+        # Fallback if no data
         writer.write_manifest(["x", "y", "vx", "vy", "ax", "ay", "confidence"])
         
     writer.close()
