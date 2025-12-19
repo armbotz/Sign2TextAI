@@ -129,5 +129,5 @@ sweep:
         - "training.token_masking_prob=0.4"
         - "training.lr=0.0005"
         - "model.decoder_layers=4"
-        - "training.freeze_encoder_epochs=10"
+        - "training.freeze_encoder_epochs=0"
         - "data.batch_size=64"

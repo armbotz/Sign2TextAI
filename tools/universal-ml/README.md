@@ -17,15 +17,20 @@ tools/universal-ml/.venv/Scripts/pip install torch torchvision torchaudio --inde
 tools/universal-ml/.venv/Scripts/pip install -e tools/universal-ml
 ```
 
-### 2. Run a Sweep (Recommended)
+### 3. Run a Sweep (Recommended)
 The most common way to train is using the sweep runner, which handles experiments defined in a config file.
 
-**SignCLIP Pretraining (Current Best Practice):**
+**Seq2Seq Translation (Current Best Practice):**
+```bash
+python tools/universal-ml/src/run_sweep.py --config tools/universal-ml/config/decoder_hybrid_sweep.yaml
+```
+
+**SignCLIP Pretraining (Deprecated, but available):**
 ```bash
 python tools/universal-ml/src/run_sweep.py --config tools/universal-ml/config/clip_sweep_aug.yaml
 ```
 
-### 3. Monitor Training
+### 4. Monitor Training
 ```bash
 tensorboard --logdir tools/universal-ml/reports/runs
 ```

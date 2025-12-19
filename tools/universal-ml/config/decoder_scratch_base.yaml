@@ -1,0 +1,65 @@
+trainer:
+  epochs: 30
+  patience: 15
+  resume_checkpoint_type: "last"
+  log_dir: "tools/universal-ml/reports/runs"
+  limit_train_batches: null
+  accumulate_grad_batches: 1
+  early_stopping: True
+
+data:
+  type: "asl"
+  root: "data"
+  batch_size: 64
+  num_workers: 4
+  persistent_workers: True
+  prefetch_factor: 2
+  max_frames: 500
+  # Standard augmentation
+  aug_noise_sigma: 0.01
+  aug_time_scale: 0.15
+
+model:
+  architecture: "seq2seq"
+  type: "conformer"
+  
+  # Scratch = No Pretrained ID
+  pretrained_run_id: null
+  
+  # Architecture Params (Baseline)
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4
+  nhead: 4
+  dropout: 0.1
+  
+  # Decoder Params
+  decoder_layers: 4
+  decoder_heads: 4
+  
+training:
+  mode: "finetune"
+  amp: True
+  lr: 0.0005 # Winner from Optimization Sweep
+  weight_decay: 0.0001
+  optimizer: "adamw"
+  scheduler: "one_cycle"
+  
+  # Seq2Seq Specifics
+  label_smoothing: 0.1
+  token_masking_prob: 0.15
+  
+  # Scheduled Sampling
+  # Default OFF for speed and clean baseline. Enable via overrides.
+  scheduled_sampling: False
+
+  
+  # Freezing (0 for scratch)
+  freeze_encoder_epochs: 0
+  
+  # Hybrid CTC Defaults (Off by default)
+  ctc_weight: 0.0
+  anti_blank_weight: 0.0 
+  
+  # Unified Scheduling
+  scheduling: {}

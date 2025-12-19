@@ -78,11 +78,29 @@ class PyTorchAdapter(BaseModelAdapter):
                 anneal_strategy='cos'
             )
         elif self.scheduler_type == 'plateau':
+            patience = config.get('training', {}).get('scheduler_patience', 3)
+            factor = config.get('training', {}).get('scheduler_factor', 0.5)
             self.scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
                 self.optimizer,
                 mode='min',
-                factor=0.5,
-                patience=3
+                factor=factor,
+                patience=patience
+            )
+        elif self.scheduler_type == 'warmup_plateau':
+            from utils.warmup_plateau import WarmupPlateauScheduler
+            warmup_epochs = config.get('training', {}).get('warmup_epochs', 8)
+            patience = config.get('training', {}).get('scheduler_patience', 3)
+            factor = config.get('training', {}).get('scheduler_factor', 0.25) # Default 0.25 as requested
+            
+            self.scheduler = WarmupPlateauScheduler(
+                self.optimizer,
+                warmup_epochs=warmup_epochs,
+                max_lr=lr, # The 'lr' variable holds the base/target LR
+                initial_lr=lr / 100.0, # Start very small
+                patience=patience,
+                factor=factor,
+                mode='min',
+                verbose=True
             )
         
         # Loss & Metrics
@@ -96,6 +114,10 @@ class PyTorchAdapter(BaseModelAdapter):
             self.wer = WordErrorRate().to(device)
             self.cer = CharErrorRate().to(device)
             self.bleu = BLEUScore().to(device)
+            
+        # Unified Parameter Scheduler (NEW)
+        from utils.scheduler import ParamScheduler
+        self.param_scheduler = ParamScheduler(config)
         
         # AMP Scaler
         self.use_amp = config.get('training', {}).get('amp', False) and device == 'cuda'
@@ -108,10 +130,6 @@ class PyTorchAdapter(BaseModelAdapter):
         if self.anti_blank_weight > 0:
             print(f"⚠️ Anti-Blank Regularization Enabled: Weight = {self.anti_blank_weight}")
             
-        # Aux Count Head Weight
-        self.count_loss_weight = config.get('training', {}).get('count_loss_weight', 0.1)
-        if self.count_loss_weight > 0:
-             print(f"🔢 Count Head Loss Enabled: Weight = {self.count_loss_weight}")
         # Freeze Encoder (if requested)
         # -1 = Forever, >0 = Until epoch N
         self.freeze_encoder_epochs = config.get('training', {}).get('freeze_encoder_epochs', 0)
@@ -133,6 +151,20 @@ class PyTorchAdapter(BaseModelAdapter):
         # Zero grad at the start of accumulation cycle
         if batch_idx % accum_steps == 0:
             self.optimizer.zero_grad()
+             
+        # --- Unified Parameter Scheduling ---
+        if hasattr(self, 'param_scheduler'):
+             current_epoch = getattr(self, 'current_epoch', getattr(self.model, 'current_epoch', 0))
+             
+             # Schedule Masking Prob
+             new_mask_prob = self.param_scheduler.get_value('token_masking_prob', current_epoch, self.config.get('training', {}).get('token_masking_prob', 0.0))
+             # Update config for validation/etc
+             self.config.setdefault('training', {})['token_masking_prob'] = new_mask_prob
+             
+             # Schedule CTC Weight
+             new_ctc_weight = self.param_scheduler.get_value('ctc_weight', current_epoch, self.config.get('training', {}).get('ctc_weight', 0.0))
+             self.ctc_weight = new_ctc_weight
+
         
         kps = batch['keypoints'].to(self.device)
         lengths = batch['lengths'].to(self.device)
@@ -194,6 +226,8 @@ class PyTorchAdapter(BaseModelAdapter):
                     progress = min(1.0, (current_epoch - decay_start_epoch) / (decay_end_epoch - decay_start_epoch))
                     teacher_forcing_ratio = 1.0 - (progress * (1.0 - min_ratio))
             
+            self.last_teacher_forcing_ratio = teacher_forcing_ratio
+            
             # Output: Tokens + EOS
             tgt_out = torch.cat([token_ids, eos], dim=1)
             
@@ -210,18 +244,57 @@ class PyTorchAdapter(BaseModelAdapter):
 
         with torch.amp.autocast('cuda', enabled=self.use_amp):
             if self.architecture == 'seq2seq':
-                 logits = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask, teacher_forcing_ratio=teacher_forcing_ratio)
+                 # Forward (Returns both logits and encoder_memory)
+                 logits, encoder_memory = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask, teacher_forcing_ratio=teacher_forcing_ratio)
                  
-                 # Cross Entropy with Label Smoothing
+                 # 1. Cross Entropy Loss (Decoder)
                  logits_flat = logits.view(-1, self.vocab_size)
                  tgt_out_flat = tgt_out.view(-1)
                  loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=self.blank_idx, label_smoothing=self.label_smoothing)
                  
-                 loss = loss_ce
+                 # 2. Hybrid CTC Loss (Encoder)
+                 loss_ctc = torch.tensor(0.0, device=self.device)
                  
-                 # Hack to expose for logging
+                 # Use dynamic weight from scheduler (set at start of train_step)
+                 ctc_weight = getattr(self, 'ctc_weight', self.config.get('training', {}).get('ctc_weight', 0.0))
+                 
+                 if ctc_weight > 0 and hasattr(self.model, 'ctc_head'):
+                     # Project Encoder Memory -> Vocab
+                     # encoder_memory: (B, T_vid, Hidden)
+                     ctc_logits = self.model.ctc_head(encoder_memory) # (B, T_vid, Vocab)
+                     
+                     # CTCLoss expects (T, B, Vocab) -> LogSoftmax
+                     ctc_logits = ctc_logits.permute(1, 0, 2)
+                     ctc_log_probs = F.log_softmax(ctc_logits, dim=2)
+                     
+                     # Targets for CTC = token_ids (No BOS/EOS usually needed? Or just raw tokens. Standard CTC uses raw tokens.)
+                     # We reuse 'token_ids' from batch which is raw tokens without BOS/EOS
+                     ctc_targets = batch['token_ids'].to(self.device).long()
+                     ctc_target_lengths = batch['token_lengths'].to(self.device).long()
+                     
+                     loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, lengths, ctc_target_lengths)
+                 
+                 # Total Loss
+                 loss = loss_ce + (ctc_weight * loss_ctc)
+                 
+                 # Logging
                  self.last_ce = loss_ce.item()
+                 if ctc_weight > 0:
+                     self.last_ctc = loss_ctc.item()
+                 else:
+                     if hasattr(self, 'last_ctc'): del self.last_ctc # Cleanup if weight drops to 0
+
                  
+            elif self.architecture == 'seq2seq_llm':
+                 # --- LLM Causal Loss ---
+                 token_ids = batch['token_ids'].to(self.device)
+                 token_lengths = batch['token_lengths'].to(self.device)
+                 
+                 # Forward calculates loss internally
+                 outputs = self.model(kps, lengths=lengths, token_ids=token_ids, token_lengths=token_lengths)
+                 loss = outputs['loss']
+                 self.last_ce = loss.item()
+
             elif self.architecture == 'clip':
                  # --- Contrastive Loss (InfoNCE) ---
                  # Get raw text
@@ -295,7 +368,7 @@ class PyTorchAdapter(BaseModelAdapter):
             self.scaler.step(self.optimizer)
             self.scaler.update()
             
-            if self.scheduler and self.scheduler_type != 'plateau':
+            if self.scheduler and self.scheduler_type not in ['plateau', 'warmup_plateau']:
                 try:
                     self.scheduler.step()
                 except ValueError:
@@ -304,6 +377,23 @@ class PyTorchAdapter(BaseModelAdapter):
         if hasattr(self, 'last_blank_prob'):
             metrics['blank_prob'] = self.last_blank_prob
             
+        # Log Scheduled Parameters
+        if hasattr(self, 'config'):
+            training_conf = self.config.get('training', {})
+            # Log these as "Param/..." in tensorboard via Engine or here?
+            # Engine usually logs logs['metrics'] -> 'Train/Loss', etc.
+            # If we want 'Param/X', we might need to modify Engine or use a hack.
+            # Hack: Prefix with 'Param/' and hope Engine handles slashes or just Logs 'Train/Param/...'
+            # Let's try simple names, Engine usually prefixes with 'Train/'
+            metrics['Param/mask_prob'] = training_conf.get('token_masking_prob', 0.0)
+            metrics['Param/ctc_weight'] = getattr(self, 'ctc_weight', training_conf.get('ctc_weight', 0.0))
+            metrics['Param/lr'] = self.optimizer.param_groups[0]['lr']
+            metrics['Param/scheduled_sampling'] = getattr(self, 'last_teacher_forcing_ratio', 1.0)
+            
+            if hasattr(self, 'last_ctc'):
+                 metrics['Loss/CTC'] = self.last_ctc
+            metrics['Loss/CE'] = getattr(self, 'last_ce', 0.0)
+
             
         return metrics
 
@@ -313,7 +403,7 @@ class PyTorchAdapter(BaseModelAdapter):
         Used for ReduceLROnPlateau and Unfreezing.
         """
         # Scheduler Step
-        if self.scheduler and self.scheduler_type == 'plateau':
+        if self.scheduler and self.scheduler_type in ['plateau', 'warmup_plateau']:
             val_loss = metrics.get('val_loss')
             if val_loss is not None:
                 self.scheduler.step(val_loss)
@@ -337,7 +427,7 @@ class PyTorchAdapter(BaseModelAdapter):
                  print(f"🔥 Unfreezing Encoder at end of Epoch {current_epoch}!")
                  self._set_encoder_frozen(False)
 
-    def val_step(self, batch: Any) -> Dict[str, float]:
+    def val_step(self, batch: Any, compute_metrics: bool = True) -> Dict[str, float]:
         self.model.eval()
         
         kps = batch['keypoints'].to(self.device)
@@ -365,39 +455,100 @@ class PyTorchAdapter(BaseModelAdapter):
                  L = tgt_in.size(1)
                  tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
                  
-                 logits = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask)
+                 logits, encoder_memory = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask)
                  
                  logits_flat = logits.view(-1, self.vocab_size)
                  tgt_out_flat = tgt_out.view(-1)
                  
                  val_loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=self.blank_idx, label_smoothing=self.label_smoothing)
+                 metrics['Loss/Val_CE'] = val_loss_ce.item()
                  
-                 # Combined Validation Loss
-                 metrics['val_loss'] = val_loss_ce.item()
-                 metrics['val_loss_ce'] = val_loss_ce.item()
+                 # CTC Validation Loss
+                 ctc_weight = getattr(self, 'ctc_weight', self.config.get('training', {}).get('ctc_weight', 0.0))
+                 if ctc_weight > 0 and hasattr(self.model, 'ctc_head'):
+                     ctc_logits = self.model.ctc_head(encoder_memory)
+                     ctc_logits = ctc_logits.permute(1, 0, 2)
+                     ctc_log_probs = F.log_softmax(ctc_logits, dim=2)
+                     
+                     ctc_targets = batch['token_ids'].to(self.device).long()
+                     ctc_target_lengths = batch['token_lengths'].to(self.device).long()
+                     
+                     val_loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, lengths, ctc_target_lengths)
+                     metrics['Loss/Val_CTC'] = val_loss_ctc.item()
+                     
+                     # Combined Val Loss
+                     metrics['val_loss'] = val_loss_ce.item() + (ctc_weight * val_loss_ctc.item())
+                 else:
+                     metrics['val_loss'] = val_loss_ce.item()
 
                  # 2. Greedy Generation (For WER/BLEU)
-                 generated_ids = self.model.generate(kps, lengths, BOS_ID, EOS_ID)
-                 
-                 decoded_preds = []
-                 texts = batch['texts']
-                 
-                 for i in range(generated_ids.size(0)):
-                     ids = generated_ids[i].tolist()
-                     if EOS_ID in ids: ids = ids[:ids.index(EOS_ID)]
-                     if ids and ids[0] == BOS_ID: ids = ids[1:]
-                     decoded_preds.append(self.tokenizer.decode(ids))
-                 
-                 try:
-                    metrics['val_wer'] = self.wer(decoded_preds, texts).item()
-                    metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
-                 except Exception:
-                    metrics['val_wer'] = 1.0
-                    metrics['val_bleu'] = 0.0
-                    
-                 metrics['preds'] = decoded_preds
-                 metrics['targets'] = texts
+                 if compute_metrics:
+                     generated_ids = self.model.generate(kps, lengths, BOS_ID, EOS_ID)
+                     
+                     decoded_preds = []
+                     texts = batch['texts']
+                     
+                     for i in range(generated_ids.size(0)):
+                         ids = generated_ids[i].tolist()
+                         if EOS_ID in ids: ids = ids[:ids.index(EOS_ID)]
+                         if ids and ids[0] == BOS_ID: ids = ids[1:]
+                         decoded_preds.append(self.tokenizer.decode(ids))
+                     
+                     try:
+                        metrics['val_wer'] = self.wer(decoded_preds, texts).item()
+                        metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                     except Exception:
+                        metrics['val_wer'] = 1.0
+                        metrics['val_bleu'] = 0.0
+                        
+                     metrics['preds'] = decoded_preds
+                     metrics['targets'] = texts
             
+            elif self.architecture == 'seq2seq_llm':
+                # Validation for LLM
+                token_ids = batch['token_ids'].to(self.device)
+                token_lengths = batch['token_lengths'].to(self.device)
+                
+                # Forward with labels calculates loss
+                outputs = self.model(kps, lengths=lengths, token_ids=token_ids, token_lengths=token_lengths)
+                metrics['val_loss'] = outputs['loss'].item()
+                
+                # Generation for WER/BLEU
+                if compute_metrics:
+                    BOS_ID = self.tokenizer.token_to_id("[CLS]") or self.tokenizer.token_to_id("<bos>") or 1 
+                    EOS_ID = self.tokenizer.token_to_id("[SEP]") or self.tokenizer.token_to_id("<eos>") or 2
+                    
+                    # Careful: AutoTokenizer might use different special tokens
+                    # If self.tokenizer is AutoTokenizer, use its attributes
+                    if hasattr(self.tokenizer, 'bos_token_id') and self.tokenizer.bos_token_id is not None:
+                        BOS_ID = self.tokenizer.bos_token_id
+                    if hasattr(self.tokenizer, 'eos_token_id') and self.tokenizer.eos_token_id is not None:
+                        EOS_ID = self.tokenizer.eos_token_id
+                        
+                    generated_ids = self.model.generate(kps, lengths, BOS_ID, EOS_ID, max_len=50) # (B, T_gen)
+                    
+                    decoded_preds = []
+                    texts = batch['texts']
+                    
+                    for i in range(generated_ids.size(0)):
+                        ids = generated_ids[i].tolist()
+                        # Strip BOS if present
+                        if ids and ids[0] == BOS_ID: ids = ids[1:]
+                        # Truncate at EOS
+                        if EOS_ID in ids: ids = ids[:ids.index(EOS_ID)]
+                        
+                        decoded_preds.append(self.tokenizer.decode(ids, skip_special_tokens=True))
+                        
+                    metrics['preds'] = decoded_preds
+                    metrics['targets'] = texts
+                    
+                    try:
+                        metrics['val_wer'] = self.wer(decoded_preds, texts).item()
+                        metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                    except Exception:
+                        metrics['val_wer'] = 1.0
+                        metrics['val_bleu'] = 0.0
+                
             elif self.architecture == 'clip':
                  # Validation for CLIP
                  texts = batch['texts']
@@ -465,7 +616,7 @@ class PyTorchAdapter(BaseModelAdapter):
         checkpoint = {
             'epoch': epoch,
             'global_step': global_step,
-            'model_state_dict': self.model.state_dict(),
+            'model_state_dict': self.model.get_checkpoint_state_dict() if hasattr(self.model, 'get_checkpoint_state_dict') else self.model.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
             'config': self.config,
             'best_val_loss': best_val_loss
@@ -477,16 +628,28 @@ class PyTorchAdapter(BaseModelAdapter):
 
     def load(self, path: str) -> Dict[str, Any]:
         checkpoint = torch.load(path, map_location=self.device, weights_only=False)
-        missing, unexpected = self.model.load_state_dict(checkpoint['model_state_dict'], strict=False)
-        if missing:
-            print(f"⚠️ Warning: Missing keys in checkpoint: {len(missing)} keys (e.g., {missing[:3]})")
-        if unexpected:
-            print(f"⚠️ Warning: Unexpected keys in checkpoint: {len(unexpected)} keys (e.g., {unexpected[:3]})")
+        
+        if hasattr(self.model, 'load_checkpoint_state_dict'):
+            # Custom loading (e.g. for partially frozen models)
+            self.model.load_checkpoint_state_dict(checkpoint['model_state_dict'])
+        else:
+            missing, unexpected = self.model.load_state_dict(checkpoint['model_state_dict'], strict=False)
+            if missing:
+                print(f"⚠️ Warning: Missing keys in checkpoint: {len(missing)} keys (e.g., {missing[:3]})")
+            if unexpected:
+                print(f"⚠️ Warning: Unexpected keys in checkpoint: {len(unexpected)} keys (e.g., {unexpected[:3]})")
             
         if 'optimizer_state_dict' in checkpoint:
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         if self.scheduler and 'scheduler_state_dict' in checkpoint:
-            self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            if self.config.get('trainer', {}).get('reset_scheduler', False):
+                print("♻️  Config 'reset_scheduler' is True: Ignoring checkpoint scheduler state. Starting fresh.")
+                # We do NOT load state dict. The scheduler remains initialized as fresh (from _init_scheduler).
+            else:
+                try:
+                    self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+                except Exception as e:
+                     print(f"⚠️ Failed to load scheduler state: {e}. Starting fresh.")
             
         val_loss = checkpoint.get('best_val_loss', float('inf'))
         epoch = checkpoint.get('epoch', 0)
@@ -635,6 +798,12 @@ class PyTorchAdapter(BaseModelAdapter):
         # New: Architecture Mode (CTC vs Seq2Seq)
         self.architecture = model_config.pop('architecture', 'ctc')
         
+        if model_type == 'seq2seq_llm':
+            self.architecture = 'seq2seq_llm'
+            print(f"Initializing Seq2Seq-LLM with Frozen Decoder")
+            from .architectures.seq2seq_llm import Seq2SeqLLM
+            return Seq2SeqLLM(**model_config)
+
         if self.architecture == 'seq2seq':
             print(f"Initializing Seq2Seq Model with Encoder: {model_type}")
             
@@ -650,8 +819,17 @@ class PyTorchAdapter(BaseModelAdapter):
             if model_type == 'conformer':
                 from .architectures.conformer import ConformerModel
                 encoder = ConformerModel(**encoder_kwargs)
+            elif model_type == 'asl_translator':
+                from .architectures.asl_translator import ASLTranslator
+                # Crucial: Tell ASLTranslator to return features, not logits
+                encoder_kwargs['output_format'] = 'features'
+                # Ensure multi_encoder is passed (it should be in encoder_kwargs if in config)
+                encoder = ASLTranslator(**encoder_kwargs)
+            elif model_type == 'dual_conformer':
+                from .architectures.dual_conformer import DualConformerModel
+                encoder = DualConformerModel(**encoder_kwargs)
             else:
-                raise ValueError("Seq2Seq currently only supports 'conformer' encoder.")
+                raise ValueError(f"Seq2Seq currently only supports 'conformer', 'asl_translator', or 'dual_conformer' encoder. Got: {model_type}")
                 
             from .seq2seq import Seq2SeqModel
             # Pass remaining config (hidden_dim, etc.) to Seq2SeqModel
@@ -679,6 +857,9 @@ class PyTorchAdapter(BaseModelAdapter):
         elif model_type == 'conformer':
             from .architectures.conformer import ConformerModel
             return ConformerModel(**model_config)
+        elif model_type == 'tcn':
+            from .architectures.tcn import TCNModel
+            return TCNModel(**model_config)
         elif model_type == 'gcn':
             from .gcn import STGCN
             return STGCN(**model_config)

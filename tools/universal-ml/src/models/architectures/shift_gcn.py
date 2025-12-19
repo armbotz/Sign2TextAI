@@ -5,83 +5,61 @@ import math
 
 class ShiftGCN(nn.Module):
     """
-    Shift-GCN: Spatial Graph Convolution with Zero-FLOP Shift Operation.
+    Shift-GCN: Spatial Graph Convolution (Optimized)
     
-    Input: (N, T, V, C)
-    Output: (N, T, V, C_out)
+    Input: (N, C, T, V)  <-- CHANGED to Channel-First for efficiency
+    Output: (N, C_out, T, V)
     """
     def __init__(self, in_channels, out_channels, adjacency_matrix):
         super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         
-        # Register Adjacency Matrix as a buffer (not a learnable parameter, but part of state)
-        # Shape: (V, V)
+        # Register Adjacency Matrix
+        # A: (V, V)
         self.register_buffer('A', adjacency_matrix)
         
-        # Pointwise Convolution (1x1 Conv)
-        # We use Linear here because we can treat (N, T, V) as batch dimensions
-        self.conv = nn.Linear(in_channels, out_channels)
+        # Pointwise Conv (1x1) equivalent to Linear
+        self.conv = nn.Conv2d(in_channels, out_channels, kernel_size=1)
         
         # BN and ReLU
-        self.bn = nn.BatchNorm1d(out_channels * 86) # BN over features
+        self.bn = nn.BatchNorm2d(out_channels)
         self.relu = nn.ReLU(inplace=True)
         
-        # Initialize weights
+        # Init
         nn.init.kaiming_normal_(self.conv.weight)
 
     def forward(self, x):
-        # x: (N, T, V, C)
-        N, T, V, C = x.size()
+        # x: (N, C, T, V)
+        N, C, T, V = x.size()
         
-        # 1. Shift Operation (Graph Shift)
-        # We shift features to neighbors based on Adjacency Matrix A.
-        # A is (V, V). x is (N*T, V, C).
-        # We want output (N*T, V, C) where each node aggregates info from neighbors.
-        # Standard GCN: A * X * W
-        # Shift GCN variant: 
-        # Here we implement a simplified GCN: A * X then Linear(W)
+        # 1. Graph Shift (Spatial Aggregation)
+        # We want to multiply each (T, C) vector by A.
+        # Efficiently: Reshape to (N*C*T, V) and matmul with A.
+        # But wait, A is (V, V).
+        # We want Output[v] = Sum(A[v, u] * Input[u])
+        # If A is row-normalized (Sum rows = 1), then Output = A @ Input?
+        # Let's check dims. Input is column vector? A @ x
+        # PyTorch matmul: (..., V, V) @ (..., V, C)?
+        # Here x is (N, C, T, V).
+        # We want to mix V.
+        # x @ A.T  => (..., V) @ (V, V) -> (..., V)
+        # Element i of output = dot(x[...], A.T[:, i]) = dot(x[...], A[i, :])
+        # = sum_j x[...j] * A[i, j]
+        # This matches Output[i] = sum_j A[i, j] * Input[j]
+        # So yes, x @ A.t() is correct.
         
-        x_reshaped = x.view(N * T, V, C)
+        x = x.permute(0, 1, 2, 3).contiguous().view(N * C * T, V)
+        x = torch.matmul(x, self.A.t()) # (N*C*T, V)
+        x = x.view(N, C, T, V)
         
-        # Graph Convolution: A @ X
-        # A: (V, V) -> 'uv' (u=target, v=source)
-        # X: (N*T, V, C) -> 'bvc' (b=batch, v=node, c=channel)
-        # Output: (N*T, V, C) -> 'buc'
-        
-        x_shifted = torch.einsum('uv, bvc -> buc', self.A, x_reshaped)
-        
-        # 2. Pointwise Conv (Linear)
-        x_out = self.conv(x_shifted) # (N*T, V, C_out)
+        # 2. Pointwise Conv (Mix Channels)
+        # Conv2d on (N, C, T, V) works perfectly over T and V spatial dims
+        x = self.conv(x)
         
         # 3. BN + ReLU
-        # BN expects (N, C, L) or (N, C).
-        # We flatten V into C for BN? Or treat V as L?
-        # Usually for GCNs, we treat (V, C) as features?
-        # Let's flatten (N, T) into Batch, and (V, C) into Features?
-        # Or (N, C, T, V)?
-        # Let's stick to (N, C, T, V) standard for video GCNs usually.
-        # But here we are (N, T, V, C).
-        
-        # Let's reshape for BN: (N, C_out, T, V) -> BN2d?
-        # Or just BN1d on flattened features?
-        # Let's do BN1d on (N*T, V*C_out) or similar.
-        # Simpler: (N, C_out, T, V)
-        x_out = x_out.view(N, T, V, self.out_channels)
-        x_out = x_out.permute(0, 3, 1, 2) # (N, C, T, V)
-        
-        # Apply BN2d (treating T, V as spatial dims)
-        # Actually, let's use BN2d
-        if not hasattr(self, 'bn2d'):
-             self.bn2d = nn.BatchNorm2d(self.out_channels).to(x.device)
-             
-        x_out = self.bn2d(x_out)
-        x_out = self.relu(x_out)
-        
-        # Permute back to (N, T, V, C)
-        x_out = x_out.permute(0, 2, 3, 1)
-        
-        return x_out
+        x = self.bn(x)
+        return self.relu(x)
 
 def get_adjacency_matrix():
     """
@@ -195,3 +173,95 @@ def get_adjacency_matrix():
     adj_norm = torch.mm(torch.mm(D_mat, adj), D_mat)
     
     return adj_norm
+
+def get_dual_adjacency_matrices():
+    """
+    Returns separate normalized adjacency matrices for Body (Pose+Face) and Hands.
+    Returns: (A_body, A_hands)
+    A_body: (44x44)
+    A_hands: (42x42)
+    """
+    # 1. Get full Adjacency (Unnormalized for slicing)
+    # We need the raw connectivity first, then normalize sub-graphs.
+    # Refactoring slightly to reuse the connection definitions would be ideal,
+    # but for safety/minimal change, we'll generate full and slice.
+    
+    # Actually, if we slice the Normalized matrix, rows won't sum correctly.
+    # We must slice the raw (binary) matrix, then normalize.
+    
+    # Re-impl minimal raw generation to handle this cleanly without full refactor
+    # or expose a 'raw' flag in get_adjacency_matrix.
+    
+    # Let's add a raw mode to get_adjacency_matrix
+    return get_split_adjacency_matrices()
+
+def get_split_adjacency_matrices():
+    # Helper to build raw graph, slice, then normalize
+    num_nodes = 86
+    adj = torch.eye(num_nodes)
+    
+    # We copy-paste the connection logic briefly or refactor. 
+    # Let's refactor slightly to avoid duplication if possible.
+    # Actually, simply calling get_adjacency_matrix gives normalized.
+    # We need raw.
+    
+    # ... (Re-implementing raw logic efficiently)
+    # Pose: 0-7
+    # Face: 8-43
+    # Hands: 44-85
+    
+    # Note: connect(i, j) logic from above needs to be accessible.
+    # Since we can't easily change the function signature above without breaking others,
+    # let's just create a raw builder here.
+    
+    def connect(a, i, j):
+        a[i, j] = 1.0
+        a[j, i] = 1.0
+        
+    # --- POSE (0-7) ---
+    connect(adj, 0, 1) # Shoulders
+    connect(adj, 0, 2)
+    connect(adj, 2, 4)
+    connect(adj, 1, 3)
+    connect(adj, 3, 5)
+    connect(adj, 0, 6)
+    connect(adj, 1, 7)
+    connect(adj, 6, 7)
+    
+    # --- FACE (8-43) ---
+    for i in range(8, 43):
+        connect(adj, i, i+1)
+    connect(adj, 43, 8)
+    
+    # --- HANDS (44-85) ---
+    def connect_hand(offset):
+        # Wrist to fingers (0 to 1, 5, 9, 13, 17)
+        for finger_root in [1, 5, 9, 13, 17]:
+            connect(adj, offset+0, offset+finger_root)
+            # Finger segments
+            for k in range(3):
+                idx = finger_root + k
+                connect(adj, offset+idx, offset+idx+1)
+                
+    connect_hand(44) # Left
+    connect_hand(65) # Right
+    
+    # Note: We SKIP Bridge connections (Shoulder-Chin, Wrist-HandRoot)
+    # because they cross the split boundary (0-43 vs 44-85).
+    
+    # --- Slice ---
+    # Body: 0-43 (44 nodes)
+    adj_body = adj[0:44, 0:44]
+    
+    # Hands: 44-85 (42 nodes)
+    adj_hands = adj[44:86, 44:86]
+    
+    # --- Normalize ---
+    def normalize(A):
+        D = torch.sum(A, dim=1)
+        D_inv_sqrt = torch.pow(D, -0.5)
+        D_inv_sqrt[torch.isinf(D_inv_sqrt)] = 0.
+        D_mat = torch.diag(D_inv_sqrt)
+        return torch.mm(torch.mm(D_mat, A), D_mat)
+        
+    return normalize(adj_body), normalize(adj_hands)

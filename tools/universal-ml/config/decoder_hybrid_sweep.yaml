@@ -1,0 +1,136 @@
+sweep:
+  name: "2_hybrid_ctc_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ---------------------------------------------------------
+      # ---------------------------------------------------------
+      # OVERNIGHT SCHEDULER SWEEP (Warmup + Plateau)
+      # Common: Epochs=200, Patience=10, CTC=0.2, Scratch
+      # ---------------------------------------------------------
+      
+      # 1. Baseline: Balanced (LR=0.001, Warm=8, Pat=3, Fac=0.5)
+      - name: "S1_Baseline"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 2. Aggressive: Drops fast (LR=0.001, Warm=8, Pat=2, Fac=0.1)
+      - name: "S2_Aggressive"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.1"
+          - "training.scheduler_patience=2"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 3. Patient: Slow burn (LR=0.0005, Warm=15, Pat=5, Fac=0.8)
+      - name: "S3_Patient"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          - "training.lr=0.0005"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 4. High LR: Push limits (LR=0.002, Warm=20, Pat=3, Fac=0.5)
+      - name: "S4_HighLR"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=20"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          - "training.lr=0.002"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 5. Quickstart: Fast warmup (LR=0.001, Warm=2, Pat=3, Fac=0.5)
+      - name: "S5_Quickstart"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=10"
+          - "training.scheduler_factor=0.95"
+          - "training.scheduler_patience=2"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 6. Gentle: Micro decay (LR=0.001, Warm=8, Pat=2, Fac=0.9)
+      - name: "S6_Gentle"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.9"
+          - "training.scheduler_patience=2"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # ---------------------------------------------------------
+      # Hybrid CTC (Constant)
+      # ---------------------------------------------------------
+      - name: "H2_hybrid_constant"
+        resume_id: 1
+        resume_checkpoint_type: "last"
+        overrides:
+          - "trainer.epochs=60"
+          - "trainer.reset_scheduler=True"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+          - "training.lr=0.0005"
+          - "training.ctc_weight=0.2" # Add 20% CTC Loss always
+
+      # ---------------------------------------------------------
+      # Hybrid CTC (Decaying)
+      # ---------------------------------------------------------
+      - name: "H3_hybrid_decay"
+        resume_id: 2
+        resume_checkpoint_type: "last"
+        overrides:
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+          - "training.lr=0.0005"
+          # Start strong to align encoder, then fade out to let Decoder finesse
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=20"
+          - "training.scheduling.ctc_weight.mode=linear"
+
+      # ---------------------------------------------------------
+      # Hybrid CTC + Masking (The "Kitchen Sink" Approach)
+      # ---------------------------------------------------------
+      - name: "H4_hybrid_masking"
+        overrides:
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+          - "training.lr=0.0005"
+          - "training.ctc_weight=0.2"
+          - "training.token_masking_prob=0.3" # Heavy masking

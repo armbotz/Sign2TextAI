@@ -19,13 +19,14 @@ data:
 model:
   type: tcn
   input_dim: 602
+  num_classes: 8000
   hidden_dim: 256
   num_layers: 4
   dropout: 0.1
 
 training:
   mode: finetune
-  amp: false # disable AMP by default
+  amp: true # disable AMP by default
   weight_decay: 0.0001
   scheduler: one_cycle # Options: one_cycle, plateau
   #anti_blank_weight: 0.05 # Penalize confidence in Blank token to prevent "Safety Valley"

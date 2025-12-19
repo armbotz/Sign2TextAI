@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import sys
 import os
+from collections import defaultdict
 
 from data.base import BaseDataProvider
 from models.base import BaseModelAdapter
@@ -168,15 +169,37 @@ class Engine:
                 self.model.current_epoch = epoch
                 
                 # --- TRAIN LOOP ---
-                train_metrics = self._train_epoch(train_loader)
+                # Flush before train
+                if torch.cuda.is_available(): torch.cuda.empty_cache()
+                
+                train_metrics = self._train_epoch(train_loader, val_loader) # Pass val_loader for mid-epoch check
                 if train_metrics == 'stop': return
                 
-                # --- VAL LOOP ---
+                # --- VAL LOOP (End of Epoch) ---
+                # Clear memory before validation to avoid OOM/Swapping from huge train batches
+                import gc
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    
                 val_metrics = self._validate_epoch(val_loader)
                 
                 # --- LOGGING ---
                 # Log epoch-level metrics using the epoch_writer
+                # Log epoch-level metrics using the epoch_writer
                 self.epoch_writer.add_scalar('Epoch/Train_Loss', train_metrics.get('loss', 0), epoch)
+                
+                # Log other Train metrics
+                for k, v in train_metrics.items():
+                    if k != 'loss' and isinstance(v, (int, float)):
+                        # User Request: Move 'Param/' outside of 'Epoch/'
+                        # Logic: If key contains '/', log it AS IS. (e.g. Param/lr -> Param/lr)
+                        # If key has no slash, prefix with 'Epoch/' (e.g. some_metric -> Epoch/some_metric)
+                        if '/' in k:
+                            self.epoch_writer.add_scalar(k, v, epoch)
+                        else:
+                            self.epoch_writer.add_scalar(f'Epoch/{k}', v, epoch)
+
                 self.epoch_writer.add_scalar('Epoch/Val_Loss', val_metrics.get('val_loss', 0), epoch)
                 
                 # Log other epoch metrics
@@ -188,7 +211,11 @@ class Engine:
                 for k, v in val_metrics.items():
                     if k != 'val_loss' and isinstance(v, (int, float)):
                         name = metric_map.get(k, k)
-                        self.epoch_writer.add_scalar(f'Epoch/{name}', v, epoch)
+                        # Check if it already has slash (e.g. Loss/Val_CTC)
+                        if '/' in k:
+                             self.epoch_writer.add_scalar(k, v, epoch)
+                        else:
+                             self.epoch_writer.add_scalar(f'Epoch/{name}', v, epoch)
                 
 
                 
@@ -240,7 +267,7 @@ class Engine:
         finally:
             self.interrupt_handler.release()
 
-    def _train_epoch(self, loader):
+    def _train_epoch(self, loader, val_loader=None):
         limit_batches = self.config.get('trainer', {}).get('limit_train_batches', None)
         total_batches = len(loader)
         if limit_batches:
@@ -252,6 +279,8 @@ class Engine:
         max_reserved = 0.0
         
         accum_steps = self.config.get('trainer', {}).get('accumulate_grad_batches', 1)
+        
+        accum_metrics = defaultdict(float)
         
         for i, batch in enumerate(pbar):
             # Check for Interrupt
@@ -278,25 +307,48 @@ class Engine:
                     elif choice in ['e', 'exit']:
                         print("Exiting...")
                         sys.exit(0)
+                        
+            # Periodic VRAM Flush (Prevent Fragmentation/Leak)
+            # Relaxed to every 50 steps to reduce "sawtooth" jitter
+            if (i + 1) % 50 == 0 and torch.cuda.is_available():
+                torch.cuda.empty_cache()
             
-            # Gradient Accumulation Logic
-            # We need to pass 'accum_steps' to train_step or handle zero_grad here.
-            # Currently train_step handles everything. We need to modify it.
-            # Actually, simpler: let's assume model.train_step does the backward.
-            # We need to tell it NOT to step optimizer until N batches.
-            # This requires changing PyTorchAdapter.train_step signature or logic.
-            
-            # For now, let's stick to the user's request of "smart batching" via small batch size.
-            # But implementing accumulation properly requires deeper changes to PyTorchAdapter.
-            
-            # Alternative: Just run with batch_size=2.
+            # --- Val Check Interval Logic ---
+            val_interval = self.config.get('trainer', {}).get('val_check_interval', 0.0)
+            if val_interval > 0 and val_loader is not None:
+                # Calculate batch frequency
+                if val_interval < 1.0:
+                    check_every_n = int(len(loader) * val_interval)
+                else:
+                    check_every_n = int(val_interval)
+                    
+                if check_every_n > 0 and (i + 1) % check_every_n == 0:
+                    logger.info(f"🔍 Mid-Epoch Validation (Step {i+1})...")
+                    # Flush VRAM
+                    if torch.cuda.is_available(): torch.cuda.empty_cache()
+                    self.model.model.eval() # Ensure eval
+                    
+                    val_metrics = self._validate_epoch(val_loader)
+                    logger.info(f"   Validation Loss: {val_metrics.get('val_loss', 0):.4f}")
+                    
+                    # Log to Epoch Writer (interpolated step) or Main Writer?
+                    # Main writer tracks global step. Epoch writer tracks epoch.
+                    # Let's log to Main Writer for granular view
+                    self.writer.add_scalar('Train/MidEpoch_Val_Loss', val_metrics.get('val_loss', 0), self.state.global_step)
+                    if 'val_bleu' in val_metrics:
+                         self.writer.add_scalar('Train/MidEpoch_Val_BLEU', val_metrics['val_bleu'], self.state.global_step)
+                    
+                    # Return to Train Mode
+                    self.model.model.train()
+                    if torch.cuda.is_available(): torch.cuda.empty_cache()
+
+            # Run Train Step
             metrics = self.model.train_step(batch, batch_idx=i, accum_steps=accum_steps)
             
-            # --- Memory Peak Tracking (User Request) ---
+            # --- Memory Peak Tracking ---
             if torch.cuda.is_available():
                 current_reserved = torch.cuda.memory_reserved() / 1024**3
                 if current_reserved > max_reserved:
-                    # Calculate batch stats
                     lengths = batch.get('lengths', torch.tensor([]))
                     total_frames = lengths.sum().item() if len(lengths) > 0 else 0
                     max_len = lengths.max().item() if len(lengths) > 0 else 0
@@ -307,16 +359,19 @@ class Engine:
             
             self.state.global_step += 1
             
+            # Accumulate
             loss = metrics.get('loss', 0.0)
             total_loss += loss
             steps += 1
             
-            # Log step-level metrics
+            for k, v in metrics.items():
+                if isinstance(v, (int, float)):
+                    accum_metrics[k] += v
+            
+            # Log Step: ONLY Combined Loss + GradNorm
             self.writer.add_scalar('Train/Loss', loss, self.state.global_step)
             if 'grad_norm' in metrics:
-                self.writer.add_scalar('Train/GradNorm', metrics['grad_norm'], self.state.global_step)
-            if 'blank_prob' in metrics:
-                self.writer.add_scalar('Train/BlankProb', metrics['blank_prob'], self.state.global_step)
+                 self.writer.add_scalar('Train/GradNorm', metrics['grad_norm'], self.state.global_step)
             
             # Update progress bar
             pbar.set_postfix(loss=f"{loss:.4f}")
@@ -325,16 +380,15 @@ class Engine:
                 logger.info("DEBUG: Breaking train loop")
                 break
             
-            # Limit batches per epoch (Virtual Epochs)
+            # Limit batches per epoch
             limit_batches = self.config.get('trainer', {}).get('limit_train_batches', None)
             if limit_batches and (i + 1) >= limit_batches:
                 logger.info(f"Reached limit_train_batches ({limit_batches}). Ending epoch early.")
                 break
             
-            # Removed periodic memory logging as per user request (only peak tracking now)
-                
-        avg_loss = total_loss / max(1, steps)
-        return {'loss': avg_loss}
+        # Return Averaged Metrics for Epoch Log
+        avg_metrics = {k: v / max(1, steps) for k, v in accum_metrics.items()}
+        return avg_metrics
 
     def _validate_epoch(self, loader):
         pbar = tqdm(loader, desc=f"Epoch {self.state.epoch+1} [Val]")
@@ -342,16 +396,43 @@ class Engine:
         total_wer = 0.0
         total_cer = 0.0
         total_bleu = 0.0
+        metrics_steps = 0
         steps = 0
         
         for i, batch in enumerate(pbar):
-            metrics = self.model.val_step(batch)
+            # Limit Validation Batches (User Request)
+            # Support float (0.25) or int (10)
+            limit_val_batches = self.config.get('trainer', {}).get('limit_val_batches', None)
+            limit_metrics = self.config.get('trainer', {}).get('limit_val_batches_metrics', None)
+            
+            # Determine Max Steps (Once)
+            if i == 0: # Do this check only once or rely on dynamic check
+                 self.max_val_steps = len(loader)
+                 if limit_val_batches:
+                     if isinstance(limit_val_batches, float):
+                         self.max_val_steps = int(len(loader) * limit_val_batches)
+                     else:
+                         self.max_val_steps = int(limit_val_batches)
+            
+            # Check Stop Condition
+            if steps >= getattr(self, 'max_val_steps', float('inf')):
+                break
+                
+            # Determine if we run Metrics (WER/BLEU)
+            # Default: Run on all batches unless limit is set
+            compute_metrics = True
+            if limit_metrics is not None:
+                compute_metrics = (metrics_steps < int(limit_metrics))
+            
+            metrics = self.model.val_step(batch, compute_metrics=compute_metrics)
+            
             total_loss += metrics.get('val_loss', 0.0)
             
             if 'val_wer' in metrics:
                 total_wer += metrics.get('val_wer', 0.0)
                 total_cer += metrics.get('val_cer', 0.0)
                 total_bleu += metrics.get('val_bleu', 0.0)
+                metrics_steps += 1
                 
             steps += 1
             
@@ -374,9 +455,10 @@ class Engine:
         
         results = {'val_loss': avg_loss}
         
-        if total_wer > 0 or total_cer > 0:
-            results['val_wer'] = total_wer / max(1, steps)
-            results['val_cer'] = total_cer / max(1, steps)
-            results['val_bleu'] = total_bleu / max(1, steps)
+        # Use metrics_steps for averaging metrics!
+        if metrics_steps > 0:
+            results['val_wer'] = total_wer / metrics_steps
+            results['val_cer'] = total_cer / metrics_steps
+            results['val_bleu'] = total_bleu / metrics_steps
         
         return results

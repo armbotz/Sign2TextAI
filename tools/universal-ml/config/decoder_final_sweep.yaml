@@ -1,0 +1,144 @@
+sweep:
+  name: "3_final_scheduling_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # MODEL A: S3_Patient Base (Best BLEU)
+      # LR=0.0005, Warm=15, Pat=5, Fac=0.8
+      # ==============================================================================
+
+      # 1. Schedule Masking (0.0 -> 0.3)
+      - name: "A_S3_Masking"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.ctc_weight=0.2" # Constant
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # 2. Schedule CTC (0.5 -> 0.0) - Align then Refine
+      - name: "A_S3_CTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.token_masking_prob=0.15" # Constant Base
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # 3. Schedule Both
+      - name: "A_S3_Both"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # ==============================================================================
+      # MODEL B: S1_Baseline (Diverse Option)
+      # LR=0.001, Warm=8, Pat=3, Fac=0.5
+      # ==============================================================================
+
+      # 4. Schedule Masking
+      - name: "B_S1_Masking"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "training.ctc_weight=0.2"
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # 5. Schedule CTC
+      - name: "B_S1_CTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "training.token_masking_prob=0.15"
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # 6. Schedule Both
+      - name: "B_S1_Both"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # ==============================================================================
+      # TEST 7: Agent's Choice
+      # S3_Patient + Anti-Blank Penalty
+      # Hypothesis: S3 has high BLEU but high Loss. It might be playing it safe with Blanks.
+      # Forcing it to predict tokens (anti-blank=1.0) might lower loss and improve BLEU further.
+      # ==============================================================================
+      - name: "C_S3_AntiBlank"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.ctc_weight=0.2"
+          - "training.token_masking_prob=0.15"
+          - "training.anti_blank_weight=1.0" # Penalty for predicting Blank

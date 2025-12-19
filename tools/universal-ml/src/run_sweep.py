@@ -15,6 +15,7 @@ from utils.config import load_config
 from utils.logging import setup_logging, get_logger
 from core.engine import Engine
 from main import get_data_provider, get_model_adapter, get_device
+from omegaconf import OmegaConf
 
 logger = get_logger(__name__)
 
@@ -142,8 +143,16 @@ def run_experiment(base_config, experiment, sweep_name):
     # Deep copy base config to avoid polluting other runs
     config = copy.deepcopy(base_config)
     
-    # Apply overrides
-    config = merge_overrides(config, overrides)
+    # Apply overrides using OmegaConf (Robust handling of nested keys and types)
+    if overrides:
+        try:
+             # Ensure overrides is a list of strings
+             override_conf = OmegaConf.from_dotlist(overrides)
+             config = OmegaConf.merge(config, override_conf)
+        except Exception as e:
+             logger.error(f"⚠️ Failed to apply overrides via OmegaConf: {e}")
+             # Fallback or re-raise? Re-raise is safer to avoid silent failures.
+             raise e
     config['experiment_name'] = name
     config['run_name'] = run_name # Pass explicit run name to Engine
     
@@ -194,6 +203,16 @@ def main():
         
         # Load Base Config
         base_config = load_config(base_config_path)
+        
+        # Apply Global Overrides
+        global_overrides = sweep.get('global_overrides', [])
+        if global_overrides:
+            logger.info(f"   Applying {len(global_overrides)} Global Overrides...")
+            try:
+                base_config = OmegaConf.merge(base_config, OmegaConf.from_dotlist(global_overrides))
+            except Exception as e:
+                logger.error(f"❌ Failed to apply global overrides: {e}")
+                sys.exit(1)
         
         # Run Experiments
         for exp in experiments:

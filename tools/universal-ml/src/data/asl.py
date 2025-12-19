@@ -21,6 +21,38 @@ class ASLDataset(IterableDataset):
         self.augment = augment
         self.columns = ['keypoints', 'length', 'sentence', 'video_id']
         
+        # New Feature Slicing Logic
+        self.use_features = config.get('data', {}).get('use_features', None) # e.g. ['landmarks', 'geometry']
+        self.feature_indices = None
+        
+        if self.use_features and self.manifest and 'feature_structure' in self.manifest:
+             self.feature_indices = self._calculate_feature_indices(self.manifest['feature_structure'], self.use_features)
+             
+    def _calculate_feature_indices(self, structure: Dict, use_features: List[str]) -> List[int]:
+        """
+        Calculates which indices to keep based on feature structure and requested components.
+        Structure example:
+        {
+            "landmarks": {"dim": 602, "count": 86, ...},
+            "geometry": {"dim": 202, ...}
+        }
+        """
+        indices = []
+        current_offset = 0
+        
+        # Manifest structure keys usually unordered dict, but we depend on known order of concatenation
+        known_order = ['landmarks', 'geometry'] 
+        
+        for key in known_order:
+            if key in structure:
+                feat_dim = structure[key]['dim']
+                if key in use_features:
+                    indices.extend(range(current_offset, current_offset + feat_dim))
+                current_offset += feat_dim
+                
+        return indices
+
+        
     def __iter__(self) -> Iterator[Dict[str, torch.Tensor]]:
         worker_info = torch.utils.data.get_worker_info()
         
@@ -58,9 +90,17 @@ class ASLDataset(IterableDataset):
                 # Load Tokenizer (Lazy load to avoid pickling issues if needed, but here we load in init usually)
                 # Actually, we should load it once. But ASLDataset is re-initialized per worker.
                 # Let's load it here.
-                from tokenizers import Tokenizer
-                tokenizer_path = Path(__file__).parent / "tokenizer.json"
-                tokenizer = Tokenizer.from_file(str(tokenizer_path))
+                # Load Tokenizer
+                tokenizer_name = self.config.get('model', {}).get('tokenizer_name', None)
+                if tokenizer_name:
+                    from transformers import AutoTokenizer
+                    # Use fast tokenizer if available
+                    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, use_fast=True)
+                    logger.info(f"Worker {worker_id if worker_info else 0}: Loaded AutoTokenizer {tokenizer_name}")
+                else:
+                    from tokenizers import Tokenizer
+                    tokenizer_path = Path(__file__).parent / "tokenizer.json"
+                    tokenizer = Tokenizer.from_file(str(tokenizer_path))
                 
                 total_count = 0
                 dropped_count = 0
@@ -112,8 +152,23 @@ class ASLDataset(IterableDataset):
                             continue
                     
                     # --- 2. Tokenization ---
-                    encoded = tokenizer.encode(text)
-                    token_ids = encoded.ids
+                    # Handle both HuggingFace AutoTokenizer and tokenizers.Tokenizer
+                    if hasattr(tokenizer, 'encode'):
+                        encoded = tokenizer.encode(text)
+                        
+                        # Check return type
+                        if hasattr(encoded, 'ids'):
+                            # tokenizers.Tokenizer returns Encoding object
+                            token_ids = encoded.ids
+                        elif isinstance(encoded, list):
+                            # transformers.AutoTokenizer returns list[int]
+                            token_ids = encoded
+                        else:
+                             # Some HF tokenizers might return BatchEncoding if called differently, but encode() returns list
+                            token_ids = list(encoded)
+                    else:
+                         # Fallback
+                        token_ids = []
                     
                     # --- 3. CTC Validity Check ---
                     # Frames >= Tokens
@@ -130,61 +185,76 @@ class ASLDataset(IterableDataset):
                     end = kp_offsets[i+1]
                     kps_flat = kp_values[start:end]
                     
-                    # --- Dynamic Channel Slicing ---
-                    used_channels = self.config.get('data', {}).get('used_channels', None)
+                    kps = None
                     
-                    if used_channels and self.manifest:
-                        # Handle Stringified List from Config (e.g., "[0, 1, 6]" or "null")
-                        if isinstance(used_channels, str):
-                            if used_channels.lower() == 'null':
-                                used_channels = None
-                            else:
-                                import ast
-                                try:
-                                    used_channels = ast.literal_eval(used_channels)
-                                except (ValueError, SyntaxError):
-                                    # Try crude comma split if ast fails
-                                    used_channels = [int(x.strip()) for x in used_channels.strip("[]").split(",")]
-
-                    if used_channels and self.manifest:
-                        # Force list of ints (handles ListConfig, list, or the parsed string)
-                        used_channels = [int(c) for c in used_channels]
-                            
-                        # Reshape: (T, input_dim) -> (T, NumLandmarks, OriginalChannels)
-                        total_channels = self.manifest.get('total_channels', 7)
-                        num_landmarks = self.manifest.get('num_landmarks', 0)
-                        
-                        # Verify we can reshape
-                        original_dim = self.manifest.get('input_dim', kps_flat.size // T)
-                        
-                        if num_landmarks == 0:
-                            num_landmarks = original_dim // total_channels
-
+                    # --- 3. Feature Slicing (New) ---
+                    # If feature_indices is set, slice the dimension
+                    if self.feature_indices is not None:
                         try:
-                            # From Flat -> (T, Landmarks, Channels)
-                            kps_reshaped = kps_flat.reshape(T, num_landmarks, total_channels)
+                            actual_dim = kps_flat.size // T
+                            kps_reshaped = kps_flat.reshape(T, actual_dim)
+                            # Slice
+                            kps = kps_reshaped[:, self.feature_indices] 
+                        except Exception as e:
+                            logger.error(f"Error slicing features: {e}")
+                            kps = None
                             
-                            # Slice Channels
-                            kps_sliced = kps_reshaped[:, :, used_channels] # (T, L, C_new)
+                    if kps is None:
+                        # --- Dynamic Channel Slicing (Legacy) ---
+                        used_channels = self.config.get('data', {}).get('used_channels', None)
+                        
+                        if used_channels and self.manifest:
+                            # Handle Stringified List from Config (e.g., "[0, 1, 6]" or "null")
+                            if isinstance(used_channels, str):
+                                if used_channels.lower() == 'null':
+                                    used_channels = None
+                                else:
+                                    import ast
+                                    try:
+                                        used_channels = ast.literal_eval(used_channels)
+                                    except (ValueError, SyntaxError):
+                                        # Try crude comma split if ast fails
+                                        used_channels = [int(x.strip()) for x in used_channels.strip("[]").split(",")]
+
+                        if used_channels and self.manifest:
+                            # Force list of ints (handles ListConfig, list, or the parsed string)
+                            used_channels = [int(c) for c in used_channels]
+                                
+                            # Reshape: (T, input_dim) -> (T, NumLandmarks, OriginalChannels)
+                            total_channels = self.manifest.get('total_channels', 7)
+                            num_landmarks = self.manifest.get('num_landmarks', 0)
                             
-                            # Flatten back -> (T, L * C_new)
-                            kps = kps_sliced.reshape(T, -1)
+                            # Verify we can reshape
+                            original_dim = self.manifest.get('input_dim', kps_flat.size // T)
                             
-                        except ValueError as e:
-                            logger.error(f"Shape Mismatch during slicing: {e}. Flat={kps_flat.shape}, T={T}, L={num_landmarks}, C={total_channels}")
-                            # Fallback: Just use flat
+                            if num_landmarks == 0:
+                                num_landmarks = original_dim // total_channels
+
+                            try:
+                                # From Flat -> (T, Landmarks, Channels)
+                                kps_reshaped = kps_flat.reshape(T, num_landmarks, total_channels)
+                                
+                                # Slice Channels
+                                kps_sliced = kps_reshaped[:, :, used_channels] # (T, L, C_new)
+                                
+                                # Flatten back -> (T, L * C_new)
+                                kps = kps_sliced.reshape(T, -1)
+                                
+                            except ValueError as e:
+                                logger.error(f"Shape Mismatch during slicing: {e}. Flat={kps_flat.shape}, T={T}, L={num_landmarks}, C={total_channels}")
+                                # Fallback: Just use flat
+                                try:
+                                    kps = kps_flat.reshape(T, input_dim)
+                                except:
+                                    kps = kps_flat.reshape(T, -1)
+                        else:
+                            # Original Logic
                             try:
                                 kps = kps_flat.reshape(T, input_dim)
-                            except:
-                                kps = kps_flat.reshape(T, -1)
-                    else:
-                        # Original Logic
-                        try:
-                            kps = kps_flat.reshape(T, input_dim)
-                        except ValueError:
-                            # If input_dim from config doesn't match data, infer it
-                            actual_dim = kps_flat.size // T
-                            kps = kps_flat.reshape(T, actual_dim)
+                            except ValueError:
+                                # If input_dim from config doesn't match data, infer it
+                                actual_dim = kps_flat.size // T
+                                kps = kps_flat.reshape(T, actual_dim)
                         
                     # --- Data Augmentation (On-the-Fly) ---
                     if getattr(self, 'augment', False):
@@ -205,19 +275,60 @@ class ASLDataset(IterableDataset):
                     mask_tensor = torch.zeros(T, dtype=torch.float32)
                     
                     if masking_ratio > 0:
-                        num_masked = int(T * masking_ratio)
-                        if num_masked > 0:
-                            # Chunk Masking (User Request)
-                            # Mask contiguous blocks to prevent interpolation
-                            chunk_size = 10
-                            # We might mask slightly more or less due to overlaps, but that's fine.
-                            # We aim for roughly num_masked frames.
-                            num_chunks = int(num_masked / chunk_size) + 1
+                        independent = self.config.get('data', {}).get('independent_masking', False)
+                        
+                        if independent:
+                            # User Request: Mask components independently
+                            # Indices based on shift_gcn.py
+                            groups = {
+                                'pose': list(range(0, 8)),
+                                'face': list(range(8, 44)),
+                                'left_hand': list(range(44, 65)),
+                                'right_hand': list(range(65, 86))
+                            }
                             
-                            for _ in range(num_chunks):
-                                start = random.randint(0, max(0, T - chunk_size))
-                                kps_tensor[start : start + chunk_size] = 0.0
-                                mask_tensor[start : start + chunk_size] = 1.0
+                            # We must reshape to (T, 86, C) to mask specific nodes
+                            # Current kps is (T, 602). We know 602 = 86 * 7.
+                            try:
+                                kps_reshaped = kps_tensor.view(T, 86, 7)
+                                target_reshaped = target_tensor.view(T, 86, 7).clone()
+                                
+                                for name, indices in groups.items():
+                                    num_masked = int(T * masking_ratio)
+                                    if num_masked > 0:
+                                        chunk_size = 10
+                                        num_chunks = int(num_masked / chunk_size) + 1
+                                        
+                                        for _ in range(num_chunks):
+                                            start = random.randint(0, max(0, T - chunk_size))
+                                            # Mask only the nodes in this group for this time chunk
+                                            kps_reshaped[start : start + chunk_size, indices, :] = 0.0
+                                            # We don't update global 'mask_tensor' purely because 
+                                            # it implies "frame is useless", but here frame is partially useful.
+                                            # However, for MAE loss, we might need a granular mask.
+                                            # But our MAE loss usually just takes (pred - target) on everything.
+                                            # If we want to compute loss only on masked parts, we need granular mask.
+                                            # Currently 'mask' is (T,).
+                                            # Let's assume loss is unaffected or calculates on everything.
+                                            
+                                # Flatten back
+                                kps_tensor = kps_reshaped.view(T, -1)
+                                
+                            except Exception as e:
+                                # Fallback if shape doesn't match 86*7
+                                independent = False
+                                
+                        if not independent:
+                            # Global Frame Masking (Original)
+                            num_masked = int(T * masking_ratio)
+                            if num_masked > 0:
+                                chunk_size = 10
+                                num_chunks = int(num_masked / chunk_size) + 1
+                                
+                                for _ in range(num_chunks):
+                                    start = random.randint(0, max(0, T - chunk_size))
+                                    kps_tensor[start : start + chunk_size] = 0.0
+                                    mask_tensor[start : start + chunk_size] = 1.0
                             
                     yield {
                         "keypoints": kps_tensor,
@@ -422,6 +533,19 @@ class ASLDataProvider(BaseDataProvider):
                     if config['model'].get('input_dim') != self.manifest.get('input_dim'):
                          logger.info(f"Auto-Config: Set Input Dim to {self.manifest.get('input_dim')} from manifest.")
                          config['model']['input_dim'] = self.manifest.get('input_dim')
+                         
+                # Check for New Feature Selection Config
+                use_features = config.get('data', {}).get('use_features', None)
+                if use_features and 'feature_structure' in self.manifest:
+                    # Calculate new dimension
+                    structure = self.manifest['feature_structure']
+                    new_dim = 0
+                    for feat in use_features:
+                         if feat in structure:
+                             new_dim += structure[feat]['dim']
+                    
+                    logger.info(f"Auto-Config: Selected Features {use_features}. Input Dim {self.manifest.get('input_dim')} -> {new_dim}")
+                    config['model']['input_dim'] = new_dim
         else:
             self.manifest = None
             logger.warning(f"No dataset_manifest.json found in {processed_dir}. Using manual config dimensions.")
