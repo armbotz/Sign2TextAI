@@ -1,0 +1,59 @@
+sweep:
+  name: "9_gemma_decoder_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: Gemma 3 270M (Frozen)
+      # Encoder: Dual Conformer (Light)
+      # Bridge: Linear Projection -> Soft Prompts
+      # Decoder: Gemma 3 270M (Causal, Frozen)
+      # ==============================================================================
+      - name: "Gemma270M_DualConf_Light"
+        overrides:
+          # --- Model Strategy ---
+          - "model.type=seq2seq_llm"
+          - "model.llm_name=google/gemma-3-270m"
+          - "model.tokenizer_name=google/gemma-3-270m"
+          - "model.gradient_checkpointing=True"
+          
+          # --- Encoder Config (DualConformer Light) ---
+          - "model.hidden_dim=256"      # Encoder dim (Projected to LLM dim internally)
+          - "model.num_layers=1"        # Main Encoder
+          - "model.acc_layers=1"        # Stream Encoder
+          - "model.input_dim=602"       # Explicit
+          
+          # --- Training ---
+          - "trainer.epochs=100"
+          - "trainer.patience=10"
+          - "trainer.accumulate_grad_batches=8" # Effective Batch = 4 * 8 = 32
+          - "trainer.val_check_interval=0.25" # Validate every 25% of epoch
+          - "trainer.limit_val_batches=0.25" # Validate on 25% of val set
+          - "trainer.limit_val_batches_metrics=10" # Compute WER/BLEU only on first 10 batches
+          
+          # --- Scheduler ---
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=0" # Jump start (was 8)
+          - "training.lr=0.0005"
+          
+          # --- Data ---
+          # We need padding masking but NOT token masking (LLM handles causal mask)
+          # Same masking as visual (MAE) will apply to encoder inputs
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          - "data.batch_size=4"  # Reduce from 32/16 to fit LLM in VRAM
+          - "data.num_workers=0" # 0 Workers = Main Process (Saves RAM/Overhead)
+          
+          # Disable CTC (Not used in Causal LM setup)
+          - "training.ctc_weight=0.0"
+          # Disable Token Masking (posteriror collapse fix not needed for Causal SoftPrompt usually)
+          # Or maybe helpful? Let's disable for first run to see baseline.
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.0"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Same but with Token Masking (Input Perturbation)
+      # Hypothesis: If LLM ignores soft prompts, this forces it to look?
+      # But LLM is frozen, so it can't "learn" to look better aside from Projector.
+      # ==============================================================================
+      # (Skipped for now, let's just run Exp 1)

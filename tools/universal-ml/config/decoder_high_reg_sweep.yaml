@@ -1,0 +1,99 @@
+sweep:
+  name: "5_high_reg_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # REGULARIZATION BASELINE: S3 + High Reg
+      # LR=0.0005, Warm=15, SchPat=5, Fac=0.8
+      # Dropout=0.3, WD=0.001, FrameMask=0.25 (Independent)
+      # ==============================================================================
+
+      # # 1. Static Token Masking (0.15)
+      # - name: "S3_HighReg_Static"
+      #   overrides:
+      #     # Trainer
+      #     - "trainer.epochs=200"
+      #     - "trainer.patience=15"
+          
+      #     # Scheduler (S3)
+      #     - "training.scheduler=warmup_plateau"
+      #     - "training.lr=0.0005"
+      #     - "training.warmup_epochs=15"
+      #     - "training.scheduler_factor=0.8"
+      #     - "training.scheduler_patience=5"
+          
+      #     # High Regularization
+      #     - "training.weight_decay=0.001"
+      #     - "model.dropout=0.3"
+          
+      #     # Data Augmentation (Aggressive)
+      #     - "data.masking_ratio=0.25"
+      #     - "data.independent_masking=True"
+          
+      #     # Token Masking (Static Base)
+      #     - "training.token_masking_prob=0.15"
+          
+      #     # CTC (Standard)
+      #     - "training.ctc_weight=0.2"
+
+      # # 2. Scheduled Token Masking (0.0 -> 0.5)
+      # - name: "S3_HighReg_Scheduled"
+      #   overrides:
+      #     # Trainer
+      #     - "trainer.epochs=200"
+      #     - "trainer.patience=15"
+          
+      #     # Scheduler (S3)
+      #     - "training.scheduler=warmup_plateau"
+      #     - "training.lr=0.0005"
+      #     - "training.warmup_epochs=15"
+      #     - "training.scheduler_factor=0.8"
+      #     - "training.scheduler_patience=5"
+          
+      #     # High Regularization
+      #     - "training.weight_decay=0.001"
+      #     - "model.dropout=0.3"
+          
+      #     # Data Augmentation (Aggressive)
+      #     - "data.masking_ratio=0.25"
+      #     - "data.independent_masking=True"
+          
+      #     # Token Masking (Scheduled Aggressive)
+      #     - "training.scheduling.token_masking_prob.start=0.0"
+      #     - "training.scheduling.token_masking_prob.end=0.5"
+      #     - "training.scheduling.token_masking_prob.start_epoch=0"
+      #     - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+      #     # CTC (Standard)
+      #     - "training.ctc_weight=0.2"
+
+      # 3. Blind Decoder (No CTC, Forced Encoder Usage)
+      # User Hypothesis: Can Encoder teach Decoder without CTC if we blind the Decoder history?
+      # - CTC = 0.0
+      # - Regularization = Baseline (Low)
+      # - Token Masking = 0.9 -> 0.2 (High start forces attention on Encoder)
+      - name: "S3_Blind_NoCTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          # Baseline Regularization (Low)
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC
+          - "training.ctc_weight=0.0"
+          
+          # Blind Decoder Schedule (0.9 -> 0.2)
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"

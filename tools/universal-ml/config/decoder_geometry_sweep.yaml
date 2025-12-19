@@ -1,0 +1,40 @@
+sweep:
+  name: "decoder_geometry_benchmark"
+  # Use the standard scratch base (4 Layer Encoder + 4 Layer Decoder)
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides for Stability & Logic
+  global_overrides:
+    # Training Params
+    - "trainer.epochs=200"
+    - "trainer.patience=15"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.lr=0.0005"
+    
+    # Memory Safety (Avoid OOM with Higher Dim Features)
+    - "data.batch_size=64"
+    - "trainer.accumulate_grad_batches=1" # Effective Batch = 64
+    - "training.amp=true"
+
+  experiments:
+    # 1. Baseline: Landmarks Only (602 dim)
+    - name: "EncDec_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        # Explicitly ensure correct model type if base differs
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.decoder_layers=4"
+
+    # 2. Combined: Landmarks + Geometry (804 dim)
+    - name: "EncDec_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+
+    # 3. Geometry Only (202 dim)
+    - name: "EncDec_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"

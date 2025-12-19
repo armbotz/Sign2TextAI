@@ -1,0 +1,41 @@
+sweep:
+  name: "pretrain_lite_tuning"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  
+  experiments:
+    # --- 1. Conformer Lite (Mask 0.90) ---
+    # Moderate difficulty mask. L2/H256.
+    - name: "lite_mask90"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.masking_ratio=0.98"
+        - "model.dropout=0.1"
+        - "training.weight_decay=0.01"
+
+    # --- 2. Conformer Lite (High Reg) ---
+    # Mask 0.65 but with more regularizaton
+    - name: "lite_mask90_reg"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.masking_ratio=0.90"
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.05"
+
+    # --- 3. Conformer Lite (Mask 0.45) ---
+    # Moderate difficulty mask. L2/H256.
+    - name: "lite_mask90_128"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=128"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.masking_ratio=0.90"
+        - "model.dropout=0.1"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=64"

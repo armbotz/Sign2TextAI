@@ -1,0 +1,31 @@
+experiment_name: "asl_pretrain"
+
+trainer:
+  epochs: 200
+  lr: 0.0001 
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+  accumulate_grad_batches: 4 # Effective Batch Size = 8
+  early_stopping: true
+  patience: 50
+
+data:
+  type: asl
+  root: data
+  batch_size: 2
+  num_workers: 4
+  masking_ratio: 0.75 # 75% Masking (Standard for MAE)
+  max_frames: 500 # Filter out outlier sequences
+
+model:
+  type: asl_translator
+  input_dim: 602 
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.2
+
+training:
+  mode: pretrain 
+  amp: false
+  scheduler: plateau
+  weight_decay: 0.05 # Strong regularization for overfitting

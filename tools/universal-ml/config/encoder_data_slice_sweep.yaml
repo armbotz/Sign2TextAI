@@ -1,0 +1,108 @@
+sweep:
+  name: "8_data_slice_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: XY + Conf (3 Channels)
+      # Channels: [0 (x), 1 (y), 6 (confidence)]
+      # Model: DualConformer Light (1L)
+      # ==============================================================================
+      - name: "Data_XYCh_Light"
+        overrides:
+          # Data Slicing
+          - "data.used_channels=[0, 1, 6]" 
+          
+          # Dual Conformer Light Config
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"       # Main Encoder
+          - "model.acc_layers=1"       # Stream Encoder
+          - "model.decoder_layers=2"   # Decoder
+          
+          # Training
+          - "trainer.epochs=100"       # Shorter run to test hypothesis
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=10"
+          
+          # Regularization
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC / Blind Decoder
+          - "training.ctc_weight=0.0"
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Velocity + Conf (3 Channels)
+      # Channels: [2 (vx), 3 (vy), 6 (confidence)]
+      # ==============================================================================
+      - name: "Data_VelCh_Light"
+        overrides:
+          # Data Slicing
+          - "data.used_channels=[2, 3, 6]"
+          
+          # Dual Conformer Light Config
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"
+          - "model.acc_layers=1"
+          - "model.decoder_layers=2"
+          
+          # Training
+          - "trainer.epochs=100"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=10"
+          
+          # Regularization
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC / Blind Decoder
+          - "training.ctc_weight=0.0"
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+
+      # ==============================================================================
+      # EXPERIMENT 3: XY + Velocity + Conf (5 Channels)
+      # Channels: [0, 1, 2, 3, 6]
+      # Omits Acceleration (4, 5) which might be noisy
+      # ==============================================================================
+      - name: "Data_XYVelCh_Light"
+        overrides:
+          # Data Slicing
+          - "data.used_channels=[0, 1, 2, 3, 6]"
+          
+          # Dual Conformer Light Config
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"
+          - "model.acc_layers=1"
+          - "model.decoder_layers=2"
+          
+          # Training
+          - "trainer.epochs=100"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=10"
+          
+          # Regularization
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC / Blind Decoder
+          - "training.ctc_weight=0.0"
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"

@@ -8,7 +8,7 @@ class Chomp1d(nn.Module):
         self.chomp_size = chomp_size
 
     def forward(self, x):
-        return x[:, :, :-self.chomp_size].contiguous()
+        return x[:, :, :-self.chomp_size]
 
 class TemporalBlock(nn.Module):
     def __init__(self, n_inputs, n_outputs, kernel_size, stride, dilation, padding, dropout=0.2):
@@ -71,5 +71,14 @@ class TCNModel(nn.Module):
         x = x.permute(0, 2, 1)
         y = self.tcn(x)
         y = y.permute(0, 2, 1)
+        
+        # Apply Masking (Fix for Lazy Local Minimum)
+        if lengths is not None:
+            batch_size, max_len, _ = y.size()
+            mask = torch.arange(max_len, device=y.device).expand(batch_size, max_len) < lengths.unsqueeze(1)
+            # Expand mask for hidden dim if needed, but here we just mask before FC or after FC
+            # Let's mask before FC to be safe
+            y = y * mask.unsqueeze(-1).float()
+            
         logits = self.fc(y)
         return logits

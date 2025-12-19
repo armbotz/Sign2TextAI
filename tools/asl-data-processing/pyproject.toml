@@ -11,7 +11,8 @@ dependencies = [
     "tqdm",
     "pyyaml",
     "omegaconf",
-    "opencv-python"
+    "opencv-python",
+    "tokenizers"
 ]
 
 [build-system]

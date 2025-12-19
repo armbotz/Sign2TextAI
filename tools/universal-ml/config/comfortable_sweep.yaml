@@ -1,0 +1,50 @@
+sweep:
+  name: "comfortable_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # --- 1. Conformer Baseline (The Winner) ---
+    - name: "conformer_baseline"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.batch_size=32"
+
+    # --- 2. Conformer Deep (More Capacity) ---
+    - name: "conformer_deep"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "data.batch_size=32" # Might feel OOM pressure, but safer than wide
+
+    # --- 3. Conformer Wide (More Features) ---
+    - name: "conformer_wide"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=512"
+        - "model.num_layers=2"
+        - "model.nhead=8" # Increased heads to match width
+        - "data.batch_size=16" # Reduced batch for wide model safety
+
+    # --- 4. Conformer MultiHead (Better Attention) ---
+    - name: "conformer_heads"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=8"
+        - "data.batch_size=32"
+
+    # --- 5. GCN Heavy (The Big Test) ---
+    # As requested: Batch 4 + Accum 8 = Effective Batch 32
+    - name: "gcn_heavy"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=4"
+        - "trainer.accumulate_grad_batches=8"    

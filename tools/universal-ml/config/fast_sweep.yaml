@@ -1,0 +1,89 @@
+sweep:
+  name: "fast_reg_tuning"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. GRU Baseline ---
+    # # Fast model to establish baseline overfitting behavior
+    # - name: "gru_baseline"
+    #   overrides:
+    #     - "model.type=gru"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.dropout=0.1"
+    #     - "training.lr=0.001"
+    #     - "trainer.epochs=30"
+
+    # --- 2. High Regularization ---
+    # Testing heavy dropout and weight decay
+    - name: "gru_high_reg"
+      resume_id: 1
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.dropout=0.5" # Aggressive Dropout
+        - "training.weight_decay=0.01" # 100x standard decay
+
+
+    # --- 3. Augmentation Heavy ---
+    # Testing if data augmentation is the key
+    # (Note: Requires data provider to support these flags, or we assume they are standard)
+    # If not supported, this might need code changes in ASLDataProvider.
+    # We will assume standardized augmentation config keys if available.
+    - name: "gru_aug_heavy"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "data.aug_prob=0.8" # 80% chance of augmentation
+        - "data.time_mask=true" # Enable time masking
+
+
+    # --- 4. LSTM Lite (Fast Recurrent) ---
+    - name: "lstm_lite"
+      overrides:
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.dropout=0.2"
+
+
+    # --- 5. Transformer Lite (Attention Baseline) ---
+    - name: "transformer_lite"
+      overrides:
+        - "model.type=transformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "model.dropout=0.2"
+
+
+    # --- 6. Conformer Lite (Hybrid Baseline) ---
+    # Tested safe at 32 (11GB VRAM use)
+    - name: "conformer_lite"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+
+
+    # --- 7. TCN Fix Verify (Original Model) ---
+    - name: "tcn_verify"
+      overrides:
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+
+
+    # --- 8. Max Speed Test (GRU + Batch 64) ---
+    # Testing the limits. If it crashes, OOM catcher will save us.
+    - name: "gru_batch_64"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "data.batch_size=64" 
+

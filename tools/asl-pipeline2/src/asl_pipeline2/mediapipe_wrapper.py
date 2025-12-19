@@ -41,16 +41,19 @@ class MediaPipeWrapper:
         }
         
         # Helper to extract
-        def extract(landmarks, key):
+        def extract(landmarks, key, include_visibility=False):
             if landmarks:
                 for lm in landmarks.landmark:
-                    frame_data[key].append({
+                    data = {
                         'x': lm.x,
                         'y': lm.y,
                         'z': lm.z,
-                    })
+                    }
+                    if include_visibility:
+                        data['visibility'] = getattr(lm, 'visibility', 0.0)
+                    frame_data[key].append(data)
 
-        extract(results.pose_landmarks, 'pose')
+        extract(results.pose_landmarks, 'pose', include_visibility=True)
         extract(results.face_landmarks, 'face')
         extract(results.left_hand_landmarks, 'left_hand')
         extract(results.right_hand_landmarks, 'right_hand')

@@ -22,7 +22,7 @@ class ConformerBlock(nn.Module):
         
         # Self Attention
         self.norm_sa = nn.LayerNorm(d_model)
-        self.sa = nn.MultiheadAttention(d_model, nhead, dropout=dropout)
+        self.sa = nn.MultiheadAttention(d_model, nhead, dropout=dropout, batch_first=True)
         self.dropout_sa = nn.Dropout(dropout)
         
         # Convolution
@@ -62,10 +62,11 @@ class ConformerBlock(nn.Module):
         
         # Convolution
         # Conv expects (Batch, Dim, Time)
-        x_conv = x.permute(1, 2, 0)
+        # x is (Batch, Time, Dim)
+        x_conv = x.permute(0, 2, 1) # (B, D, T)
         x_conv = self.norm_conv(x_conv.permute(0, 2, 1)).permute(0, 2, 1) # LayerNorm on (B, T, D)
         x_conv = self.conv(x_conv)
-        x = x + x_conv.permute(2, 0, 1)
+        x = x + x_conv.permute(0, 2, 1) # Back to (B, T, D)
         
         # FF2
         x = x + 0.5 * self.ff2(x)
@@ -73,7 +74,7 @@ class ConformerBlock(nn.Module):
         return self.norm_out(x)
 
 class ConformerModel(nn.Module):
-    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1):
+    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1, kernel_size=15):
         super().__init__()
         
         self.embedding = nn.Sequential(
@@ -84,27 +85,27 @@ class ConformerModel(nn.Module):
         )
         
         self.layers = nn.ModuleList([
-            ConformerBlock(hidden_dim, nhead, kernel_size=15, dropout=dropout)
+            ConformerBlock(hidden_dim, nhead, kernel_size=kernel_size, dropout=dropout)
             for _ in range(num_layers)
         ])
         
         self.fc = nn.Linear(hidden_dim, num_classes)
 
     def forward(self, x, lengths=None):
-        # x: (Batch, Time, Feats) -> (Time, Batch, Feats)
-        x = x.permute(1, 0, 2)
+        # x: (Batch, Time, Feats)
         x = self.embedding(x)
         
         # Mask
         mask = None
         if lengths is not None:
-            batch_size, max_len = x.size(1), x.size(0)
-            mask = torch.arange(max_len, device=x.device).expand(batch_size, max_len) >= lengths.unsqueeze(1)
+             # (Batch, Time, Feats)
+            batch_size, time_steps, _ = x.size()
+            
+            # Create mask (Batch, Time)
+            # mask[b, t] = True if t >= length[b] (Padding)
+            mask = torch.arange(time_steps, device=x.device).expand(batch_size, time_steps) >= lengths.unsqueeze(1)
             
         for layer in self.layers:
             x = layer(x, mask)
             
-        # (Time, Batch, Feats) -> (Batch, Time, Feats)
-        x = x.permute(1, 0, 2)
-        
         return self.fc(x)

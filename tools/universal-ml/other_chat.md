@@ -1,123 +1,71 @@
-This is a sophisticated codebase. It follows a clean "Clean Architecture" style separation of concerns (Engine vs. Provider vs. Adapter), uses modern PyTorch features (AMP, OneCycleLR), and includes a solid sweeping infrastructure.
-
-However, there are **two critical "showstopper" bugs** that will prevent the code from running, and a few architectural risks.
-
-### 1\. The Critical Crash: `len(IterableDataset)`
-
-In `main.py`, line 84, you calculate `steps_per_epoch`:
-
-```python
-train_loader = data_provider.get_train_loader()
-steps_per_epoch = len(train_loader)  # <--- CRASH
-```
-
-**The Problem:** Your `ASLDataset` inherits from `IterableDataset`. In PyTorch, a `DataLoader` wrapping an `IterableDataset` **does not have a length** (it raises a `TypeError` when you call `len()`).
-**The Fix:** You must calculate the number of steps manually based on file metadata, or pass an arbitrary size if you are streaming infinite data.
-
-**Recommended Fix in `asl.py`:**
-Add a method to estimate the size or count rows in Parquet metadata without reading the files. Or, since you are reading shards, calculate:
-`total_rows = sum(rows_in_shards) / batch_size`.
-
-### 2\. The Dimension Mismatch (Shape Error)
-
-**The Problem:**
-
-  * In `asl.py` (Line 59), you hardcode the reshape:
-    `kps = kps_flat.reshape(T, 172)`
-  * In `pytorch.py` (Line 183), you default the model input:
-    `input_dim = config.get('model', {}).get('input_dim', 1629)`
-
-Unless your `config.yaml` explicitly sets `model.input_dim = 172`, your first linear layer will explode with:
-`RuntimeError: mat1 and mat2 shapes cannot be multiplied (N x 172 and 1629 x Hidden)`
-
-**The Fix:**
-Dynamically determine `input_dim` in the DataProvider and pass it to the Model Adapter, or ensure the config matches the hardcoded data parsing exactly.
 
 -----
 
-### 3\. Data Loading & Multiprocessing Risks
+### The Neural Network Strategy (The "Link" Explained)
 
-In `asl.py`, the `__iter__` method logic for sharding is generally correct, but there is a race condition risk in `_resolve_data_root`.
+You are confused about how Pre-training links to Training. This is the most common confusion in Deep Learning.
 
-  * **Zip Extraction:** If you run `main.py` with `num_workers > 0` in the dataloader, or run `sweep.py` (which likely launches multiple processes), multiple workers might try to unzip the file to the cache directory simultaneously.
-  * **Fix:** Ensure the zip extraction happens in `__init__` (main process only) before the workers fork, or use a file lock.
+**The "Link" is the Brain (The Weights), not the Output.**
 
-### 4\. Code Soundness & Minor Issues
+Imagine you want to teach a child to translate ASL to English.
 
-#### A. Metric Calculation (BLEU on Characters)
+1.  **Pre-training (Physical Understanding):** First, you make them watch silence ASL videos with parts blocked out. You ask: *"Guess where the hand is hidden?"* They learn how arms bend, how fast hands move, and that elbows don't bend backwards. They are learning **Physics**, not English.
+2.  **The Link:** You take that same child (with their brain now understanding body physics).
+3.  **Fine-Tuning (Translation):** Now you show them the same videos and ask: *"What does this mean in English?"* Because they already understand the body movements, they learn the language much faster.
 
-In `pytorch.py`:
+Here is the technical breakdown of the two phases:
 
-```python
-self.bleu = BLEUScore().to(device)
-...
-bleu_targets = [[t] for t in texts]
-val_bleu = self.bleu(decoded_preds, bleu_targets)
-```
+#### Phase 1: The "SignMusketeers" Pre-Training (Self-Supervised)
 
-Your `decoded_preds` are strings of characters (e.g., "hello world"). BLEU is designed for *word-level* n-grams. Using it on character streams often results in near-zero scores or meaningless metrics unless you tokenize the characters as "words" (e.g., "h e l l o").
-**Recommendation:** Stick to WER (Word Error Rate) or CER (Character Error Rate). If you want semantic similarity, consider simple accuracy or Levenshtein distance.
+We are not using English labels yet. We are only using your `.parquet` files.
 
-#### B. Permutation Logic (Correct, but fragile)
+  * **Task:** **Masked Auto-Encoding (MAE)**.
+  * **Input:** We take a sequence of frames (e.g., 100 frames) and randomly **delete 50% of the frames**.
+  * **Model:**
+      * **Encoder:** The Shift-GCN + SqueezeFormer (The "Brain"). It tries to understand the context.
+      * **Decoder:** A simple temporary layer that tries to redraw the missing skeletons.
+  * **Loss Function:** **MSE (Mean Squared Error)**. We compare the *predicted* coordinates of the missing frames to the *actual* coordinates.
+  * **Outcome:** The model learns that "If the hand is at $Y=0.5$ in frame 1 and $Y=0.7$ in frame 3, it *must* be at $Y=0.6$ in frame 2." It learns the **Kinematics** you engineered.
 
-Your flow is:
+#### Phase 2: The "Translation" Training (Supervised)
 
-1.  **Data:** `(Batch, Time, Feats)` (from `collate_fn`)
-2.  **Model (TCN/Conformer):** Expects `(Batch, Time, Feats)`, outputs `(Batch, Time, Classes)`.
-3.  **Loss (CTC):** Expects `(Time, Batch, Classes)`.
+This is the actual task.
 
-In `pytorch.py`:
+  * **The Link (Transfer Learning):**
+      * We **delete** the temporary Decoder from Phase 1.
+      * We **keep** the Encoder (Shift-GCN + SqueezeFormer) with all the weights it learned from Phase 1.
+      * We **add** a new "Language Head" (a text projection layer) on top.
+  * **Input:** The full, unmasked skeleton sequence.
+  * **Output:** English text (Tokens).
+  * **Loss Function:** **Hybrid Loss (CTC + CrossEntropy)**.
+      * **CTC Loss:** Aligns the video timeline to the text (e.g., frames 10-15 = "Hello").
+      * **CrossEntropy (Label Smoothing):** Ensures the sentence makes grammatical sense.
+  * **Optimizer:** **AdamW**. It handles weight decay better than standard Adam, preventing the model from just memorizing your training data.
 
-```python
-logits = self.model(kps, lengths) # (B, T, C)
-logits = logits.permute(1, 0, 2)  # (T, B, C) -> Correct for CTC
-```
+-----
 
-This is **correct**. However, `TransformerModel` in `transformer.py` usually expects `(Time, Batch)` by default in PyTorch, but you manually permute it at the start of `forward`. This is consistent, just be careful if you swap in standard PyTorch implementations later.
+### Technical Summary for Implementation
 
-#### C. `ConformerBlock` Memory Leak Risk
+Here is the "Recipe Card" for your next coding steps.
 
-In `conformer.py`:
+#### 1\. The Architecture (The "Brain")
 
-```python
-mask = torch.arange(max_len, device=x.device).expand(batch_size, max_len) >= lengths.unsqueeze(1)
-```
+You will build a single class `ASLTranslator` that contains:
 
-This creates a new mask every forward pass. While not a leak per se, for very long sequences in a `for` loop, this is computationally wasteful.
-**Optimization:** It's better to create the mask once per batch in the Adapter and pass it down, or use `nn.Transformer`'s built-in mask generation utilities.
+  * **Input Embedding:** Projects your 86 landmarks $\times$ 7 channels $\to$ Hidden Dimension (e.g., 256).
+  * **Spatial Block (Shift-GCN):**
+      * 3-4 layers.
+      * **Shift Operation:** Moves channels to neighbors (Zero FLOPs).
+      * **Pointwise Conv:** Mixes features.
+  * **Temporal Block (SqueezeFormer):**
+      * Downsamples time by 2x (makes it fast).
+      * Uses Self-Attention to look at the whole sentence.
+      * Upsamples back to full time.
 
-### 5\. Summary of Recommended Fixes
+#### 2\. The Hyperparameters
 
-Here is the corrected `main.py` snippet to handle the `len()` crash:
+  * **Optimizer:** `torch.optim.AdamW`
+  * **Learning Rate:** `1e-3` (Standard) with **Warmup**.
+      * *Note:* You must ramp up the learning rate from 0 to max over the first 1000 steps. Transformers are unstable at the start.
+  * **Gradient Clipping:** `1.0`. Prevents the model from crashing if it sees a weird video.
 
-```python
-# In main.py
-
-# ... inside main() ...
-    train_loader = data_provider.get_train_loader()
-    
-    # FIX: Handle IterableDataset length
-    try:
-        steps_per_epoch = len(train_loader)
-    except TypeError:
-        # If config doesn't specify, we need a heuristic or a hard limit
-        if hasattr(data_provider, 'estimate_length'):
-             steps_per_epoch = data_provider.estimate_length()
-        else:
-             # Fallback: estimate based on config size / batch_size
-             steps_per_epoch = config['data']['size'] // config['data']['batch_size']
-             logger.warning(f"Could not determine exact loader length. Estimating {steps_per_epoch} steps.")
-
-    model_adapter = get_model_adapter(config, device, steps_per_epoch)
-```
-
-And in `asl.py`, remove the hardcoding:
-
-```python
-# In ASLDataset.__iter__
-feature_len = 172 # TODO: Read this from Config!
-kps = kps_flat.reshape(T, feature_len)
-```
-
-**Verdict:**
-The code is **Conceptually Sound (8/10)** but **Operationally Broken (Run-time Error)**. The architecture handles complex tasks (sweeps, architecture switching, abstraction) very well, but the specific implementation of the Data Loading vs. Model config linkage needs immediate fixing.

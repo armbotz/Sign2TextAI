@@ -1,0 +1,26 @@
+sweep:
+  name: "seq2seq_overfit_test"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    - name: "overfit_sanity_check"
+      overrides:
+        - "model.architecture=seq2seq"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.nhead=4"
+        - "model.decoder_layers=2"
+        - "model.decoder_heads=4"
+        
+        # High Learning Rate for fast memorization
+        - "training.lr=0.001"
+        - "training.scheduler=one_cycle"
+        - "model.dropout=0.0" # Disable dropout for overfitting
+        - "training.label_smoothing=0.0" # Disable weak labels for memorization
+        
+        # Overfit Mode Control
+        - "trainer.overfit_batch=true" # Magic flag in Engine
+        - "trainer.epochs=200"
+        - "data.batch_size=8" # Small batch for rapid repeats
+        - "trainer.patience=200" # Disable early stopping

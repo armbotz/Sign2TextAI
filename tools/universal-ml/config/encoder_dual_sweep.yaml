@@ -1,0 +1,78 @@
+sweep:
+  name: "6_dual_encoder_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: Dual-Encoder + Blind Decoder (The "Best of Both Worlds" Hypothesis)
+      # Architecture: Hands (128d) + Body (128d) -> Fusion (256d) -> Decoder
+      # Strategy: Blind Decoder (0.9 -> 0.2 tokens masked) to force attention
+      # ==============================================================================
+      - name: "DualEncoder_Blind_NoCTC"
+        overrides:
+          # Model Architecture (Dual Encoder)
+          - "model.type=asl_translator"
+          - "model.multi_encoder=True"
+          
+          # Trainer
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          
+          # Scheduler (Best from S3)
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          # Regularization (Baseline)
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"           # Moderate Frame Masking
+          - "data.independent_masking=True"     # Independent Components
+          
+          # No CTC (Pure Seq2Seq)
+          - "training.ctc_weight=0.0"
+          
+          # Blind Decoder Schedule (0.9 -> 0.2)
+          # Forces the decoder to look at the new Dual-Encoder signals
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Dual-Encoder + CTC Reference (High Reg)
+      # Architecture: Dual Encoder
+      # Strategy: Standard CTC+Attention training (scheduled masking 0->0.5)
+      # Just to see if Dual Encoder helps standard training too.
+      # ==============================================================================
+      - name: "DualEncoder_CTC_Scheduled"
+        overrides:
+          # Model Architecture
+          - "model.type=asl_translator"
+          - "model.multi_encoder=True"
+          
+          # Trainer
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          
+          # High Regularization
+          - "training.weight_decay=0.001"
+          - "model.dropout=0.3"
+          - "data.masking_ratio=0.25"
+          - "data.independent_masking=True"
+          
+          # CTC Enabled
+          - "training.ctc_weight=0.2"
+          
+          # Standard Scheduled Masking (0.0 -> 0.5)
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.5"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"

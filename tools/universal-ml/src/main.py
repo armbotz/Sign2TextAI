@@ -22,6 +22,8 @@ from models.architectures.transformer import TransformerModel
 from models.architectures.conformer import ConformerModel
 from models.architectures.gru import GRUModel
 
+
+
 logger = get_logger(__name__)
 
 def get_data_provider(config):
@@ -38,7 +40,7 @@ def get_model_adapter(config, device="cuda", steps_per_epoch=None):
     if model_type == 'dummy':
         return DummyModelAdapter(config, device)
     
-    # For all other types (tcn, lstm, gru, transformer, conformer),
+    # For all other types including GCN (tcn, lstm, gru, transformer, conformer, gcn),
     # PyTorchAdapter now handles initialization internally.
     return PyTorchAdapter(config, device, steps_per_epoch=steps_per_epoch)
 

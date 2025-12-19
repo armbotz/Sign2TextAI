@@ -20,8 +20,10 @@ class PositionalEncoding(nn.Module):
         return self.dropout(x)
 
 class TransformerModel(nn.Module):
-    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1):
+    def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1, **kwargs):
         super().__init__()
+        if kwargs:
+            raise TypeError(f"TransformerModel received unexpected arguments: {list(kwargs.keys())}")
         
         self.embedding = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
