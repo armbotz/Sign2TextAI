@@ -24,13 +24,40 @@ class PyTorchAdapter(BaseModelAdapter):
         self.mode = config.get('training', {}).get('mode', 'finetune')
         
         # Tokenizer Setup
-        from tokenizers import Tokenizer
-        tokenizer_path = Path(__file__).parent.parent / "data" / "tokenizer.json"
-        if not tokenizer_path.exists():
-             raise FileNotFoundError(f"Tokenizer not found at {tokenizer_path}")
+        # Tokenizer Setup
+        tokenizer_name = config.get('model', {}).get('tokenizer_name', None)
         
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        self.vocab_size = self.tokenizer.get_vocab_size()
+        if tokenizer_name and str(tokenizer_name).endswith(".json"):
+             # Local JSON Tokenizer
+             from tokenizers import Tokenizer
+             try:
+                 self.tokenizer = Tokenizer.from_file(tokenizer_name)
+                 print(f"Loaded Tokenizer from File {tokenizer_name}")
+             except Exception as e:
+                 raise ValueError(f"Failed to load tokenizer from file {tokenizer_name}: {e}")
+        elif tokenizer_name:
+             # HuggingFace AutoTokenizer
+             from transformers import AutoTokenizer
+             try:
+                 self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, use_fast=True)
+                 print(f"Loaded AutoTokenizer {tokenizer_name}")
+             except Exception as e:
+                 raise ValueError(f"Failed to load AutoTokenizer {tokenizer_name}: {e}")
+        else:
+             # Default Fallback
+             from tokenizers import Tokenizer
+             tokenizer_path = Path(__file__).parent.parent / "data" / "tokenizer.json"
+             if not tokenizer_path.exists():
+                  raise FileNotFoundError(f"Tokenizer not found at {tokenizer_path}")
+             self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+             print(f"Loaded Default Tokenizer from {tokenizer_path}")
+             
+        # Normalize Vocab Size Access
+        if hasattr(self.tokenizer, 'get_vocab_size'):
+             self.vocab_size = self.tokenizer.get_vocab_size()
+        else:
+             self.vocab_size = len(self.tokenizer)
+
         
         # CTC Blank Token
         # Use [PAD] as blank token
@@ -778,6 +805,15 @@ class PyTorchAdapter(BaseModelAdapter):
     def _init_model(self, config: dict) -> nn.Module:
         model_config = config.get('model', {}).copy()
         model_type = model_config.pop('type', 'tcn')
+        
+        # Clean up keys not meant for model constructor
+        model_config.pop('tokenizer_name', None)
+        model_config.pop('downsampling_factor', None) # Often used by data loader/engine, not model
+        model_config.pop('tokenizer_token_limit', None)
+        model_config.pop('pretrained_checkpoint', None)
+        model_config.pop('pretrained_run_id', None)
+        model_config.pop('pretrained_ckpt_type', None)
+
         
         # Num classes = BPE Vocab (since we reuse [PAD] as Blank)
         if self.mode == 'pretrain':

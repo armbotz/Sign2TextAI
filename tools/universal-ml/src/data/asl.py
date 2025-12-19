@@ -19,7 +19,13 @@ class ASLDataset(IterableDataset):
         self.config = config
         self.manifest = manifest
         self.augment = augment
+        
+        # Text Column Config
+        self.text_column = config.get('data', {}).get('text_column', 'sentence')
+        
         self.columns = ['keypoints', 'length', 'sentence', 'video_id']
+        if self.text_column not in self.columns:
+            self.columns.append(self.text_column)
         
         # New Feature Slicing Logic
         self.use_features = config.get('data', {}).get('use_features', None) # e.g. ['landmarks', 'geometry']
@@ -76,6 +82,13 @@ class ASLDataset(IterableDataset):
                 
                 length_list = table['length'].to_numpy()
                 sentence_list = table['sentence'].to_pylist()
+                
+                # If text_column is different, read it too; otherwise it's just sentence_list
+                if self.text_column == 'sentence':
+                    target_text_list = sentence_list
+                else:
+                    target_text_list = table[self.text_column].to_pylist()
+                
                 video_id_list = table['video_id'].to_pylist()
                 
                 num_rows = table.num_rows
@@ -91,13 +104,27 @@ class ASLDataset(IterableDataset):
                 # Actually, we should load it once. But ASLDataset is re-initialized per worker.
                 # Let's load it here.
                 # Load Tokenizer
+                # Load Tokenizer
                 tokenizer_name = self.config.get('model', {}).get('tokenizer_name', None)
-                if tokenizer_name:
+                
+                if tokenizer_name and str(tokenizer_name).endswith(".json"):
+                    # Local JSON Tokenizer (e.g. from tokenizers library)
+                    from tokenizers import Tokenizer
+                    try:
+                        tokenizer = Tokenizer.from_file(tokenizer_name)
+                        logger.info(f"Worker {worker_id if worker_info else 0}: Loaded Tokenizer from File {tokenizer_name}")
+                    except Exception as e:
+                        # Fallback or Error
+                        logger.error(f"Failed to load tokenizer from file {tokenizer_name}: {e}")
+                        raise e
+                elif tokenizer_name:
+                    # HuggingFace AutoTokenizer
                     from transformers import AutoTokenizer
                     # Use fast tokenizer if available
                     tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, use_fast=True)
                     logger.info(f"Worker {worker_id if worker_info else 0}: Loaded AutoTokenizer {tokenizer_name}")
                 else:
+                    # Default Fallback
                     from tokenizers import Tokenizer
                     tokenizer_path = Path(__file__).parent / "tokenizer.json"
                     tokenizer = Tokenizer.from_file(str(tokenizer_path))
@@ -120,65 +147,69 @@ class ASLDataset(IterableDataset):
                             logger.info(f"Worker {worker_id if worker_info else 0}: Dropped {dropped_count}/{total_count} ({pct:.2f}%) > {max_frames} frames")
                         continue
                         
-                    text = str(sentence_list[i])
+                    # --- FILTERING LOGIC ---
                     
-                    # --- Normalization (Match Tokenizer Training) ---
-                    text = text.lower()
-                    text = re.sub(r"[^\w\s.']", '', text)
-                    
-                    num_words = len(text.split())
-                    
-                    
-                    # --- 1. Outlier Filtering (User Request) ---
-                    # Global Avg FPW = 3.91
-                    # Long Outlier: > 3x expected
-                    # Short Outlier: < 0.33x expected
-                    
-                    if num_words > 0:
-                        expected_frames = num_words * 3.91
+                    # 1. Outlier Filtering (Use ENGLISH SENTENCE even if training on Gloss)
+                    # We rely on the 'sentence' column to estimate expected length.
+                    english_text = str(sentence_list[i]).lower()
+                    english_text = re.sub(r"[^\w\s.']", '', english_text) # Normalize English
+                    english_words = len(english_text.split())
+
+                    if english_words > 0:
+                        expected_frames = english_words * 3.91
                         upper_limit = expected_frames * 3.0
                         lower_limit = expected_frames * 0.33
                         
                         # Allow buffer for very short sentences
                         upper_limit = max(upper_limit, 50)
-                        lower_limit = min(lower_limit, T - 1) if T > 10 else 0 # Be careful not to drop everything small
+                        lower_limit = min(lower_limit, T - 1) if T > 10 else 0 
                         
                         if T > upper_limit:
-                            # logger.debug(f"Dropping Long Outlier: T={T}, Words={num_words}, Limit={upper_limit:.1f}")
                             continue
-                            
                         if T < lower_limit:
-                            # logger.debug(f"Dropping Short Outlier: T={T}, Words={num_words}, Limit={lower_limit:.1f}")
                             continue
+
+                    # --- Target Text Preparation ---
+                    raw_target = target_text_list[i]
+                    if raw_target is None: # Safety check
+                        continue
+                        
+                    target_text = str(raw_target)
+                    
+                    # Normalization
+                    if self.text_column == 'gloss':
+                        # Gloss Mode: Preserve Case, Preserve Dashes
+                        # Ideally matches tokenizer training logic
+                        target_text = target_text.strip()
+                        # Verify we don't need regex here if tokenizer is robust. 
+                        # Tokenizer training used strip(), so we do too.
+                    else:
+                        # English Mode
+                        target_text = target_text.lower()
+                        target_text = re.sub(r"[^\w\s.']", '', target_text)
                     
                     # --- 2. Tokenization ---
                     # Handle both HuggingFace AutoTokenizer and tokenizers.Tokenizer
                     if hasattr(tokenizer, 'encode'):
-                        encoded = tokenizer.encode(text)
+                        encoded = tokenizer.encode(target_text)
                         
                         # Check return type
                         if hasattr(encoded, 'ids'):
-                            # tokenizers.Tokenizer returns Encoding object
                             token_ids = encoded.ids
                         elif isinstance(encoded, list):
-                            # transformers.AutoTokenizer returns list[int]
                             token_ids = encoded
                         else:
-                             # Some HF tokenizers might return BatchEncoding if called differently, but encode() returns list
                             token_ids = list(encoded)
                     else:
                          # Fallback
                         token_ids = []
                     
                     # --- 3. CTC Validity Check ---
-                    # Frames >= Tokens
-                    # CRITICAL: Must account for model downsampling!
-                    # If model has stride 2, effective frames = T / 2.
+                    # Uses TARGET TOKENS (Gloss or English)
                     downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
                     effective_frames = T // downsampling_factor
                     
                     if effective_frames < len(token_ids):
-                        # logger.debug(f"Dropping CTC Invalid: T={T} (Eff={effective_frames}), Tokens={len(token_ids)}")
                         continue
                         
                     start = kp_offsets[i]
@@ -334,7 +365,7 @@ class ASLDataset(IterableDataset):
                         "keypoints": kps_tensor,
                         "target_keypoints": target_tensor,
                         "mask": mask_tensor,
-                        "text": text,
+                        "text": target_text,
                         "token_ids": torch.tensor(token_ids, dtype=torch.long),
                         "length": torch.tensor(T, dtype=torch.long)
                     }

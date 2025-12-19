@@ -14,83 +14,83 @@ sweep:
     - "training.lr=0.0005"
   
   experiments:
-    # # --- Set 1: Baseline (Landmarks Only - 602 dim) ---
-    # - name: "TCN_Baseline_Landmarks"
-    #   overrides:
-    #     - "data.use_features=['landmarks']"
-    #     - "model.type=tcn"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=4"
-    #     - "model.dropout=0.3"
+    # --- Set 1: Baseline (Landmarks Only - 602 dim) ---
+    - name: "TCN_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
 
-    # - name: "LSTM_Baseline_Landmarks"
-    #   overrides:
-    #     - "data.use_features=['landmarks']"
-    #     - "model.type=lstm"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=3"
-    #     - "model.dropout=0.3"
+    - name: "LSTM_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
 
-    # - name: "Conformer_Baseline_Landmarks"
-    #   overrides:
-    #     - "data.use_features=['landmarks']"
-    #     - "model.type=conformer"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=4"
-    #     - "model.nhead=4"
-    #     - "model.dropout=0.1"
+    - name: "Conformer_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
 
-    # # --- Set 2: Geometry (Landmarks + Geometry - 804 dim) ---
-    # - name: "TCN_Geometry_804"
-    #   overrides:
-    #     - "data.use_features=['landmarks', 'geometry']"
-    #     - "model.type=tcn"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=4"
-    #     - "model.dropout=0.3"
+    # --- Set 2: Geometry (Landmarks + Geometry - 804 dim) ---
+    - name: "TCN_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
 
-    # - name: "LSTM_Geometry_804"
-    #   overrides:
-    #     - "data.use_features=['landmarks', 'geometry']"
-    #     - "model.type=lstm"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=3"
-    #     - "model.dropout=0.3"
+    - name: "LSTM_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
 
-    # - name: "Conformer_Geometry_804"
-    #   overrides:
-    #     - "data.use_features=['landmarks', 'geometry']"
-    #     - "model.type=conformer"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=4"
-    #     - "model.nhead=4"
-    #     - "model.dropout=0.1"
+    - name: "Conformer_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
             
-    # # --- Set 3: Geometry Only (202 dim) ---
-    # - name: "TCN_Geometry_Only"
-    #   overrides:
-    #     - "data.use_features=['geometry']"
-    #     - "model.type=tcn"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=4"
-    #     - "model.dropout=0.3"
+    # --- Set 3: Geometry Only (202 dim) ---
+    - name: "TCN_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
 
-    # - name: "LSTM_Geometry_Only"
-    #   overrides:
-    #     - "data.use_features=['geometry']"
-    #     - "model.type=lstm"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=3"
-    #     - "model.dropout=0.3"
+    - name: "LSTM_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
 
-    # - name: "Conformer_Geometry_Only"
-    #   overrides:
-    #     - "data.use_features=['geometry']"
-    #     - "model.type=conformer"
-    #     - "model.hidden_dim=256"
-    #     - "model.num_layers=4"
-    #     - "model.nhead=4"
-    #     - "model.dropout=0.1"
+    - name: "Conformer_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
 
 
     - name: "Conformer_Geometry_Only_3_256_8"
@@ -104,24 +104,3 @@ sweep:
         - "trainer.accumulate_grad_batches=2"
         - "data.batch_size=32"
 
-    - name: "Conformer_Geometry_Only_2_512_8"
-      overrides:
-        - "data.use_features=['geometry']"
-        - "model.type=conformer"
-        - "model.hidden_dim=512"
-        - "model.num_layers=2"
-        - "model.nhead=8"
-        - "model.dropout=0.1"
-        - "trainer.accumulate_grad_batches=2"
-        - "data.batch_size=32"
-
-    - name: "Conformer_Geometry_Only_2_512_16"
-      overrides:
-        - "data.use_features=['geometry']"
-        - "model.type=conformer"
-        - "model.hidden_dim=512"
-        - "model.num_layers=2"
-        - "model.nhead=16"
-        - "model.dropout=0.1"
-        - "trainer.accumulate_grad_batches=2"
-        - "data.batch_size=32"

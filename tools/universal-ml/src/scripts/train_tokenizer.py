@@ -1,56 +1,93 @@
 import argparse
 from tokenizers import Tokenizer
-from tokenizers.models import BPE
-from tokenizers.trainers import BpeTrainer
+from tokenizers.models import BPE, WordLevel
+from tokenizers.trainers import BpeTrainer, WordLevelTrainer
 from tokenizers.pre_tokenizers import Whitespace
 import pandas as pd
 from pathlib import Path
 from tqdm import tqdm
 import re
 
-def normalize_text(text):
+def normalize_text(text, is_gloss=False):
     """
-    Lowercase and remove punctuation (except periods and apostrophes).
+    Normalize text based on content type.
+    English (default): Lowercase, remove punctuation (except periods and apostrophes).
+    Gloss: Preserve case, preserve dashes, remove other special chars if needed.
     """
-    text = text.lower()
-    # Remove everything that is not a word char, whitespace, period, or apostrophe
-    text = re.sub(r"[^\w\s.']", '', text)
-    return text
+    if is_gloss:
+        # Gloss mode: Preserve Case (usually upper), Preserve Dashes
+        # Start by stripping basic whitespace
+        text = text.strip()
+        # We generally want to keep letters, numbers, and dashes.
+        # Maybe spaces too.
+        # Glosses like "G-BOOK" should stay "G-BOOK".
+        # Glosses might have weird chars? 
+        # For now, let's just ensure it's clean but keep the structure.
+        return text
+    else:
+        # English Mode (Legacy)
+        text = text.lower()
+        # Remove everything that is not a word char, whitespace, period, or apostrophe
+        text = re.sub(r"[^\w\s.']", '', text)
+        return text
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dir", required=True, help="Directory containing processed shards (e.g., data/processed_data)")
     parser.add_argument("--vocab_size", type=int, default=2000, help="Target vocabulary size")
     parser.add_argument("--out", default="tools/universal-ml/src/data/tokenizer.json", help="Output path for tokenizer")
+    parser.add_argument("--column", default="sentence", help="Column to read from parquet (sentence/gloss)")
+    parser.add_argument("--gloss", action="store_true", help="Enable Gloss mode (Case-sensitive, preserve dashes)")
     args = parser.parse_args()
     
     # 1. Load all text
     files = list(Path(args.dir).rglob("*.parquet"))
-    print(f"Found {len(files)} shards in {args.dir}. Loading text...")
+    print(f"Found {len(files)} shards in {args.dir}. Loading text from column '{args.column}'...")
     
     sentences = []
     for f in tqdm(files, desc="Reading Shards"):
         try:
-            df = pd.read_parquet(f, columns=['sentence'])
+            df = pd.read_parquet(f, columns=[args.column])
             # Normalize immediately
-            batch = df['sentence'].astype(str).apply(normalize_text).tolist()
+            # Filter out None/NaN
+            raw_texts = df[args.column].dropna().astype(str).tolist()
+            
+            batch = [normalize_text(t, is_gloss=args.gloss) for t in raw_texts]
             sentences.extend(batch)
         except Exception as e:
+            # It's possible some older parquets don't have the column if we added it recently?
+            # Or just broken file.
             print(f"Error reading {f}: {e}")
             
-    print(f"Total Sentences: {len(sentences):,}")
+    print(f"Total Lines: {len(sentences):,}")
     
     # 2. Train Tokenizer
-    print(f"Training BPE Tokenizer (Vocab Size: {args.vocab_size})...")
+    print(f"Training Tokenizer (Vocab Size: {args.vocab_size}, Gloss Mode: {args.gloss})...")
     
-    tokenizer = Tokenizer(BPE(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-    
-    trainer = BpeTrainer(
-        vocab_size=args.vocab_size, 
-        special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
-        show_progress=True
-    )
+    if args.gloss:
+        # Gloss Mode: WordLevel
+        print("Using WordLevel Model (Preserving compound glosses like 'GIVE-UP')")
+        tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = Whitespace()
+        
+        trainer = WordLevelTrainer(
+            vocab_size=args.vocab_size,
+            min_frequency=2, # User requested min freq 2
+            special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+            show_progress=True
+        )
+    else:
+        # Default: BPE
+        print("Using BPE Model (English Subwords)")
+        tokenizer = Tokenizer(BPE(unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = Whitespace()
+        
+        trainer = BpeTrainer(
+            vocab_size=args.vocab_size, 
+            min_frequency=2,
+            special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+            show_progress=True
+        )
     
     tokenizer.train_from_iterator(sentences, trainer)
     
