@@ -98,3 +98,13 @@ This document tracks the critical technical challenges encountered during the de
 98: -   **Caching**: Calculated length once in `__len__` and cached it.
 99: -   **Persistent Workers**: Enabled `persistent_workers=True` to prevent worker respawn overhead.
 100: -   **Manifest**: Added logic to read `total_samples` from `dataset_manifest.json` for 0-cost lookup.
+
+## 11. The "Temporal Blurring" (FPS Bottleneck)
+**Symptom**: Model convergence was slow and fragile. The previous best model ("S3 Geometry") took **32 epochs** to reach **0.03 BLEU**, and often plateaued.
+**Cause**:
+-   **Low Temporal Resolution**: At **10 FPS**, fast fingerspelling and subtle transitions were being "blurred" or lost between frames.
+-   **Data Starvation**: The model had enough spatial data (coordinates) but lacked the *motion* density to distinguish similar signs.
+**Discovery**:
+-   User re-processed data at **24 FPS**.
+-   **Result**: The same model reached **0.03 BLEU at Epoch 17** (nearly 2x faster) and continued to improve.
+**Lesson**: For Sign Language, frame rate is not just "smoothness"—it is information content. 10 FPS is below the Nyquist rate for fast hand movements.

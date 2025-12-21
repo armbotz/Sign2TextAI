@@ -628,6 +628,11 @@ class PyTorchAdapter(BaseModelAdapter):
                     metrics['val_wer'] = self.wer(decoded_preds, texts).item()
                     metrics['val_cer'] = self.cer(decoded_preds, texts).item()
                     metrics['val_bleu'] = self.bleu(decoded_preds, [[t] for t in texts]).item()
+                    
+                    # Add BLEU-1 for Spotting (Unigram Precision)
+                    if not hasattr(self, 'bleu_1'):
+                         self.bleu_1 = BLEUScore(n_gram=1).to(self.device)
+                    metrics['val_bleu_1'] = self.bleu_1(decoded_preds, [[t] for t in texts]).item()
                 except Exception:
                      pass
                 

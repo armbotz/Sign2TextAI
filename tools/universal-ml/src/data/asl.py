@@ -92,7 +92,37 @@ class ASLDataset(IterableDataset):
                 video_id_list = table['video_id'].to_pylist()
                 
                 num_rows = table.num_rows
-                indices = list(range(num_rows))
+                
+                # --- Whitelist Filtering (Curriculum Learning) ---
+                whitelist_file = self.config.get('data', {}).get('whitelist', None)
+                whitelist_indices = None
+                
+                if whitelist_file:
+                    # Load once per worker (or ideally in init, but shard iteration happens here)
+                    # To avoid reloading every shard, we could cache it in self.whitelist_cache
+                    if not hasattr(self, 'whitelist_cache'):
+                        try:
+                            import json
+                            with open(whitelist_file, 'r') as f:
+                                self.whitelist_cache = json.load(f)
+                            logger.info(f"Worker {worker_id if worker_info else 0}: Loaded Whitelist from {whitelist_file}")
+                        except Exception as e:
+                            logger.error(f"Failed to load whitelist: {e}")
+                            self.whitelist_cache = {}
+                            
+                    # Get indices for current shard
+                    shard_name = Path(shard_path).name
+                    whitelist_indices = self.whitelist_cache.get(shard_name, [])
+                    
+                    if not whitelist_indices:
+                        # Skip this shard if no valid samples
+                        continue
+                        
+                    indices = whitelist_indices
+                    #logger.info(f"Filtered Shard {shard_name}: Keeping {len(indices)}/{num_rows} samples")
+                else:
+                    indices = list(range(num_rows))
+
                 random.shuffle(indices)
                 
                 # New Input Dim: 86 landmarks * 7 channels = 602
@@ -156,13 +186,21 @@ class ASLDataset(IterableDataset):
                     english_words = len(english_text.split())
 
                     if english_words > 0:
-                        expected_frames = english_words * 3.91
+                        # Dynamic Frame Estimation based on FPS
+                        fps = 10.0
+                        if self.manifest and 'fps' in self.manifest:
+                             fps = float(self.manifest['fps'])
+                        
+                        # Base constant (3.91) is for 10 FPS
+                        avg_frames_per_word = 3.91 * (fps / 10.0)
+                        
+                        expected_frames = english_words * avg_frames_per_word
                         upper_limit = expected_frames * 3.0
                         lower_limit = expected_frames * 0.33
                         
                         # Allow buffer for very short sentences
-                        upper_limit = max(upper_limit, 50)
-                        lower_limit = min(lower_limit, T - 1) if T > 10 else 0 
+                        upper_limit = max(upper_limit, 50 * (fps / 10.0))
+                        lower_limit = min(lower_limit, T - 1) if T > (10 * (fps / 10.0)) else 0 
                         
                         if T > upper_limit:
                             continue
@@ -178,11 +216,36 @@ class ASLDataset(IterableDataset):
                     
                     # Normalization
                     if self.text_column == 'gloss':
-                        # Gloss Mode: Preserve Case, Preserve Dashes
-                        # Ideally matches tokenizer training logic
-                        target_text = target_text.strip()
-                        # Verify we don't need regex here if tokenizer is robust. 
-                        # Tokenizer training used strip(), so we do too.
+                        # Gloss Mode: Preserve Case, Preserve Dashes, but Normalize Synonyms
+                        target_text = target_text.strip().upper()
+                        # Strip Punctuation
+                        target_text = target_text.strip(".,?!")
+                        
+                        # --- Normalize Synonyms (Must match normalize_gloss_vocab.py) ---
+                        # Expand tokens, normalize each, join back
+                        # This is slightly inefficient token-by-token but safer
+                        tokens = target_text.split()
+                        norm_tokens = []
+                        
+                        # Hardcoded Rules from normalize_gloss_vocab.py
+                        SYNONYM_RULES = {
+                            "FEET": "FOOT", "TEETH": "TOOTH", "PERSON": "PEOPLE", 
+                            "THINGS": "THING", "WAYS": "WAY", "TIMES": "TIME",
+                            "PHONE": "TELEPHONE", "AUTO": "CAR", "AUTOMOBILE": "CAR",
+                            "BIKE": "BICYCLE", "DAD": "FATHER", "MOM": "MOTHER",
+                            "HI": "HELLO", "OKAY": "OK", "OK.": "OK"
+                        }
+                        
+                        for t in tokens:
+                            # Strip punct from token too? Sample logic had strip(".,?!") on whole string.
+                            # But splitting "OK." -> ["OK."] -> strip -> "OK"
+                            t_clean = t.strip(".,?!")
+                            if t_clean in SYNONYM_RULES:
+                                norm_tokens.append(SYNONYM_RULES[t_clean])
+                            else:
+                                norm_tokens.append(t_clean)
+                                
+                        target_text = " ".join(norm_tokens)
                     else:
                         # English Mode
                         target_text = target_text.lower()
@@ -203,7 +266,15 @@ class ASLDataset(IterableDataset):
                     else:
                          # Fallback
                         token_ids = []
+                    # Strip unknown tokens
+                    if hasattr(tokenizer, 'token_to_id'):
+                         unk_id = tokenizer.token_to_id("[UNK]")
+                         if unk_id is not None:
+                             token_ids = [t for t in token_ids if t != unk_id]
                     
+                    if not token_ids:
+                        continue
+                        
                     # --- 3. CTC Validity Check ---
                     # Uses TARGET TOKENS (Gloss or English)
                     downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
@@ -365,7 +436,7 @@ class ASLDataset(IterableDataset):
                         "keypoints": kps_tensor,
                         "target_keypoints": target_tensor,
                         "mask": mask_tensor,
-                        "text": target_text,
+                        "text": tokenizer.decode(token_ids) if hasattr(tokenizer, 'decode') and token_ids else target_text,
                         "token_ids": torch.tensor(token_ids, dtype=torch.long),
                         "length": torch.tensor(T, dtype=torch.long)
                     }
@@ -638,7 +709,8 @@ class ASLDataProvider(BaseDataProvider):
             collate_fn=collate_fn,
             pin_memory=True,
             persistent_workers=self.persistent_workers if self.num_workers > 0 else False,
-            prefetch_factor=self.prefetch_factor
+            prefetch_factor=self.prefetch_factor,
+            drop_last=True # Prevent Batch Norm failure on last batch
         )
 
     def get_val_loader(self) -> DataLoader:

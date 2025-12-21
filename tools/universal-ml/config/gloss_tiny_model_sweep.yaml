@@ -1,0 +1,76 @@
+sweep:
+  name: "gloss_tiny_model_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Tiny Curriculum Setup - Copied from Phase 4)
+  global_overrides:
+    - "trainer.epochs=30" # Slightly more epochs for smaller models?
+    - "trainer.repeat_train_loader=10"
+    - "trainer.patience=10"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=32"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=1"
+    - "data.persistent_workers=true"
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    - "data.whitelist=tools/universal-ml/src/data/whitelist_top100.json"
+    
+    # Baseline: No Reg (except we might add dropout later)
+    - "data.augment=false"
+    - "training.label_smoothing=0.0"
+    - "data.masking_ratio=0.0"
+    - "training.weight_decay=0.0"
+    # Note: model.dropout is set in experiments
+  
+  experiments:
+    # --- GROUP A: Reduced Depth (2 Layers) ---
+    - name: "TinyModel_L2_D256"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=256"
+        - "model.dropout=0.1"
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+    # --- GROUP B: Reduced Width (128 Dim) ---
+    - name: "TinyModel_L4_D128"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.1"
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+    - name: "TinyModel_L2_D128"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.1"
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+    # --- GROUP C: Minimalist (64 Dim / 1 Layer) ---
+    - name: "TinyModel_L2_D64"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=64"
+        - "model.dropout=0.1"
+        - "training.lr=0.001" # Higher LR for small model
+        - "data.use_features=['landmarks', 'geometry']"
+    
+    # --- GROUP D: Regularization (Dropout) ---
+    - name: "TinyModel_L2_D128_Drop0.3"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.3" # Heavy Dropout
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
