@@ -11,76 +11,74 @@ sweep:
 
   experiments:
     # Set 0: Baseline (Landmarks Only) - The Control Test
-    # - name: "S3_Patient_Landmarks_24fps"
-    #   overrides:
-    #     - "data.use_features=['landmarks']"
-    #     - "trainer.epochs=200"
-    #     - "trainer.patience=10"
-    #     - "training.scheduler=warmup_plateau"
-    #     - "training.warmup_epochs=15"
-    #     - "training.scheduler_factor=0.8"
-    #     - "training.scheduler_patience=5"
-    #     - "training.lr=0.0005"
-    #     - "training.ctc_weight=0.2"
-    #     - "model.pretrained_run_id=null"
-    #     - "training.freeze_encoder_epochs=0"
+    - name: "S3_Patient_Landmarks_24fps"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
 
-    # # Set 1: S3_Patient (Standard CTC + Scheduler)
-    # # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
-    # - name: "S3_Patient_Geometry_804_24fps"
-    #   overrides:
-    #     - "data.use_features=['landmarks', 'geometry']"
-    #     - "trainer.epochs=200"
-    #     - "trainer.patience=10"
-    #     - "training.scheduler=warmup_plateau"
-    #     - "training.warmup_epochs=15"
-    #     - "training.scheduler_factor=0.8"
-    #     - "training.scheduler_patience=5"
-    #     - "training.lr=0.0005"
-    #     - "training.ctc_weight=0.2"
-    #     - "model.pretrained_run_id=null"
-    #     - "training.freeze_encoder_epochs=0"
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    - name: "S3_Patient_Geometry_804_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
 
-    # - name: "S3_Patient_Geometry_Only_24fps"
-    #   overrides:
-    #     - "data.use_features=['geometry']"
-    #     - "trainer.epochs=200"
-    #     - "trainer.patience=10"
-    #     - "training.scheduler=warmup_plateau"
-    #     - "training.warmup_epochs=15"
-    #     - "training.scheduler_factor=0.8"
-    #     - "training.scheduler_patience=5"
-    #     - "training.lr=0.0005"
-    #     - "training.ctc_weight=0.2"
-    #     - "model.pretrained_run_id=null"
-    #     - "training.freeze_encoder_epochs=0"
+    - name: "S3_Patient_Geometry_Only_24fps"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
 
-    # # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
-    # # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
-    # - name: "S3_Blind_NoCTC_Geometry_804_24fps"
-    #   overrides:
-    #     - "data.use_features=['landmarks', 'geometry']"
-    #     - "trainer.epochs=200"
-    #     - "trainer.patience=15"
-    #     - "training.scheduler=warmup_plateau"
-    #     - "training.lr=0.0005"
-    #     - "training.warmup_epochs=15"
-    #     - "training.scheduler_factor=0.8"
-    #     - "training.scheduler_patience=5"
-    #     - "training.weight_decay=0.0001"
-    #     - "model.dropout=0.1"
-    #     - "data.masking_ratio=0.15"
-    #     - "data.independent_masking=True"
-    #     - "training.ctc_weight=0.0"
-    #     # Blind Schedule
-    #     - "training.scheduling.token_masking_prob.start=0.9"
-    #     - "training.scheduling.token_masking_prob.end=0.2"
-    #     - "training.scheduling.token_masking_prob.start_epoch=0"
-    #     - "training.scheduling.token_masking_prob.end_epoch=50"
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    - name: "S3_Blind_NoCTC_Geometry_804_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
 
     - name: "S3_Blind_NoCTC_Geometry_Only_24fps"
-      resume_id: 1
-      resume_checkpoint_type: "last"
       overrides:
         - "data.use_features=['geometry']"
         - "trainer.epochs=200"

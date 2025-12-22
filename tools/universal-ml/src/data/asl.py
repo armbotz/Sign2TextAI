@@ -13,6 +13,10 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+# --- CONFIG FOR TOKENIZED DATA ---
+# This matches the training output of the tokenizer script
+DEFAULT_TOKEN_PAD_VAL = 2048 # Usually K, which is the vocabulary size (0..2047 are valid tokens)
+
 class ASLDataset(IterableDataset):
     def __init__(self, shards: List[Path], config: Dict, manifest: Optional[Dict] = None, augment: bool = False):
         self.shards = shards
@@ -74,11 +78,33 @@ class ASLDataset(IterableDataset):
             
         for shard_path in shards_to_read:
             try:
-                table = pq.read_table(shard_path, columns=self.columns)
+                # --- 1. Load Columns (Dynamic for Tokenized Check) ---
+                is_tokenized = self.manifest and self.manifest.get('tokenized', False)
+                load_cols = self.columns.copy()
                 
-                kp_col = table['keypoints'].combine_chunks()
-                kp_values = kp_col.values.to_numpy()
-                kp_offsets = kp_col.offsets.to_numpy()
+                if is_tokenized:
+                    # Tokenized Mode: Reads 'token_ids' (motion) and 'n_tokens' (length)
+                    if 'keypoints' in load_cols: load_cols.remove('keypoints')
+                    if 'token_ids' not in load_cols: load_cols.append('token_ids')
+                    if 'n_tokens' not in load_cols: load_cols.append('n_tokens')
+                
+                table = pq.read_table(shard_path, columns=load_cols)
+                
+                if is_tokenized:
+                    # Video Tokens
+                    video_tokens_list = table['token_ids'].to_pylist()
+                    length_list = table['n_tokens'].to_numpy() 
+                    
+                    # Dummy Keypoints for compatibility (will be ignored)
+                    kp_values = None
+                    kp_offsets = None
+                else:
+                    # Continuous Mode
+                    video_tokens_list = None
+                    kp_col = table['keypoints'].combine_chunks()
+                    kp_values = kp_col.values.to_numpy()
+                    kp_offsets = kp_col.offsets.to_numpy()
+                    length_list = table['length'].to_numpy()
                 
                 length_list = table['length'].to_numpy()
                 sentence_list = table['sentence'].to_pylist()
@@ -275,17 +301,57 @@ class ASLDataset(IterableDataset):
                     if not token_ids:
                         continue
                         
-                    # --- 3. CTC Validity Check ---
-                    # Uses TARGET TOKENS (Gloss or English)
-                    downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
-                    effective_frames = T // downsampling_factor
+                    # --- 3. Input Data Check (Keypoints vs Tokenized) ---
+                    # IMPORTANT: If tokenized, we skip CTC checks and feature slicing/reshaping designed for continuous keypoints
                     
-                    if effective_frames < len(token_ids):
+                    # Yield dummy with valid shape to prevent collate_fn crash (assuming 602 or similar logic applies if checked)
+                    # But if tokenized, features_dim check in collate_fn might fail if 1D.
+                    # We will yield (T, 1) to be safe.
+                    
+                    kps_tensor = torch.zeros((1, 1)) # Default Dummy
+                    video_tensor = torch.zeros(1) # Default Dummy
+                    
+                    if is_tokenized:
+                        # --- Is Tokenized Path ---
+                        vid_tokens = video_tokens_list[i]
+                        # Fix T if not using length_list from file (but we read n_tokens as length_list)
+                        # PROBLEM: Metadata 'n_tokens' might be wrong (e.g. 363) while actual loaded tokens are few (e.g. 29).
+                        # FIX: Always trust the actual data length.
+                        T = len(vid_tokens)
+                        
+                        video_tensor = torch.tensor(vid_tokens, dtype=torch.long)
+                        # Dummy KPS for compatibility (T, 1)
+                        kps_tensor = torch.zeros((T, 1), dtype=torch.float32)
+                        
+                        # --- Yield Immediately to Skip Continuous Logic ---
+                        yield {
+                            "keypoints": kps_tensor,
+                            "video_tokens": video_tensor,
+                            "is_tokenized": True,
+                            "target_keypoints": torch.zeros(1),
+                            "mask": torch.zeros(T, dtype=torch.float32),
+                            "text": tokenizer.decode(token_ids) if hasattr(tokenizer, 'decode') and token_ids else target_text,
+                            "token_ids": torch.tensor(token_ids, dtype=torch.long),
+                            "length": torch.tensor(T, dtype=torch.long)
+                        }
                         continue
                         
-                    start = kp_offsets[i]
-                    end = kp_offsets[i+1]
-                    kps_flat = kp_values[start:end]
+                    else:
+                        # --- Is Continuous Path (Legacy Logic) ---
+                        kps_tensor = torch.zeros((1, 1)) # Default Dummy (unused)
+                        video_tensor = torch.zeros(1) # Default Dummy (unused)
+                        
+                        # --- 3. CTC Validity Check ---
+                        # Uses TARGET TOKENS (Gloss or English)
+                        downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
+                        effective_frames = T // downsampling_factor
+                        
+                        if effective_frames < len(token_ids):
+                            continue
+                            
+                        start = kp_offsets[i]
+                        end = kp_offsets[i+1]
+                        kps_flat = kp_values[start:end]
                     
                     kps = None
                     
@@ -372,68 +438,75 @@ class ASLDataset(IterableDataset):
                             continue
                         
                     # --- MAE Masking Logic ---
-                    kps_tensor = torch.from_numpy(kps.copy()).float()
-                    target_tensor = kps_tensor.clone()
-                    mask_tensor = torch.zeros(T, dtype=torch.float32)
-                    
-                    if masking_ratio > 0:
-                        independent = self.config.get('data', {}).get('independent_masking', False)
+                    if not is_tokenized:
+                        kps_tensor = torch.from_numpy(kps.copy()).float()
+                        target_tensor = kps_tensor.clone()
+                        mask_tensor = torch.zeros(T, dtype=torch.float32)
                         
-                        if independent:
-                            # User Request: Mask components independently
-                            # Indices based on shift_gcn.py
-                            groups = {
-                                'pose': list(range(0, 8)),
-                                'face': list(range(8, 44)),
-                                'left_hand': list(range(44, 65)),
-                                'right_hand': list(range(65, 86))
-                            }
+                        if masking_ratio > 0:
+                            independent = self.config.get('data', {}).get('independent_masking', False)
                             
-                            # We must reshape to (T, 86, C) to mask specific nodes
-                            # Current kps is (T, 602). We know 602 = 86 * 7.
-                            try:
-                                kps_reshaped = kps_tensor.view(T, 86, 7)
-                                target_reshaped = target_tensor.view(T, 86, 7).clone()
+                            if independent:
+                                # User Request: Mask components independently
+                                # Indices based on shift_gcn.py
+                                groups = {
+                                    'pose': list(range(0, 8)),
+                                    'face': list(range(8, 44)),
+                                    'left_hand': list(range(44, 65)),
+                                    'right_hand': list(range(65, 86))
+                                }
                                 
-                                for name, indices in groups.items():
-                                    num_masked = int(T * masking_ratio)
-                                    if num_masked > 0:
-                                        chunk_size = 10
-                                        num_chunks = int(num_masked / chunk_size) + 1
-                                        
-                                        for _ in range(num_chunks):
-                                            start = random.randint(0, max(0, T - chunk_size))
-                                            # Mask only the nodes in this group for this time chunk
-                                            kps_reshaped[start : start + chunk_size, indices, :] = 0.0
-                                            # We don't update global 'mask_tensor' purely because 
-                                            # it implies "frame is useless", but here frame is partially useful.
-                                            # However, for MAE loss, we might need a granular mask.
-                                            # But our MAE loss usually just takes (pred - target) on everything.
-                                            # If we want to compute loss only on masked parts, we need granular mask.
-                                            # Currently 'mask' is (T,).
-                                            # Let's assume loss is unaffected or calculates on everything.
+                                # We must reshape to (T, 86, C) to mask specific nodes
+                                # Current kps is (T, 602). We know 602 = 86 * 7.
+                                try:
+                                    kps_reshaped = kps_tensor.view(T, 86, 7)
+                                    target_reshaped = target_tensor.view(T, 86, 7).clone()
+                                    
+                                    for name, indices in groups.items():
+                                        num_masked = int(T * masking_ratio)
+                                        if num_masked > 0:
+                                            chunk_size = 10
+                                            num_chunks = int(num_masked / chunk_size) + 1
                                             
-                                # Flatten back
-                                kps_tensor = kps_reshaped.view(T, -1)
-                                
-                            except Exception as e:
-                                # Fallback if shape doesn't match 86*7
-                                independent = False
-                                
-                        if not independent:
-                            # Global Frame Masking (Original)
-                            num_masked = int(T * masking_ratio)
-                            if num_masked > 0:
-                                chunk_size = 10
-                                num_chunks = int(num_masked / chunk_size) + 1
-                                
-                                for _ in range(num_chunks):
-                                    start = random.randint(0, max(0, T - chunk_size))
-                                    kps_tensor[start : start + chunk_size] = 0.0
-                                    mask_tensor[start : start + chunk_size] = 1.0
-                            
+                                            for _ in range(num_chunks):
+                                                start = random.randint(0, max(0, T - chunk_size))
+                                                # Mask only the nodes in this group for this time chunk
+                                                kps_reshaped[start : start + chunk_size, indices, :] = 0.0
+                                                # We don't update global 'mask_tensor' purely because 
+                                                # it implies "frame is useless", but here frame is partially useful.
+                                                # However, for MAE loss, we might need a granular mask.
+                                                # But our MAE loss usually just takes (pred - target) on everything.
+                                                # If we want to compute loss only on masked parts, we need granular mask.
+                                                # Currently 'mask' is (T,).
+                                                # Let's assume loss is unaffected or calculates on everything.
+                                                
+                                    # Flatten back
+                                    kps_tensor = kps_reshaped.view(T, -1)
+                                    
+                                except Exception as e:
+                                    # Fallback if shape doesn't match 86*7
+                                    independent = False
+                                    
+                            if not independent:
+                                # Global Frame Masking (Original)
+                                num_masked = int(T * masking_ratio)
+                                if num_masked > 0:
+                                    chunk_size = 10
+                                    num_chunks = int(num_masked / chunk_size) + 1
+                                    
+                                    for _ in range(num_chunks):
+                                        start = random.randint(0, max(0, T - chunk_size))
+                                        kps_tensor[start : start + chunk_size] = 0.0
+                                        mask_tensor[start : start + chunk_size] = 1.0
+                    else:
+                        # Tokenized Masking? (Not implemented)
+                        mask_tensor = torch.zeros(T, dtype=torch.float32)
+                        target_tensor = torch.zeros(1)
+
                     yield {
                         "keypoints": kps_tensor,
+                        "video_tokens": video_tensor,
+                        "is_tokenized": is_tokenized,
                         "target_keypoints": target_tensor,
                         "mask": mask_tensor,
                         "text": tokenizer.decode(token_ids) if hasattr(tokenizer, 'decode') and token_ids else target_text,
@@ -513,11 +586,25 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     max_len = lengths[0]
     
     batch_size = len(batch)
-    features_dim = batch[0]['keypoints'].shape[1]
     
+    # Safe feature dim extraction
+    if batch[0]['keypoints'].ndim > 1:
+        features_dim = batch[0]['keypoints'].shape[1]
+    else:
+        features_dim = 1 # Dummy dim to prevent crash, since kps is dummy anyway
+        
     padded_kps = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
     padded_targets = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
     padded_masks = torch.zeros(batch_size, max_len, dtype=torch.float32)
+    
+    # Pad Video Tokens (New)
+    # Determine max len for VIDEO tokens
+    # Note: 'length' is already the length of video tokens if tokenized=True
+    # But currently 'length' tensor is used.
+    # We need a padded tensor for video_tokens.
+    # Use DEFAULT_TOKEN_PAD_VAL (defined at module level)
+    padded_video_tokens = torch.full((batch_size, max_len), DEFAULT_TOKEN_PAD_VAL, dtype=torch.long)
+    
     texts = []
     
     # Pad tokens
@@ -538,10 +625,19 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
         mask = item.get('mask')
         len_i = item['length']
         
-        padded_kps[i, :len_i, :] = kps
-        padded_targets[i, :len_i, :] = target
+        # Check if dummy
+        if kps.numel() > 1:
+            padded_kps[i, :len_i, :] = kps
+            padded_targets[i, :len_i, :] = target
+            
         if mask is not None:
-            padded_masks[i, :len_i] = mask
+             padded_masks[i, :len_i] = mask
+
+        # Video Tokens
+        vid_tokens = item.get('video_tokens', None)
+        if vid_tokens is not None and vid_tokens.numel() > 1:
+            # item[length] is length of tokens in this case
+            padded_video_tokens[i, :len_i] = vid_tokens
             
         texts.append(item['text'])
         
@@ -550,6 +646,7 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
         
     return {
         "keypoints": padded_kps,
+        "video_tokens": padded_video_tokens, # New Input
         "target_keypoints": padded_targets,
         "mask": padded_masks,
         "lengths": lengths,
@@ -631,11 +728,16 @@ class ASLDataProvider(BaseDataProvider):
                 else:
                     # Use full dim from manifest if not already correctly set, or just reinforce it
                     if 'model' not in config: config['model'] = {}
-                    # Only override if it differs or if we want to ensure manifest truth
-                    if config['model'].get('input_dim') != self.manifest.get('input_dim'):
-                         logger.info(f"Auto-Config: Set Input Dim to {self.manifest.get('input_dim')} from manifest.")
-                         config['model']['input_dim'] = self.manifest.get('input_dim')
-                         
+                    
+                    # Prevent overwriting with None if manifest is missing input_dim (e.g. tokenized dataset)
+                    manifest_input_dim = self.manifest.get('input_dim')
+                    
+                    if manifest_input_dim is not None:
+                        # Only override if it differs
+                        if config['model'].get('input_dim') != manifest_input_dim:
+                             logger.info(f"Auto-Config: Set Input Dim to {manifest_input_dim} from manifest.")
+                             config['model']['input_dim'] = manifest_input_dim
+                          
                 # Check for New Feature Selection Config
                 use_features = config.get('data', {}).get('use_features', None)
                 if use_features and 'feature_structure' in self.manifest:

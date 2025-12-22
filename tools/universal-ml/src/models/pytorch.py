@@ -77,6 +77,24 @@ class PyTorchAdapter(BaseModelAdapter):
              self.clip_tokenizer = DistilBertTokenizer.from_pretrained('distilbert-base-uncased')
              
         # Initialize Model
+        # Check input type for Tokenized Data
+        self.input_type = config.get('model', {}).get('input_type', 'continuous') # 'continuous' or 'tokens'
+        
+        self.src_embedding = None
+        if self.input_type == 'tokens':
+             # Defaults from tokenizer script
+             kmeans_k = config.get('model', {}).get('kmeans_k', 2048)
+             embedding_dim = config.get('model', {}).get('input_dim', 64) # Should match model's expected dimension
+             
+             # Embedding Vocab: [0..K-1] + [PAD=K]
+             # If using K=2048, tokens are 0..2047. Pad is 2048.
+             self.token_pad_idx = kmeans_k 
+             vocab_size = kmeans_k + 1
+             
+             self.src_embedding = nn.Embedding(num_embeddings=vocab_size, embedding_dim=embedding_dim, padding_idx=self.token_pad_idx)
+             self.src_embedding.to(device) # Move to device!
+             print(f"🧩 Input Type: TOKENS. Initialized Embedding Layer (Vocab={vocab_size}, Dim={embedding_dim}, Pad={self.token_pad_idx})")
+             
         self.model = self._init_model(config)
         self.model.to(device)
         
@@ -195,6 +213,27 @@ class PyTorchAdapter(BaseModelAdapter):
         
         kps = batch['keypoints'].to(self.device)
         lengths = batch['lengths'].to(self.device)
+        
+        # --- Handle Tokenized Input ---
+        video_tokens = batch.get('video_tokens')
+        if video_tokens is not None:
+             video_tokens = video_tokens.to(self.device)
+             
+        # Check if we should use tokens
+        if self.input_type == 'tokens':
+             if video_tokens is None or video_tokens.numel() <= 1:
+                  # Fallback or Error if expected but not found?
+                  # For mixed training, might continue? But for now assume consistent.
+                  pass
+             else:
+                  # Embed Tokens -> (B, T, D)
+                  # Replace 'kps' with embedded tokens
+                  kps = self.src_embedding(video_tokens)
+                  # 'lengths' should already be correct for tokens from dataset
+                  
+                  # Disable CTC for this batch/mode if tokenized
+                  # (Already handled by config generally, but explicit override is safe)
+                  pass
         
         if self.mode == 'pretrain':
             targets = batch['target_keypoints'].to(self.device)
@@ -459,6 +498,17 @@ class PyTorchAdapter(BaseModelAdapter):
         
         kps = batch['keypoints'].to(self.device)
         lengths = batch['lengths'].to(self.device)
+        
+        # --- Handle Tokenized Input ---
+        video_tokens = batch.get('video_tokens')
+        if video_tokens is not None:
+             video_tokens = video_tokens.to(self.device)
+             
+        # Check if we should use tokens
+        if self.input_type == 'tokens':
+             if video_tokens is not None and video_tokens.numel() > 1:
+                  # Embed Tokens -> (B, T, D)
+                  kps = self.src_embedding(video_tokens)
         
         metrics = {}
         
@@ -835,6 +885,18 @@ class PyTorchAdapter(BaseModelAdapter):
         # Handle input_dim default if missing (backward compatibility)
         if 'input_dim' not in model_config:
             model_config['input_dim'] = 602
+
+        # Remove Adapter-Specific Args
+        for k in ['input_type', 'kmeans_k']: 
+            # Note: input_dim MIGHT be needed by model (e.g. TCN/Conformer input projection). 
+            # If input_type is 'tokens', the model actually sees 'embedding_dim' sized inputs.
+            # But usually 'input_dim' config key IS the embedding dim if we set it so.
+            # However, if 'input_type' is tokens, the Adapter handles embedding, so the Model sees (B, T, D=64).
+            # The Model needs to know input_dim=64.
+            # config['model']['input_dim'] should be set to 64 in sweep.
+            # So we KEEP input_dim.
+            # We REMOVE input_type and kmeans_k.
+            model_config.pop(k, None)
 
         # New: Architecture Mode (CTC vs Seq2Seq)
         self.architecture = model_config.pop('architecture', 'ctc')

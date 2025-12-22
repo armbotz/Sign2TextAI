@@ -1,0 +1,143 @@
+sweep:
+  name: "decoder_tokenized_experiments"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=400"  # Tokens are strided, sequences are shorter
+    - "data.masking_ratio=0.0"
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    - "training.ctc_weight=0.0" # DISABLE CTC
+    - "training.label_smoothing=0.1"
+    - "training.token_masking_prob=0.1"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "model.input_type=tokens" # Triggers Embedding Layer
+    - "model.kmeans_k=2048"
+    - "model.input_dim=64" # PCA Dimension (embedding dim)
+    
+    # Standard Training Params
+    - "data.batch_size=64"
+    - "trainer.epochs=200"
+    - "trainer.patience=35"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=3"
+    - "model.pretrained_run_id=null"
+    - "training.freeze_encoder_epochs=0"
+
+  experiments:
+    # 1. Baseline Tokenized (Conformer Small)
+    - name: "Tokens_Conformer_S"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # 2. Baseline Tokenized (Transformer Small)
+    - name: "Tokens_Transformer_S"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # 3. Larger Conformer
+    - name: "Tokens_Conformer_Base"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=512"
+        - "model.nhead=8"
+        - "training.lr=0.0003"
+
+    # --- NEW EXPERIMENTS (Overnight Sweep) ---
+
+    # 4. Tiny/XS Variants (Fastest, Baseline for minimum capacity)
+    - name: "Tokens_Conformer_XS"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.nhead=4"
+        - "training.lr=0.001" 
+
+    - name: "Tokens_Transformer_XS"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.nhead=4"
+        - "training.lr=0.001"
+
+    # 5. Medium Variants (Intermediate between Small 256 and Base 512)
+    - name: "Tokens_Conformer_Medium"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=384"
+        - "model.nhead=6" 
+        - "training.lr=0.0005"
+
+    - name: "Tokens_Transformer_Medium"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=384"
+        - "model.nhead=6"
+        - "training.lr=0.0005"
+
+    # 6. Deep Variants (Small Width, High Depth)
+    - name: "Tokens_Conformer_Deep256"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=12"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    - name: "Tokens_Transformer_Deep256"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=12"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # 7. Low-VRAM Large (Deeper Base)
+    - name: "Tokens_Conformer_Large"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=10"
+        - "model.hidden_dim=512"
+        - "model.nhead=8"
+        - "training.lr=0.0003"
+
+    - name: "Tokens_Transformer_Large"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=10"
+        - "model.hidden_dim=512"
+        - "model.nhead=8"
+        - "training.lr=0.0003"
+
+    # 8. Wide Variants (Safe testing of 768 dim, since VRAM < 1GB for 256)
+    - name: "Tokens_Conformer_Wide"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=768"
+        - "model.nhead=8"
+        - "training.lr=0.0002" 
+
+    - name: "Tokens_Conformer_XL"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=8"
+        - "model.hidden_dim=768"
+        - "model.nhead=8"
+        - "training.lr=0.0002"
