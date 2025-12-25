@@ -1,0 +1,73 @@
+sweep:
+  name: "decoder_tokenized_k_experiments"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.use_features=['landmarks','geometry']"
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=400" 
+    - "data.masking_ratio=0.0" # No masking for tokens
+    - "model.input_type=tokens" # Activates Embedding Layer
+    - "model.input_dim=256"     # Embedding Dimension (matches model hidden dim)
+    
+    # --- TRAINING ---
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    - "training.ctc_weight=0.0" # DISABLE CTC
+    - "training.label_smoothing=0.1"
+    
+    # Standard Training Params
+    - "data.batch_size=64"
+    - "trainer.epochs=200"
+    - "trainer.patience=10"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=5"
+    - "model.pretrained_run_id=null"
+    - "training.freeze_encoder_epochs=0"
+    - "training.amp=false"
+
+    # increase number of epochs before swtiching to val, that is epoch =cur epoch * this number
+    - "trainer.repeat_train_loader=3" # Repeat loader 10x per epoch
+    - "training.weight_decay=0.0"          # Disable Standard Decay
+    # - "training.custom_weight_regularization=0.001" # Enable Range Penalty (0.1-0.9)
+
+  experiments:
+    # --- K=128 ---
+    - name: "Tokens_K128_Conformer_Small"
+      overrides:
+        - "model.kmeans_k=128"      # Selects 'token_ids_128' column
+        - "model.vocab_size=129"    # K + 1 (for padding)
+        
+        # Standardized Model (Small)
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # --- K=256 ---
+    - name: "Tokens_K256_Conformer_Small"
+      overrides:
+        - "model.kmeans_k=256"      # Selects 'token_ids_256' column
+        - "model.vocab_size=257"
+        
+        # Standardized Model (Small)
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # --- K=512 ---
+    - name: "Tokens_K512_Conformer_Small"
+      overrides:
+        - "model.kmeans_k=512"      # Selects 'token_ids_512' column
+        - "model.vocab_size=513"
+        
+        # Standardized Model (Small)
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"

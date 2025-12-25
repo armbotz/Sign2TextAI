@@ -1,5 +1,5 @@
 import argparse
-from tokenizers import Tokenizer
+from tokenizers import Tokenizer, decoders
 from tokenizers.models import BPE, WordLevel
 from tokenizers.trainers import BpeTrainer, WordLevelTrainer
 from tokenizers.pre_tokenizers import Whitespace
@@ -27,7 +27,17 @@ def normalize_text(text, is_gloss=False):
     else:
         # English Mode (Legacy)
         text = text.lower()
+        
+        # specific replacements for fractions/weird chars if known
+        text = text.replace("½", "1/2").replace("¾", "3/4")
+        
         # Remove everything that is not a word char, whitespace, period, or apostrophe
+        # \w includes numbers and underscores. We want to be strict? 
+        # Actually \w is fine (a-z0-9_). 
+        # But let's explicitly strip accented chars by encoding/decoding or strict regex
+        import unicodedata
+        text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('utf-8')
+        
         text = re.sub(r"[^\w\s.']", '', text)
         return text
 
@@ -79,13 +89,15 @@ def main():
     else:
         # Default: BPE
         print("Using BPE Model (English Subwords)")
-        tokenizer = Tokenizer(BPE(unk_token="[UNK]"))
+        tokenizer = Tokenizer(BPE(unk_token="[UNK]", end_of_word_suffix="</w>"))
         tokenizer.pre_tokenizer = Whitespace()
+        tokenizer.decoder = decoders.BPEDecoder(suffix="</w>")
         
         trainer = BpeTrainer(
             vocab_size=args.vocab_size, 
             min_frequency=2,
             special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"],
+            end_of_word_suffix="</w>",
             show_progress=True
         )
     

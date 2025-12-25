@@ -21,7 +21,7 @@ class NormalizationProcessor(BaseProcessor):
         """
         Normalizes keypoints.
         Input: data['keypoints'] (T, N, 4) -> (x, y, z, c)
-        Output: data['coords_2d'] (T, N, 2), data['confidence'] (T, N)
+        Output: data['coords_2d'] (T, N, 2) or (T, N, 3) if 3D reserved
         """
         if 'keypoints' not in data:
             return data
@@ -32,6 +32,19 @@ class NormalizationProcessor(BaseProcessor):
         # Split Coords and Confidence
         coords_3d = keypoints[:, :, :3]
         confidence = keypoints[:, :, 3]
+        
+        # 0. Minimal 3D Normalization (User Request)
+        if self.method == 'simple_3d':
+            # Center on Neck, Keep Z, No Rotation/Scale
+            l_shoulder = coords_3d[:, self.l_shoulder_idx, :]
+            r_shoulder = coords_3d[:, self.r_shoulder_idx, :]
+            
+            neck = (l_shoulder + r_shoulder) / 2.0
+            centered = coords_3d - neck[:, np.newaxis, :]
+            
+            data['coords_2d'] = centered.astype(np.float32) # Actually 3D
+            data['confidence'] = confidence.astype(np.float32)
+            return data
         
         # 1. Center on Neck
         l_shoulder = coords_3d[:, self.l_shoulder_idx, :]

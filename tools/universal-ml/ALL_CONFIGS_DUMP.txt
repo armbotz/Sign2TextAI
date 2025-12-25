@@ -1,0 +1,4645 @@
+================================================================================
+FILE: architecture_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\architecture_sweep.yaml
+================================================================================
+
+sweep:
+  name: "architecture_search_v2"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. TCN (X, Y, Confidence) ---
+    # # Reducing input to force learning motion instead of derived velocities
+    # - name: "tcn_xyc_reduced"
+    #   overrides:
+    #     - "model.type=tcn"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=4"
+    #     - "model.dropout=0.3"
+    #     - "training.lr=0.0005"
+    #     - "training.weight_decay=0.001"
+    #     - "data.used_channels=[0, 1, 6]" # Only X, Y, Conf
+
+    # --- 2. ST-GCN (Full) ---
+    # Leveraging graph structure on full data (Velocities included)
+    - name: "gcn_full"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=256" # GCN maps channels, layers define depth
+        - "model.dropout=0.2"
+        - "training.lr=0.0005"
+        - "training.weight_decay=0.001"
+        - "data.used_channels=null" # Use all 7 channels (X,Y,Z,VX,VY,VZ,C)
+        - "data.batch_size=4"
+        - "trainer.accumulate_grad_batches=8"
+
+
+================================================================================
+FILE: architecture_sweep_old_save.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\architecture_sweep_old_save.yaml
+================================================================================
+
+sweep:
+  name: "architecture_search_v2"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # --- TCN (Baseline) ---
+    - name: "tcn_baseline"
+      resume_id: 8
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+        - "training.lr=0.0005"
+        - "training.weight_decay=0.001"
+
+    # # --- LSTM ---
+    # - name: "lstm_baseline"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"  # options are "best", "last", "interrupted"
+    #   overrides:
+    #     - "model.type=lstm"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=3"
+    #     - "training.lr=0.001"
+
+
+    # # --- Transformer ---
+    # - name: "transformer_baseline"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=transformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "model.dropout=0.3"
+    #     - "training.lr=0.0005"
+    #     - "training.weight_decay=0.001"
+
+
+    # # --- GRU ---
+    # - name: "gru_baseline"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"  
+    #   overrides:
+    #     - "model.type=gru"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=3"
+    #     - "training.lr=0.001"                
+    #     - "model.dropout=0.3"
+    #     - "training.weight_decay=0.001"
+
+
+    # - name: "conformer_baseline"
+    #   resume_id: 2
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0005"
+
+
+================================================================================
+FILE: asl_base.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\asl_base.yaml
+================================================================================
+
+trainer:
+  epochs: 80
+  debug: false
+  lr: 0.0001
+  log_dir: "tools/universal-ml/reports/runs"
+  accumulate_grad_batches: 1 # Batch 32 is sufficient, no need to accumulate to 128
+  early_stopping: true
+  patience: 40
+
+data:
+  type: asl
+  root: "data"
+  split: train
+  batch_size: 32 # Safe for VRAM
+  num_workers: 4
+  max_frames: 500
+  persistent_workers: True
+  prefetch_factor: 4
+  masking_ratio: 0.15 # Chunk Masking (15%)
+
+model:
+  type: tcn
+  input_dim: 602
+  num_classes: 8000
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.1
+
+training:
+  mode: finetune
+  amp: true # enable AMP by default
+  weight_decay: 0.0001
+  scheduler: one_cycle # Options: one_cycle, plateau
+  #anti_blank_weight: 0.05 # Penalize confidence in Blank token to prevent "Safety Valley"
+
+
+================================================================================
+FILE: asl_finetune.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\asl_finetune.yaml
+================================================================================
+
+experiment_name: "asl_finetune"
+
+
+trainer:
+  epochs: 150
+  lr: 0.0001 # Lowered for stability
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+  accumulate_grad_batches: 4
+  early_stopping: true
+  patience: 30
+  overfit_batch: false # Disabled for full training
+
+data:
+  type: asl
+  root: data
+  batch_size: 2 # Reverted to 2 to prevent OOM
+  num_workers: 4
+  masking_ratio: 0.15 # Chunk Masking (15%) for regularization
+  max_frames: 500
+
+model:
+  type: asl_translator
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.1
+  downsampling_factor: 1 # Set to 1 because we disabled SqueezeFormer stride. Set to 2 if using stride 2.
+  # Path to the BEST pre-trained model from the LATEST run
+  pretrained_checkpoint: "tools/universal-ml/reports/runs/asl_pretrain_asl_translator_pretrain_20251201-212648/models/best_model.ckpt"
+
+training:
+  mode: finetune
+  amp: false # Keep disabled for stability
+  weight_decay: 0.0001
+  scheduler: one_cycle
+  zero_infinity: true # Enabled to prevent NaN from rare bad batches
+  anti_blank_weight: 0.05 # Start small. Penalize confidence in Blank token. 
+
+
+================================================================================
+FILE: asl_pretrain.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\asl_pretrain.yaml
+================================================================================
+
+experiment_name: "asl_pretrain"
+
+trainer:
+  epochs: 200
+  lr: 0.0001 
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+  accumulate_grad_batches: 4 # Effective Batch Size = 8
+  early_stopping: true
+  patience: 50
+
+data:
+  type: asl
+  root: data
+  batch_size: 2
+  num_workers: 4
+  masking_ratio: 0.75 # 75% Masking (Standard for MAE)
+  max_frames: 500 # Filter out outlier sequences
+
+model:
+  type: asl_translator
+  input_dim: 602 
+  hidden_dim: 256
+  num_layers: 4
+  dropout: 0.2
+
+training:
+  mode: pretrain 
+  amp: false
+  scheduler: plateau
+  weight_decay: 0.05 # Strong regularization for overfitting
+
+
+================================================================================
+FILE: clip_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\clip_sweep.yaml
+================================================================================
+
+sweep:
+  name: "signclip_baseline"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  
+  experiments:
+    # --- 1. SignCLIP Base (ARCHIVED - Overfit) ---
+    # - name: "signclip_base"
+    #   overrides:
+    #     - "model.architecture=clip" 
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=64" 
+    #     - "trainer.epochs=80"
+    #     - "training.scheduler=one_cycle" 
+
+    # --- 2. SignCLIP Tiny (L2 H128) ---
+    # Smaller, Less Layers. Forced generalization by bottleneck.
+    - name: "signclip_tiny"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256" # [SAME]
+        - "model.num_layers=2"   # [CHANGED] Less Layers
+        - "model.nhead=4"
+        - "training.lr=0.0001"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=64"
+        - "trainer.epochs=80"
+        - "training.scheduler=one_cycle"
+
+    # --- 3. SignCLIP Narrow (L4 H128) ---
+    # Same depth, but reduced width.
+    - name: "signclip_narrow"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=128" # [CHANGED] Smaller Width
+        - "model.num_layers=4"   # [SAME]
+        - "model.nhead=4"
+        - "training.lr=0.0001"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=64"
+        - "trainer.epochs=80"
+        - "training.scheduler=one_cycle"
+
+    # --- 4. SignCLIP Reg (L4 H256 HighDropout) ---
+    # Base model + Aggressive Regularization
+    - name: "signclip_reg"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.3"         # [CHANGED] High Dropout
+        - "training.weight_decay=0.05" # [CHANGED] High Decay
+        - "training.lr=0.0001"
+        - "data.batch_size=64"
+        - "trainer.epochs=80"
+        - "training.scheduler=one_cycle"
+
+
+================================================================================
+FILE: clip_sweep_aug.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\clip_sweep_aug.yaml
+================================================================================
+
+sweep:
+  name: "signclip_overnight_sweep"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  
+  experiments:
+    # # --- Experiment A: Deep & Narrow (Candidate) ---
+    # # L4 H128. Complex temporal, but forced bottleneck.
+    # - name: "signclip_A_narrow"
+    #   overrides:
+    #     - "model.architecture=clip"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=32"
+    #     - "trainer.epochs=80"
+    #     - "data.aug_noise_sigma=0.01"
+    #     - "data.aug_time_scale=0.15"
+
+    # # --- Experiment B: Standard & Shallow (Challenger) ---
+    # # L2 H256. Raw width capacity, less temporal depth.
+    # - name: "signclip_B_shallow"
+    #   overrides:
+    #     - "model.architecture=clip"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=64"
+    #     - "trainer.epochs=80"
+    #     - "data.aug_noise_sigma=0.01"
+    #     - "data.aug_time_scale=0.15"
+
+    # --- Experiment C: Deep & Standard (Previous Overfitter) ---
+    # L4 H256. Can augmentations save it?
+    - name: "signclip_C_standard"
+      resume_id: 2
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "training.lr=0.0001"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=32"
+        - "trainer.epochs=80"
+        - "data.aug_noise_sigma=0.01"
+        - "data.aug_time_scale=0.15"
+
+    # # --- Experiment D: Deep & Tiny (Compression) ---
+    # # L4 H96. Extreme bottlenecking to force semantic density.
+    # - name: "signclip_D_tiny"
+    #   overrides:
+    #     - "model.architecture=clip"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=96" # Very Narrow
+    #     - "model.num_layers=4"
+    #     - "model.nhead=4"
+    #     - "training.lr=0.0001"
+    #     - "training.weight_decay=0.01"
+    #     - "data.batch_size=64"
+    #     - "trainer.epochs=80"
+    #     - "data.aug_noise_sigma=0.01"
+    #     - "data.aug_time_scale=0.15"
+
+    # --- Experiment E: Wide & Regularized (Safety Net) ---
+    # L4 H256. If C fails, this adds handcuffs (Dropout).
+    - name: "signclip_E_reg"
+      overrides:
+        - "model.architecture=clip"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.3"          # 3x Standard Dropout
+        - "training.weight_decay=0.05" # 5x Standard Decay
+        - "training.lr=0.0001"
+        - "data.batch_size=32"
+        - "trainer.epochs=80"
+        - "data.aug_noise_sigma=0.01"
+        - "data.aug_time_scale=0.15"
+
+
+================================================================================
+FILE: comfortable_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\comfortable_sweep.yaml
+================================================================================
+
+sweep:
+  name: "comfortable_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # --- 1. Conformer Baseline (The Winner) ---
+    - name: "conformer_baseline"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.batch_size=32"
+
+    # --- 2. Conformer Deep (More Capacity) ---
+    - name: "conformer_deep"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "data.batch_size=32" # Might feel OOM pressure, but safer than wide
+
+    # --- 3. Conformer Wide (More Features) ---
+    - name: "conformer_wide"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=512"
+        - "model.num_layers=2"
+        - "model.nhead=8" # Increased heads to match width
+        - "data.batch_size=16" # Reduced batch for wide model safety
+
+    # --- 4. Conformer MultiHead (Better Attention) ---
+    - name: "conformer_heads"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=8"
+        - "data.batch_size=32"
+
+    # --- 5. GCN Heavy (The Big Test) ---
+    # As requested: Batch 4 + Accum 8 = Effective Batch 32
+    - name: "gcn_heavy"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=4"
+        - "trainer.accumulate_grad_batches=8"    
+
+
+================================================================================
+FILE: component_fusion_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\component_fusion_sweep.yaml
+================================================================================
+
+sweep:
+  name: "component_fusion_sweep_v2"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.root=data/processed_data_component_tokens"
+    - "data.max_frames=200"
+    - "data.masking_ratio=0.0" 
+    
+    # --- MODEL ARCHITECTURE ---
+    - "model.type='conformer'"
+    - "model.input_type='tokens'"
+    
+    # --- COMPONENT CONFIGURATION ---
+    - "model.components.hands.k_values=[64, 256, 1024]"
+    - "model.components.face.k_values=[64, 256]"
+    - "model.components.pose.k_values=[32, 128]"
+    
+    - "model.token_embed_dim=64" 
+    
+    # Base Params (Starting Point)
+    - "model.input_dim=256"      
+    - "model.num_layers=4"       
+    - "model.hidden_dim=256"     
+    - "model.decoder_layers=2"   
+    - "model.nhead=4"
+    
+    # --- TRAINING configuration ---
+    - "data.batch_size=128"        
+    - "trainer.accumulate_grad_batches=1"
+    - "training.amp=true"
+    - "trainer.repeat_train_loader=3" 
+    - "training.weight_decay=0.001"      
+    
+    # Seq2Seq Mode
+    - "training.ctc_weight=0.0" 
+    - "model.architecture='seq2seq'" 
+    
+    # Standard Training Params
+    - "trainer.epochs=150" # Reduced slightly as overfitting was early
+    - "trainer.patience=15"
+    - "training.freeze_encoder_epochs=0"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=5"
+    
+  experiments:
+    # --- GROUP A: Smaller Models (Combat Overfitting via Capacity) ---
+    
+    # 1. Tiny Model (128 Dim)
+    - name: "S6_Exp1_Tiny"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.2"
+
+    # 2. Shallow Model (2 Layers)
+    - name: "S6_Exp2_Shallow"
+      overrides:
+        - "model.num_layers=2"
+        - "model.decoder_layers=1"
+        - "model.dropout=0.2"
+
+    # 3. Micro Model (64 Dim - Very Small)
+    - name: "S6_Exp3_Micro"
+      overrides:
+        - "model.input_dim=64"
+        - "model.hidden_dim=64"
+        - "model.dropout=0.1"
+        
+    # 4. Tiny + Shallow (128 Dim, 2 Layers)
+    - name: "S6_Exp4_TinyShallow"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=2"
+        - "model.dropout=0.2"
+
+    # --- GROUP B: Regularization Heavy (Combat Overfitting via Constraints) ---
+
+    # 5. High Dropout (0.4)
+    - name: "S6_Exp5_Dropout04"
+      overrides:
+        - "model.dropout=0.4"
+        
+    # 6. Very High Dropout (0.5)
+    - name: "S6_Exp6_Dropout05"
+      overrides:
+        - "model.dropout=0.5"
+
+    # 7. High Weight Decay (0.01 -> 0.05)
+    - name: "S6_Exp7_HighWD"
+      overrides:
+        - "training.weight_decay=0.05"
+
+    # 8. High Label Smoothing (0.25)
+    - name: "S6_Exp8_Smooth025"
+      overrides:
+        - "training.label_smoothing=0.25"
+
+    # 9. Input Noise (0.1)
+    - name: "S6_Exp9_InputNoise"
+      overrides:
+        - "data.aug_noise_sigma=0.1"
+
+    # --- GROUP C: Optimization Tuning ---
+
+    # 10. Low LR (0.0001 - Generic Reg)
+    - name: "S6_Exp10_LowLR"
+      overrides:
+        - "training.lr=0.0001"
+        - "training.warmup_epochs=10"
+
+    # 11. Cosine Scheduler
+    - name: "S6_Exp11_Cosine"
+      overrides:
+        - "training.scheduler='cosine'"
+
+    # 12. Scheduler Aggressive (Factor 0.5)
+    - name: "S6_Exp12_AggressiveSched"
+      overrides:
+        - "training.scheduler_factor=0.5"
+        - "training.scheduler_patience=3"
+
+    # --- GROUP D: Regularization Combos (The "Kitchen Sinks") ---
+
+    # 13. Reg Combo 1 (Drop 0.3 + WD 0.02)
+    - name: "S6_Exp13_RegCombo1"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.02"
+
+    # 14. Reg Combo 2 (Drop 0.4 + Smooth 0.2)
+    - name: "S6_Exp14_RegCombo2"
+      overrides:
+        - "model.dropout=0.4"
+        - "training.label_smoothing=0.2"
+
+    # 15. The "Anti-Overfit" Special (Small + Reg)
+    - name: "S6_Exp15_AntiOverfit_Tiny"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.01"
+
+    # 16. Augmentation Focused
+    - name: "S6_Exp16_AugFocused"
+      overrides:
+        - "data.aug_noise_sigma=0.05"
+        - "data.aug_time_scale=0.3"
+        - "model.dropout=0.2"
+
+    # --- GROUP E: Architecture Variations (Small-Medium) ---
+
+    # 17. Thin & Deep (4L, 128D)
+    - name: "S6_Exp17_ThinDeep"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=4"
+        
+    # 18. Wide & Shallow (2L, 384D)
+    - name: "S6_Exp18_WideShallow"
+      overrides:
+        - "model.input_dim=384"
+        - "model.hidden_dim=384"
+        - "model.num_layers=2"
+        - "model.dropout=0.3"
+
+    # 19. Encoder Heavy Small (6 Enc, 1 Dec, 128D)
+    - name: "S6_Exp19_EncHeavy_Small"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=6"
+        - "model.decoder_layers=1"
+
+    # 20. Decoder Heavy Small (2 Enc, 4 Dec, 128D)
+    - name: "S6_Exp20_DecHeavy_Small"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=2"
+        - "model.decoder_layers=4"
+        
+    # 21. High Heads (8 Heads, 256 Dim)
+    - name: "S6_Exp21_HighHeads"
+      overrides:
+        - "model.nhead=8"
+        - "model.dropout=0.2"
+
+    # 22. Standard + Max Reg (Base size, max reg)
+    - name: "S6_Exp22_BaseMaxReg"
+      overrides:
+        - "model.dropout=0.4"
+        - "training.weight_decay=0.02"
+        - "training.label_smoothing=0.2"
+        - "data.aug_noise_sigma=0.05"
+
+    # --- GROUP F: The "Big" Ones (Testing Hypotheses - Last) ---
+
+    # 23. Deep Model (8 Layers) - Reduced Batch
+    - name: "S6_Exp23_Deep8"
+      overrides:
+        - "model.num_layers=8"
+        - "model.decoder_layers=4"
+        - "data.batch_size=64"
+        - "model.dropout=0.3" # Higher dropout for deep
+
+    # 24. Wide Model (512 Dim) - Reduced Batch
+    - name: "S6_Exp24_Wide512"
+      overrides:
+        - "model.input_dim=512"
+        - "model.hidden_dim=512"
+        - "data.batch_size=64"
+        - "model.dropout=0.3"
+
+    # 25. The Final Test (Deep & Wide Balanced)
+    - name: "S6_Exp25_DeepWide_Bal"
+      overrides:
+        - "model.num_layers=6"
+        - "model.input_dim=384"
+        - "model.hidden_dim=384"
+        - "data.batch_size=64"
+        - "model.dropout=0.3"
+
+
+================================================================================
+FILE: decoder_final_masked_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_final_masked_sweep.yaml
+================================================================================
+
+sweep:
+  name: "4_final_indep_masking"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # MODEL A: S3_Patient Base
+      # ==============================================================================
+
+      # 1. Schedule Masking
+      - name: "A_S3_Masking"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          # New: Independent Masking
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.ctc_weight=0.2"
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # 2. Schedule CTC
+      - name: "A_S3_CTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.token_masking_prob=0.15"
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # 3. Schedule Both
+      - name: "A_S3_Both"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # ==============================================================================
+      # MODEL B: S1_Baseline Base
+      # ==============================================================================
+
+      # 4. Schedule Masking
+      - name: "B_S1_Masking"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.ctc_weight=0.2"
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # 5. Schedule CTC
+      - name: "B_S1_CTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.token_masking_prob=0.15"
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # 6. Schedule Both
+      - name: "B_S1_Both"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # ==============================================================================
+      # TEST 7: Agent's Choice (S3 + AntiBlank)
+      # ==============================================================================
+      - name: "C_S3_AntiBlank"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          - "training.ctc_weight=0.2"
+          - "training.token_masking_prob=0.15"
+          - "training.anti_blank_weight=1.0"
+
+
+================================================================================
+FILE: decoder_final_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_final_sweep.yaml
+================================================================================
+
+sweep:
+  name: "3_final_scheduling_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # MODEL A: S3_Patient Base (Best BLEU)
+      # LR=0.0005, Warm=15, Pat=5, Fac=0.8
+      # ==============================================================================
+
+      # 1. Schedule Masking (0.0 -> 0.3)
+      - name: "A_S3_Masking"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.ctc_weight=0.2" # Constant
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # 2. Schedule CTC (0.5 -> 0.0) - Align then Refine
+      - name: "A_S3_CTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.token_masking_prob=0.15" # Constant Base
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # 3. Schedule Both
+      - name: "A_S3_Both"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # ==============================================================================
+      # MODEL B: S1_Baseline (Diverse Option)
+      # LR=0.001, Warm=8, Pat=3, Fac=0.5
+      # ==============================================================================
+
+      # 4. Schedule Masking
+      - name: "B_S1_Masking"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "training.ctc_weight=0.2"
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # 5. Schedule CTC
+      - name: "B_S1_CTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "training.token_masking_prob=0.15"
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # 6. Schedule Both
+      - name: "B_S1_Both"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.001"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.3"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=30"
+
+      # ==============================================================================
+      # TEST 7: Agent's Choice
+      # S3_Patient + Anti-Blank Penalty
+      # Hypothesis: S3 has high BLEU but high Loss. It might be playing it safe with Blanks.
+      # Forcing it to predict tokens (anti-blank=1.0) might lower loss and improve BLEU further.
+      # ==============================================================================
+      - name: "C_S3_AntiBlank"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          - "training.ctc_weight=0.2"
+          - "training.token_masking_prob=0.15"
+          - "training.anti_blank_weight=1.0" # Penalty for predicting Blank
+
+
+================================================================================
+FILE: decoder_finetune.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_finetune.yaml
+================================================================================
+
+trainer:
+  epochs: 40
+  patience: 15
+  resume_checkpoint_type: "last"
+  log_dir: "tools/universal-ml/reports/runs"
+  limit_train_batches: null
+  accumulate_grad_batches: 1
+  early_stopping: True
+
+data:
+  type: "asl"
+  root: "data"
+  batch_size: 128
+  num_workers: 4
+  persistent_workers: True
+  prefetch_factor: 2
+  max_frames: 500
+  # No masking or noise by default during validation, but train will have it
+  aug_noise_sigma: 0.01
+  aug_time_scale: 0.15
+
+model:
+  architecture: "seq2seq"     # Tells PyTorchAdapter to use Seq2SeqModel
+  type: "conformer"           # Encoder Type
+  
+  # Loading Pretrained Encoder (Dynamic Resolution)
+  pretrained_run_id: "2_signclip_E_reg"
+  pretrained_ckpt_type: "best"
+  
+  # Architecture Params
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4               # Encoder Layers (Must match Pretrained, or be careful)
+  nhead: 4                    # Encoder Heads
+  dropout: 0.1
+  
+  # Decoder Params
+  decoder_layers: 2
+  decoder_heads: 4
+  
+training:
+  mode: "finetune"
+  amp: True
+  lr: 0.0001
+  weight_decay: 0.0001
+  optimizer: "adamw"
+  scheduler: "one_cycle"
+  
+  # Seq2Seq Specifics
+  label_smoothing: 0.1
+  token_masking_prob: 0.15
+  
+  scheduled_sampling: True
+  ss_start_epoch: 5
+  ss_end_epoch: 40
+  ss_min_ratio: 0.5
+  
+  # Freezing
+  # -1 = Never unfreeze (Static Encoder)
+  # >0 = Unfreeze after N epochs
+  freeze_encoder_epochs: 5
+  
+  # Metrics
+  zero_infinity: True
+  anti_blank_weight: 0.0 
+
+
+================================================================================
+FILE: decoder_geometry_s3_24fps_l2_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_l2_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.batch_size=32"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS (500 * 2.4)
+    - "model.num_layers=2"
+    - "mode.decoder_layers=2"
+
+  experiments:
+    # Set 0: Baseline (Landmarks Only) - The Control Test
+    - name: "S3_Patient_Landmarks_24fps"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    - name: "S3_Patient_Geometry_804_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    - name: "S3_Patient_Geometry_Only_24fps"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    - name: "S3_Blind_NoCTC_Geometry_804_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+    - name: "S3_Blind_NoCTC_Geometry_Only_24fps"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=105"
+        - "training.scheduler=nwarmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: decoder_geometry_s3_24fps_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.batch_size=16"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=4"
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS (500 * 2.4)
+
+  experiments:
+    # Set 0: Baseline (Landmarks Only) - The Control Test
+    - name: "S3_Patient_Landmarks_24fps"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    - name: "S3_Patient_Geometry_804_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    - name: "S3_Patient_Geometry_Only_24fps"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    - name: "S3_Blind_NoCTC_Geometry_804_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+    - name: "S3_Blind_NoCTC_Geometry_Only_24fps"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=105"
+        - "training.scheduler=nwarmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: decoder_geometry_s3_24fps_zaxisnonorm_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_zaxisnonorm_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.batch_size=16"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=4"
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS (500 * 2.4)
+
+  experiments:
+    # Set 0: Baseline (Landmarks Only) - The Control Test
+    - name: "S3_Patient_Landmarks_24fps_withzaxis"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    - name: "S3_Patient_Geometry_1147_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    - name: "S3_Patient_Geometry_Only_24fps"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    - name: "S3_Blind_NoCTC_Geometry_1147_24fps"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+    - name: "S3_Blind_NoCTC_Geometry_Only_24fps_withzaxis"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=105"
+        - "training.scheduler=nwarmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: decoder_geometry_s3_24fps_zaxisSCALED_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_zaxisSCALED_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies_SCALED"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root='data/processed_data_scaled'" # Point to Scaled Data
+    - "data.batch_size=16"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=4"
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS (500 * 2.4)
+    - "model.num_layers=2"
+    - "model.nhead=4"
+    - "model.dropout=0.2"
+    - "model.decoder_layers=1"
+    - "training.weight_decay=0.01"
+
+  experiments:
+    # # Set 0: Baseline (Landmarks Only) - The Control Test
+    # - name: "S3_Patient_Landmarks_24fps_withzaxis_SCALED"
+    #   overrides:
+    #     - "data.use_features=['landmarks']"
+    #     - "trainer.epochs=200"
+    #     - "trainer.patience=10"
+    #     - "training.scheduler=warmup_plateau"
+    #     - "training.warmup_epochs=15"
+    #     - "training.scheduler_factor=0.8"
+    #     - "training.scheduler_patience=5"
+    #     - "training.lr=0.0005"
+    #     - "training.ctc_weight=0.2"
+    #     - "model.pretrained_run_id=null"
+    #     - "training.freeze_encoder_epochs=0"
+
+    # # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    # - name: "S3_Patient_Geometry_1147_24fps_SCALED"
+    #   overrides:
+    #     - "data.use_features=['landmarks', 'geometry']"
+    #     - "trainer.epochs=200"
+    #     - "trainer.patience=10"
+    #     - "training.scheduler=warmup_plateau"
+    #     - "training.warmup_epochs=15"
+    #     - "training.scheduler_factor=0.8"
+    #     - "training.scheduler_patience=5"
+    #     - "training.lr=0.0005"
+    #     - "training.ctc_weight=0.2"
+    #     - "model.pretrained_run_id=null"
+    #     - "training.freeze_encoder_epochs=0"
+
+    - name: "S3_Patient_Geometry_Only_24fps_SCALED"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    # - name: "S3_Blind_NoCTC_Geometry_1147_24fps_SCALED"
+    #   overrides:
+    #     - "data.use_features=['landmarks', 'geometry']"
+    #     - "trainer.epochs=200"
+    #     - "trainer.patience=15"
+    #     - "training.scheduler=warmup_plateau"
+    #     - "training.lr=0.0005"
+    #     - "training.warmup_epochs=15"
+    #     - "training.scheduler_factor=0.8"
+    #     - "training.scheduler_patience=5"
+    #     - "training.weight_decay=0.0001"
+    #     - "model.dropout=0.1"
+    #     - "data.masking_ratio=0.15"
+    #     - "data.independent_masking=True"
+    #     - "training.ctc_weight=0.0"
+    #     # Blind Schedule
+    #     - "training.scheduling.token_masking_prob.start=0.9"
+    #     - "training.scheduling.token_masking_prob.end=0.2"
+    #     - "training.scheduling.token_masking_prob.start_epoch=0"
+    #     - "training.scheduling.token_masking_prob.end_epoch=50"
+
+    # - name: "S3_Blind_NoCTC_Geometry_Only_24fps_withzaxis_SCALED"
+    #   overrides:
+    #     - "data.use_features=['geometry']"
+    #     - "trainer.epochs=200"
+    #     - "trainer.patience=105"
+    #     - "training.scheduler=nwarmup_plateau"
+    #     - "training.lr=0.0005"
+    #     - "training.warmup_epochs=15"
+    #     - "training.scheduler_factor=0.8"
+    #     - "training.scheduler_patience=5"
+    #     - "training.weight_decay=0.0001"
+    #     - "model.dropout=0.1"
+    #     - "data.masking_ratio=0.15"
+    #     - "data.independent_masking=True"
+    #     - "training.ctc_weight=0.0"
+    #     # Blind Schedule
+    #     - "training.scheduling.token_masking_prob.start=0.9"
+    #     - "training.scheduling.token_masking_prob.end=0.2"
+    #     - "training.scheduling.token_masking_prob.start_epoch=0"
+    #     - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: decoder_geometry_s3_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_strategies"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.batch_size=32"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+
+  experiments:
+    # Set 0: Baseline (Landmarks Only) - The Control Test
+    - name: "S3_Patient_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    - name: "S3_Patient_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    - name: "S3_Patient_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    - name: "S3_Blind_NoCTC_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+    - name: "S3_Blind_NoCTC_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: decoder_geometry_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_benchmark"
+  # Use the standard scratch base (4 Layer Encoder + 4 Layer Decoder)
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides for Stability & Logic
+  global_overrides:
+    # Training Params
+    - "trainer.epochs=200"
+    - "trainer.patience=15"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.lr=0.0005"
+    
+    # Memory Safety (Avoid OOM with Higher Dim Features)
+    - "data.batch_size=64"
+    - "trainer.accumulate_grad_batches=1" # Effective Batch = 64
+    - "training.amp=true"
+
+  experiments:
+    # 1. Baseline: Landmarks Only (602 dim)
+    - name: "EncDec_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        # Explicitly ensure correct model type if base differs
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.decoder_layers=4"
+
+    # 2. Combined: Landmarks + Geometry (804 dim)
+    - name: "EncDec_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+
+    # 3. Geometry Only (202 dim)
+    - name: "EncDec_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+
+
+================================================================================
+FILE: decoder_high_reg_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_high_reg_sweep.yaml
+================================================================================
+
+sweep:
+  name: "5_high_reg_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # REGULARIZATION BASELINE: S3 + High Reg
+      # LR=0.0005, Warm=15, SchPat=5, Fac=0.8
+      # Dropout=0.3, WD=0.001, FrameMask=0.25 (Independent)
+      # ==============================================================================
+
+      # # 1. Static Token Masking (0.15)
+      # - name: "S3_HighReg_Static"
+      #   overrides:
+      #     # Trainer
+      #     - "trainer.epochs=200"
+      #     - "trainer.patience=15"
+          
+      #     # Scheduler (S3)
+      #     - "training.scheduler=warmup_plateau"
+      #     - "training.lr=0.0005"
+      #     - "training.warmup_epochs=15"
+      #     - "training.scheduler_factor=0.8"
+      #     - "training.scheduler_patience=5"
+          
+      #     # High Regularization
+      #     - "training.weight_decay=0.001"
+      #     - "model.dropout=0.3"
+          
+      #     # Data Augmentation (Aggressive)
+      #     - "data.masking_ratio=0.25"
+      #     - "data.independent_masking=True"
+          
+      #     # Token Masking (Static Base)
+      #     - "training.token_masking_prob=0.15"
+          
+      #     # CTC (Standard)
+      #     - "training.ctc_weight=0.2"
+
+      # # 2. Scheduled Token Masking (0.0 -> 0.5)
+      # - name: "S3_HighReg_Scheduled"
+      #   overrides:
+      #     # Trainer
+      #     - "trainer.epochs=200"
+      #     - "trainer.patience=15"
+          
+      #     # Scheduler (S3)
+      #     - "training.scheduler=warmup_plateau"
+      #     - "training.lr=0.0005"
+      #     - "training.warmup_epochs=15"
+      #     - "training.scheduler_factor=0.8"
+      #     - "training.scheduler_patience=5"
+          
+      #     # High Regularization
+      #     - "training.weight_decay=0.001"
+      #     - "model.dropout=0.3"
+          
+      #     # Data Augmentation (Aggressive)
+      #     - "data.masking_ratio=0.25"
+      #     - "data.independent_masking=True"
+          
+      #     # Token Masking (Scheduled Aggressive)
+      #     - "training.scheduling.token_masking_prob.start=0.0"
+      #     - "training.scheduling.token_masking_prob.end=0.5"
+      #     - "training.scheduling.token_masking_prob.start_epoch=0"
+      #     - "training.scheduling.token_masking_prob.end_epoch=50"
+          
+      #     # CTC (Standard)
+      #     - "training.ctc_weight=0.2"
+
+      # 3. Blind Decoder (No CTC, Forced Encoder Usage)
+      # User Hypothesis: Can Encoder teach Decoder without CTC if we blind the Decoder history?
+      # - CTC = 0.0
+      # - Regularization = Baseline (Low)
+      # - Token Masking = 0.9 -> 0.2 (High start forces attention on Encoder)
+      - name: "S3_Blind_NoCTC"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          # Baseline Regularization (Low)
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC
+          - "training.ctc_weight=0.0"
+          
+          # Blind Decoder Schedule (0.9 -> 0.2)
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: decoder_hybrid_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_hybrid_sweep.yaml
+================================================================================
+
+sweep:
+  name: "2_hybrid_ctc_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ---------------------------------------------------------
+      # ---------------------------------------------------------
+      # OVERNIGHT SCHEDULER SWEEP (Warmup + Plateau)
+      # Common: Epochs=200, Patience=10, CTC=0.2, Scratch
+      # ---------------------------------------------------------
+      
+      # 1. Baseline: Balanced (LR=0.001, Warm=8, Pat=3, Fac=0.5)
+      - name: "S1_Baseline"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 2. Aggressive: Drops fast (LR=0.001, Warm=8, Pat=2, Fac=0.1)
+      - name: "S2_Aggressive"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.1"
+          - "training.scheduler_patience=2"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 3. Patient: Slow burn (LR=0.0005, Warm=15, Pat=5, Fac=0.8)
+      - name: "S3_Patient"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          - "training.lr=0.0005"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 4. High LR: Push limits (LR=0.002, Warm=20, Pat=3, Fac=0.5)
+      - name: "S4_HighLR"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=20"
+          - "training.scheduler_factor=0.5"
+          - "training.scheduler_patience=3"
+          - "training.lr=0.002"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 5. Quickstart: Fast warmup (LR=0.001, Warm=2, Pat=3, Fac=0.5)
+      - name: "S5_Quickstart"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=10"
+          - "training.scheduler_factor=0.95"
+          - "training.scheduler_patience=2"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # 6. Gentle: Micro decay (LR=0.001, Warm=8, Pat=2, Fac=0.9)
+      - name: "S6_Gentle"
+        overrides:
+          - "trainer.epochs=200"
+          - "trainer.patience=10"
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=8"
+          - "training.scheduler_factor=0.9"
+          - "training.scheduler_patience=2"
+          - "training.lr=0.001"
+          - "training.ctc_weight=0.2"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+
+      # ---------------------------------------------------------
+      # Hybrid CTC (Constant)
+      # ---------------------------------------------------------
+      - name: "H2_hybrid_constant"
+        resume_id: 1
+        resume_checkpoint_type: "last"
+        overrides:
+          - "trainer.epochs=60"
+          - "trainer.reset_scheduler=True"
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+          - "training.lr=0.0005"
+          - "training.ctc_weight=0.2" # Add 20% CTC Loss always
+
+      # ---------------------------------------------------------
+      # Hybrid CTC (Decaying)
+      # ---------------------------------------------------------
+      - name: "H3_hybrid_decay"
+        resume_id: 2
+        resume_checkpoint_type: "last"
+        overrides:
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+          - "training.lr=0.0005"
+          # Start strong to align encoder, then fade out to let Decoder finesse
+          - "training.scheduling.ctc_weight.start=0.5"
+          - "training.scheduling.ctc_weight.end=0.0"
+          - "training.scheduling.ctc_weight.start_epoch=0"
+          - "training.scheduling.ctc_weight.end_epoch=20"
+          - "training.scheduling.ctc_weight.mode=linear"
+
+      # ---------------------------------------------------------
+      # Hybrid CTC + Masking (The "Kitchen Sink" Approach)
+      # ---------------------------------------------------------
+      - name: "H4_hybrid_masking"
+        overrides:
+          - "model.pretrained_run_id=null"
+          - "training.freeze_encoder_epochs=0"
+          - "training.lr=0.0005"
+          - "training.ctc_weight=0.2"
+          - "training.token_masking_prob=0.3" # Heavy masking
+
+
+================================================================================
+FILE: decoder_multik_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_multik_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_multik_fusion"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.root=data/processed_data_clustered_tokens" # Output of run_tokenization
+    - "data.max_frames=200"
+    - "data.masking_ratio=0.0" # No masking for tokens
+    
+    # --- MODEL ARCHITECTURE ---
+    - "model.type='conformer'"
+    - "model.input_type='tokens'" # Activates Embedding Layer
+    
+    # Multi-K Config
+    - "model.k_values=[64, 128, 256, 512, 1024, 2048]" # Multi-K List
+    - "model.token_embed_dim=64" # Per-K Embedding Size (Input to Projection)
+    - "model.input_dim=256"      # Model Hidden Dim (Output of Projection -> Conformer Input)
+    
+    - "model.num_layers=4"       # Standard Conformer Encoder Layers
+    - "model.hidden_dim=256"     # Match input_dim
+    - "model.decoder_layers=2"   # Explicitly set Decoder Depth (Default is often 4)
+    - "model.nhead=4"
+    
+    # --- TRAINING configuration ---
+    - "data.batch_size=128"        
+    - "trainer.accumulate_grad_batches=1"
+    - "training.amp=true"
+    - "trainer.repeat_train_loader=3" # Repeat loader 10x per epoch
+    - "training.weight_decay=0.001"      
+    
+    # Disable CTC (Seq2Seq Mode)
+    - "training.ctc_weight=0.0" 
+    - "model.architecture='seq2seq'" # Explicitly set architecture mode
+    
+    # Standard Training Params
+    - "trainer.epochs=200"
+    - "trainer.patience=5"
+    - "training.freeze_encoder_epochs=0"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=3"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=3"
+    
+  experiments:
+    # 1. High Dropout Baseline
+    - name: "S4_Exp1_HighDropout"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.01"
+
+    # 2. Tiny Model (128 Dim)
+    - name: "S4_Exp2_TinyModel"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.2"
+
+    # 3. Nano Model (64 Dim)
+    - name: "S4_Exp3_NanoModel"
+      overrides:
+        - "model.input_dim=64"
+        - "model.hidden_dim=64"
+        - "model.dropout=0.1"
+
+    # 4. Shallow Model (1 Layer)
+    - name: "S4_Exp4_SingleLayer"
+      overrides:
+        - "model.num_layers=1"
+        - "model.decoder_layers=1"
+        - "model.dropout=0.2"
+
+    # 5. Heavy Token Masking
+    - name: "S4_Exp5_Masking025"
+      overrides:
+        - "data.masking_ratio=0.25"
+        - "model.dropout=0.1"
+
+    # 6. High Label Smoothing
+    - name: "S4_Exp6_Smoothing025"
+      overrides:
+        - "training.label_smoothing=0.25"
+        - "model.dropout=0.2"
+
+    # 7. Max Augmentation
+    - name: "S4_Exp7_MaxAugment"
+      overrides:
+        - "data.aug_noise_sigma=0.05"
+        - "data.aug_time_scale=0.4"
+        - "model.dropout=0.2"
+
+    # 8. Kitchen Sink (Combined Reg)
+    - name: "S4_Exp8_KitchenSink"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.02"
+        - "training.label_smoothing=0.2"
+        - "data.masking_ratio=0.15"
+
+
+================================================================================
+FILE: decoder_optimization_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_optimization_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_optimization_sweep"
+  base_config: "tools/universal-ml/config/decoder_finetune.yaml"
+  
+  experiments:
+    # 0_baseline_1e-4 REMOVED (Exists as A2_large_finetune in previous logs)
+
+    # ---------------------------------------------------------
+    # Group A: Learning Rate Spectrum
+    # F1 (5e-4) was fast. How high can we go?
+    # ---------------------------------------------------------
+    
+    # # 3e-4: Conservative boost
+    # - name: "A1_lr_3e-4"
+    #   overrides:
+    #     - "training.lr=0.0003"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+
+    # # 5e-4: The previous "fast" one (Verify on 40 epochs)
+    # - name: "A2_lr_5e-4"
+    #   overrides:
+    #     - "training.lr=0.0005"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+        
+    # # 8e-4: Pushing it
+    # - name: "A3_lr_8e-4"
+    #   overrides:
+    #     - "training.lr=0.0008"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+        
+    # # 1e-3: Aggressive Transformer Standard
+    # - name: "A4_lr_1e-3"
+    #   overrides:
+    #     - "training.lr=0.001"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+
+    # ---------------------------------------------------------
+    # Group B: Weight Decay (Regularization)
+    # Default is 1e-4. Maybe we need more decay (1e-2) to generalize?
+    # ---------------------------------------------------------
+    
+    # # High Weight Decay (AdamW default style)
+    # - name: "B1_wd_0.01"
+    #   overrides:
+    #     - "training.lr=0.0005" # Use the good LR
+    #     - "training.weight_decay=0.01"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+        
+    # # Zero Weight Decay
+    # - name: "B2_wd_0.0"
+    #   overrides:
+    #     - "training.lr=0.0005"
+    #     - "training.weight_decay=0.0"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+
+    # ---------------------------------------------------------
+    # Group C: Scheduler Dynamics (with High LR)
+    # ---------------------------------------------------------
+
+    # # Plateau with 5e-4
+    # - name: "C1_plateau_5e-4"
+    #   overrides:
+    #     - "training.lr=0.0005"
+    #     - "training.scheduler=plateau"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+    #     - "trainer.epochs=20"
+
+    # - name: "C2_plateau_1e-3"
+    #   overrides:
+    #     - "training.lr=0.001"
+    #     - "training.scheduler=plateau"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+        
+    # Cosine Annealing (Smooth decay)
+    # Requires adding 'cosine' to pytorch.py if not exists, assume supports 'cosine' or 'one_cycle' is fine
+    # Actually, let's test OneCycle with stricter max_lr
+    
+    # C2_onecycle_aggressive REMOVED (Redundant with A4_lr_1e-3, as OneCycle is default)
+
+    # ---------------------------------------------------------
+    # Group D: Label Smoothing
+    # ---------------------------------------------------------
+    
+    # # Higher Label Smoothing (0.2) - Don't be so confident
+    # - name: "D1_smooth_0.2"
+    #   overrides:
+    #     - "training.lr=0.0005"
+    #     - "training.label_smoothing=0.2"
+    #     - "model.decoder_layers=4"
+    #     - "training.freeze_encoder_epochs=10"
+    #     - "data.batch_size=64"
+
+    # ---------------------------------------------------------
+    # Group E: Random Init (No SignCLIP)
+    # ---------------------------------------------------------
+    
+    # # Scratch Encoder (Is CLIP actually helping?)
+    # - name: "E1_scratch_encoder"
+    #   overrides:
+    #     - "model.pretrained_run_id=null" # Disable loading
+    #     - "training.freeze_encoder_epochs=0" # Must train immediately!
+    #     - "training.lr=0.0005"
+    #     - "model.decoder_layers=4"
+    #     - "data.batch_size=64"
+
+    # ---------------------------------------------------------
+    # Group F: Masking Stress Test
+    # ---------------------------------------------------------
+    
+    # Severe Masking (0.4) - Force Video Dependency
+    - name: "F1_severe_masking"
+      overrides:
+        - "training.token_masking_prob=0.4"
+        - "training.lr=0.0005"
+        - "model.decoder_layers=4"
+        - "training.freeze_encoder_epochs=0"
+        - "data.batch_size=64"
+
+
+================================================================================
+FILE: decoder_overnight_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_overnight_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_overnight_mega_sweep"
+  base_config: "tools/universal-ml/config/decoder_finetune.yaml"
+  
+  experiments:
+    # ---------------------------------------------------------
+    # Group A: Architecture Size (Batch 32 for larger models)
+    # ---------------------------------------------------------
+
+    # 1. Large Static (4 Layers, 8 Heads)
+    - name: "A1_large_static"
+      overrides:
+        - "model.decoder_layers=4"
+        - "model.decoder_heads=8"
+        - "model.dropout=0.3"
+        - "training.freeze_encoder_epochs=-1"
+        - "data.batch_size=64"
+
+    # 2. Large Finetune (4 Layers, Unfreeze 10)
+    - name: "A2_large_finetune"
+      overrides:
+        - "model.decoder_layers=4"
+        - "model.decoder_heads=8"
+        - "model.dropout=0.3"
+        - "training.freeze_encoder_epochs=10"
+        - "data.batch_size=64"
+        
+    # 3. Medium Finetune (3 Layers, 4 Heads)
+    - name: "A3_medium_finetune"
+      overrides:
+        - "model.decoder_layers=3"
+        - "model.decoder_heads=4"
+        - "training.freeze_encoder_epochs=5"
+
+    # ---------------------------------------------------------
+    # Group B: Freezing Strategies (using conservative masking)
+    # ---------------------------------------------------------
+
+    # 4. Very Quick Unfreeze (Epoch 2)
+    - name: "B1_quick_unfreeze"
+      overrides:
+        - "training.freeze_encoder_epochs=2"
+        
+    # 5. Delayed Unfreeze (Epoch 15)
+    - name: "B2_delayed_unfreeze"
+      overrides:
+        - "training.freeze_encoder_epochs=15"
+
+    # ---------------------------------------------------------
+    # Group C: Regularization (Masking & Dropout)
+    # ---------------------------------------------------------
+
+    # 6. High Masking (0.30)
+    - name: "C1_high_mask"
+      overrides:
+        - "training.token_masking_prob=0.30"
+        
+    # 7. Low Masking (0.05)
+    - name: "C2_low_mask"
+      overrides:
+        - "training.token_masking_prob=0.05"
+        
+    # 8. High Dropout (0.3)
+    - name: "C3_high_dropout"
+      overrides:
+        - "model.dropout=0.3"
+
+    # ---------------------------------------------------------
+    # Group D: Schedulers & SS (Batch 64)
+    # ---------------------------------------------------------
+
+    # 9. Plateau Scheduler
+    - name: "D1_plateau"
+      overrides:
+        - "training.scheduler=plateau"
+        
+    # 10. Late Scheduled Sampling (Epoch 20)
+    - name: "D2_late_ss"
+      overrides:
+        - "training.ss_start_epoch=20"
+        
+    # 11. Very Late Scheduled Sampling (Epoch 40)
+    - name: "D3_very_late_ss"
+      overrides:
+        - "training.ss_start_epoch=40"
+
+    # ---------------------------------------------------------
+    # Group E: Wildcards
+    # ---------------------------------------------------------
+    
+    # 12. Large Batch (192) - Stress Test
+    # Base is 128, so we test 1.5x
+    - name: "E1_large_batch"
+      overrides:
+        - "data.batch_size=192"
+        
+    # 13. Aggressive + Large (Everything Hard)
+    - name: "E2_hard_mode"
+      overrides:
+        - "model.decoder_layers=4"
+        - "training.token_masking_prob=0.25"
+        - "model.dropout=0.3"
+        - "training.freeze_encoder_epochs=10"
+        - "data.batch_size=64"
+
+    # ---------------------------------------------------------
+    # Group F: Learning Rate
+    # ---------------------------------------------------------
+
+    # 14. High LR (5e-4)
+    # Test if 1e-4 is too conservative for the decoder.
+    - name: "F1_high_lr"
+      overrides:
+        - "training.lr=0.0005"
+
+
+================================================================================
+FILE: decoder_scratch_base.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_scratch_base.yaml
+================================================================================
+
+trainer:
+  epochs: 30
+  patience: 15
+  resume_checkpoint_type: "last"
+  log_dir: "tools/universal-ml/reports/runs"
+  limit_train_batches: null
+  accumulate_grad_batches: 1
+  early_stopping: True
+
+data:
+  type: "asl"
+  root: "data"
+  batch_size: 64
+  num_workers: 4
+  persistent_workers: True
+  prefetch_factor: 2
+  max_frames: 500
+  # Standard augmentation
+  aug_noise_sigma: 0.01
+  aug_time_scale: 0.15
+
+model:
+  architecture: "seq2seq"
+  type: "conformer"
+  
+  # Scratch = No Pretrained ID
+  pretrained_run_id: null
+  
+  # Architecture Params (Baseline)
+  input_dim: 602
+  hidden_dim: 256
+  num_layers: 4
+  nhead: 4
+  dropout: 0.1
+  
+  # Decoder Params
+  decoder_layers: 4
+  decoder_heads: 4
+  
+training:
+  mode: "finetune"
+  amp: True
+  lr: 0.0005 # Winner from Optimization Sweep
+  weight_decay: 0.0001
+  optimizer: "adamw"
+  scheduler: "one_cycle"
+  
+  # Seq2Seq Specifics
+  label_smoothing: 0.1
+  token_masking_prob: 0.15
+  
+  # Scheduled Sampling
+  # Default OFF for speed and clean baseline. Enable via overrides.
+  scheduled_sampling: False
+
+  
+  # Freezing (0 for scratch)
+  freeze_encoder_epochs: 0
+  
+  # Hybrid CTC Defaults (Off by default)
+  ctc_weight: 0.0
+  anti_blank_weight: 0.0 
+  
+  # Unified Scheduling
+  scheduling: {}
+
+
+================================================================================
+FILE: decoder_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_initial_sweep"
+  base_config: "tools/universal-ml/config/decoder_finetune.yaml"
+  
+  experiments:
+    # 1. Conservative w/ Masking
+    # Freeze 5 epochs, Masking 0.15, SS starts late (15) to let it stabilize.
+    - name: "dec_conservative_mask"
+      overrides:
+        - "training.freeze_encoder_epochs=5"
+        - "training.token_masking_prob=0.15"
+        - "training.ss_start_epoch=15"
+        - "training.lr=0.0001"
+
+    # 2. Aggressive Adaptation
+    # Freeze 5 epochs, High Masking 0.25, Early SS (10).
+    # Harder task but unfreezes sooner relative to SS.
+    - name: "dec_aggressive_mask"
+      overrides:
+        - "training.freeze_encoder_epochs=5"
+        - "training.token_masking_prob=0.25"
+        - "training.ss_start_epoch=10"
+        - "training.lr=0.0001"
+
+    # 3. Delayed Unfreeze
+    # Freeze 10 epochs (Longer grammar phase), Normal Masking 0.15, Late SS (20).
+    # Learn better features before confusing it with SS.
+    - name: "dec_delayed_unfreeze"
+      overrides:
+        - "training.freeze_encoder_epochs=10"
+        - "training.token_masking_prob=0.15"
+        - "training.ss_start_epoch=20"
+        - "training.lr=0.0001"
+
+    # 4. Plateau Scheduler
+    # Use ReduceLROnPlateau instead of OneCycle. 
+    # might help if OneCycle decays too fast or too slow.
+    - name: "dec_plateau_scheduler"
+      overrides:
+        - "training.scheduler=plateau"
+        - "training.freeze_encoder_epochs=5"
+        - "training.token_masking_prob=0.15"
+        - "training.ss_start_epoch=15"
+        - "training.lr=0.0001"
+
+
+================================================================================
+FILE: decoder_tokenized_k_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_tokenized_k_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_tokenized_k_experiments"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.use_features=['landmarks','geometry']"
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=400" 
+    - "data.masking_ratio=0.0" # No masking for tokens
+    - "model.input_type=tokens" # Activates Embedding Layer
+    - "model.input_dim=256"     # Embedding Dimension (matches model hidden dim)
+    
+    # --- TRAINING ---
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    - "training.ctc_weight=0.0" # DISABLE CTC
+    - "training.label_smoothing=0.1"
+    
+    # Standard Training Params
+    - "data.batch_size=64"
+    - "trainer.epochs=200"
+    - "trainer.patience=10"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=5"
+    - "model.pretrained_run_id=null"
+    - "training.freeze_encoder_epochs=0"
+    - "training.amp=false"
+
+    # increase number of epochs before swtiching to val, that is epoch =cur epoch * this number
+    - "trainer.repeat_train_loader=3" # Repeat loader 10x per epoch
+    - "training.weight_decay=0.0"          # Disable Standard Decay
+    # - "training.custom_weight_regularization=0.001" # Enable Range Penalty (0.1-0.9)
+
+  experiments:
+    # --- K=128 ---
+    - name: "Tokens_K128_Conformer_Small"
+      overrides:
+        - "model.kmeans_k=128"      # Selects 'token_ids_128' column
+        - "model.vocab_size=129"    # K + 1 (for padding)
+        
+        # Standardized Model (Small)
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # --- K=256 ---
+    - name: "Tokens_K256_Conformer_Small"
+      overrides:
+        - "model.kmeans_k=256"      # Selects 'token_ids_256' column
+        - "model.vocab_size=257"
+        
+        # Standardized Model (Small)
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # --- K=512 ---
+    - name: "Tokens_K512_Conformer_Small"
+      overrides:
+        - "model.kmeans_k=512"      # Selects 'token_ids_512' column
+        - "model.vocab_size=513"
+        
+        # Standardized Model (Small)
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+
+================================================================================
+FILE: decoder_tokenized_micro_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_tokenized_micro_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_tokenized_micro_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.use_features=['landmarks','geometry']"
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=1200" 
+    - "data.masking_ratio=0.0" # No masking for tokens
+    
+    # --- MODEL GLOBAL ---
+    - "model.type=conformer"    # Explicitly use Conformer (Encoder-Only)
+    - "model.input_type=tokens"
+    - "model.input_dim=256"     # Embedding Dimension (matches model hidden dim)
+    
+    # --- TRAINING ---
+    - "trainer.accumulate_grad_batches=1" 
+    - "training.ctc_weight=0.0" # Frame-Level CrossEntropy? Or ignored if TCN?
+    - "training.label_smoothing=0.1"
+    - "data.batch_size=64"      
+    - "trainer.epochs=13"
+    - "trainer.patience=10"
+    - "training.scheduler_patience=8"
+    - "model.pretrained_run_id=null"
+    - "training.freeze_encoder_epochs=0"
+    - "training.amp=false"      
+    - "trainer.repeat_train_loader=3" 
+
+
+  experiments:
+  
+    # # ==========================================
+    # # K=128 SERIES
+    # # ==========================================
+
+    # # --- Micro (Dim 32) ---
+    # - name: "K128_Micro_D32_L1"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=1" # Conformer uses num_layers
+    #     - "model.nhead=2"
+
+    # - name: "K128_Micro_D32_L2"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=2"
+        
+    # - name: "K128_Micro_D32_L3"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=2"
+
+    # # --- Tiny (Dim 64) ---
+    # - name: "K128_Tiny_D64_L1"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+
+    # - name: "K128_Tiny_D64_L2"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    # - name: "K128_Tiny_D64_L3"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=4"
+
+    # # --- Small (Dim 128) ---
+    # - name: "K128_Small_D128_L1"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+        
+    # - name: "K128_Small_D128_L2"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    # - name: "K128_Small_D128_L3"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=4"
+        
+        
+    # # ==========================================
+    # # K=256 SERIES
+    # # ==========================================
+
+    # # --- Micro (Dim 32) ---
+    # - name: "K256_Micro_D32_L1"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=2"
+
+    # - name: "K256_Micro_D32_L2"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=2"
+        
+    # - name: "K256_Micro_D32_L3"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=2"
+
+
+    # # --- Tiny (Dim 64) ---
+    # - name: "K256_Tiny_D64_L1"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+
+    # - name: "K256_Tiny_D64_L2"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    # - name: "K256_Tiny_D64_L3"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=4"
+        
+    # # --- Small (Dim 128) ---
+    # - name: "K256_Small_D128_L1"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+        
+    # - name: "K256_Small_D128_L2"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    - name: "K256_Small_D128_L3"
+      overrides:
+        - "model.kmeans_k=256"
+        - "model.vocab_size=257"
+        - "model.hidden_dim=128"
+        - "model.num_layers=3"
+        - "model.nhead=4"
+        - "trainer.epochs=400"
+        - "trainer.patience=70"    
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=3"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+        - "training.amp=false"      
+        - "trainer.repeat_train_loader=3" 
+        
+
+
+================================================================================
+FILE: decoder_tokenized_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_tokenized_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_tokenized_experiments"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=400"  # Tokens are strided, sequences are shorter
+    - "data.masking_ratio=0.0"
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    - "training.ctc_weight=0.0" # DISABLE CTC
+    - "training.label_smoothing=0.1"
+    - "training.token_masking_prob=0.1"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "model.input_type=tokens" # Triggers Embedding Layer
+    - "model.kmeans_k=2048"
+    - "model.input_dim=64" # PCA Dimension (embedding dim)
+    
+    # Standard Training Params
+    - "data.batch_size=64"
+    - "trainer.epochs=200"
+    - "trainer.patience=35"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=3"
+    - "model.pretrained_run_id=null"
+    - "training.freeze_encoder_epochs=0"
+
+  experiments:
+    # 1. Baseline Tokenized (Conformer Small)
+    - name: "Tokens_Conformer_S"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # 2. Baseline Tokenized (Transformer Small)
+    - name: "Tokens_Transformer_S"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # 3. Larger Conformer
+    - name: "Tokens_Conformer_Base"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=512"
+        - "model.nhead=8"
+        - "training.lr=0.0003"
+
+    # --- NEW EXPERIMENTS (Overnight Sweep) ---
+
+    # 4. Tiny/XS Variants (Fastest, Baseline for minimum capacity)
+    - name: "Tokens_Conformer_XS"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.nhead=4"
+        - "training.lr=0.001" 
+
+    - name: "Tokens_Transformer_XS"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.nhead=4"
+        - "training.lr=0.001"
+
+    # 5. Medium Variants (Intermediate between Small 256 and Base 512)
+    - name: "Tokens_Conformer_Medium"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=384"
+        - "model.nhead=6" 
+        - "training.lr=0.0005"
+
+    - name: "Tokens_Transformer_Medium"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=384"
+        - "model.nhead=6"
+        - "training.lr=0.0005"
+
+    # 6. Deep Variants (Small Width, High Depth)
+    - name: "Tokens_Conformer_Deep256"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=12"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    - name: "Tokens_Transformer_Deep256"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=12"
+        - "model.hidden_dim=256"
+        - "model.nhead=4"
+        - "training.lr=0.0005"
+
+    # 7. Low-VRAM Large (Deeper Base)
+    - name: "Tokens_Conformer_Large"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=10"
+        - "model.hidden_dim=512"
+        - "model.nhead=8"
+        - "training.lr=0.0003"
+
+    - name: "Tokens_Transformer_Large"
+      overrides:
+        - "model.type=transformer"
+        - "model.num_layers=10"
+        - "model.hidden_dim=512"
+        - "model.nhead=8"
+        - "training.lr=0.0003"
+
+    # 8. Wide Variants (Safe testing of 768 dim, since VRAM < 1GB for 256)
+    - name: "Tokens_Conformer_Wide"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=6"
+        - "model.hidden_dim=768"
+        - "model.nhead=8"
+        - "training.lr=0.0002" 
+
+    - name: "Tokens_Conformer_XL"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=8"
+        - "model.hidden_dim=768"
+        - "model.nhead=8"
+        - "training.lr=0.0002"
+
+
+================================================================================
+FILE: DUPOLICATE.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\DUPOLICATE.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies_SCALED"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root='data/processed_data_scaled'" # Point to Scaled Data
+    - "data.batch_size=16"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=4"
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS (500 * 2.4)
+    - "model.num_layers=4"
+    - "model.nhead=4"
+    - "model.dropout=0.1"
+    - "model.decoder_layers=4"
+    - "training.weight_decay=0.0001"
+
+  experiments:
+    # # Set 0: Baseline (Landmarks Only) - The Control Test
+    # - name: "S3_Patient_Landmarks_24fps_withzaxis_SCALED"
+    #   overrides:
+    #     - "data.use_features=['landmarks']"
+    #     - "trainer.epochs=200"
+    #     - "trainer.patience=10"
+    #     - "training.scheduler=warmup_plateau"
+    #     - "training.warmup_epochs=15"
+    #     - "training.scheduler_factor=0.8"
+    #     - "training.scheduler_patience=5"
+    #     - "training.lr=0.0005"
+    #     - "training.ctc_weight=0.2"
+    #     - "model.pretrained_run_id=null"
+    #     - "training.freeze_encoder_epochs=0"
+
+    # # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # # Replicates "S3_Patient" logic: Warmup=15, Fac=0.8, CTC=0.2
+    # - name: "S3_Patient_Geometry_1147_24fps_SCALED"
+    #   overrides:
+    #     - "data.use_features=['landmarks', 'geometry']"
+    #     - "trainer.epochs=200"
+    #     - "trainer.patience=10"
+    #     - "training.scheduler=warmup_plateau"
+    #     - "training.warmup_epochs=15"
+    #     - "training.scheduler_factor=0.8"
+    #     - "training.scheduler_patience=5"
+    #     - "training.lr=0.0005"
+    #     - "training.ctc_weight=0.2"
+    #     - "model.pretrained_run_id=null"
+    #     - "training.freeze_encoder_epochs=0"
+
+    - name: "S3_Patient_Geometry_Only_24fps_SCALED"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # Replicates "S3_Blind_NoCTC": Token Masking 0.9->0.2, No CTC
+    - name: "S3_Blind_NoCTC_Geometry_1147_24fps_SCALED"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+    - name: "S3_Blind_NoCTC_Geometry_Only_24fps_withzaxis_SCALED"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=105"
+        - "training.scheduler=nwarmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.weight_decay=0.0001"
+        - "model.dropout=0.1"
+        - "data.masking_ratio=0.15"
+        - "data.independent_masking=True"
+        - "training.ctc_weight=0.0"
+        # Blind Schedule
+        - "training.scheduling.token_masking_prob.start=0.9"
+        - "training.scheduling.token_masking_prob.end=0.2"
+        - "training.scheduling.token_masking_prob.start_epoch=0"
+        - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: encoder_data_slice_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\encoder_data_slice_sweep.yaml
+================================================================================
+
+sweep:
+  name: "8_data_slice_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: XY + Conf (3 Channels)
+      # Channels: [0 (x), 1 (y), 6 (confidence)]
+      # Model: DualConformer Light (1L)
+      # ==============================================================================
+      - name: "Data_XYCh_Light"
+        overrides:
+          # Data Slicing
+          - "data.used_channels=[0, 1, 6]" 
+          
+          # Dual Conformer Light Config
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"       # Main Encoder
+          - "model.acc_layers=1"       # Stream Encoder
+          - "model.decoder_layers=2"   # Decoder
+          
+          # Training
+          - "trainer.epochs=100"       # Shorter run to test hypothesis
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=10"
+          
+          # Regularization
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC / Blind Decoder
+          - "training.ctc_weight=0.0"
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Velocity + Conf (3 Channels)
+      # Channels: [2 (vx), 3 (vy), 6 (confidence)]
+      # ==============================================================================
+      - name: "Data_VelCh_Light"
+        overrides:
+          # Data Slicing
+          - "data.used_channels=[2, 3, 6]"
+          
+          # Dual Conformer Light Config
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"
+          - "model.acc_layers=1"
+          - "model.decoder_layers=2"
+          
+          # Training
+          - "trainer.epochs=100"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=10"
+          
+          # Regularization
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC / Blind Decoder
+          - "training.ctc_weight=0.0"
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+
+      # ==============================================================================
+      # EXPERIMENT 3: XY + Velocity + Conf (5 Channels)
+      # Channels: [0, 1, 2, 3, 6]
+      # Omits Acceleration (4, 5) which might be noisy
+      # ==============================================================================
+      - name: "Data_XYVelCh_Light"
+        overrides:
+          # Data Slicing
+          - "data.used_channels=[0, 1, 2, 3, 6]"
+          
+          # Dual Conformer Light Config
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"
+          - "model.acc_layers=1"
+          - "model.decoder_layers=2"
+          
+          # Training
+          - "trainer.epochs=100"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=10"
+          
+          # Regularization
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC / Blind Decoder
+          - "training.ctc_weight=0.0"
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+
+
+================================================================================
+FILE: encoder_dual_conformer_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\encoder_dual_conformer_sweep.yaml
+================================================================================
+
+sweep:
+  name: "7_dual_conformer_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: Dual-Conformer (Standard)
+      # Architecture: Hands (128d, 2L) + Body (128d, 2L) -> Main (256d, 2L)
+      # Strategy: Blind Decoder (0.9 -> 0.2), No CTC
+      # ==============================================================================
+      - name: "1_DualConformer_Default"
+        overrides:
+          # Model Architecture
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=2"   # Main Encoder Layers
+          - "model.acc_layers=2"   # Stream Encoder Layers
+          
+          # Trainer
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          
+          # Scheduler (Best from Sweep)
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          # Regularization
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC
+          - "training.ctc_weight=0.0"
+          
+          # Blind Decoder Schedule
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Dual-Conformer (Lightweight)
+      # Architecture: Hands (1L) + Body (1L) -> Main (1L) -> Decoder (2L)
+      # Strategy: Same Blind Decoder
+      # Goal: Test if shallow networks converge faster/better or reduce overfitting.
+      # ==============================================================================
+      - name: "2_DualConformer_Light"
+        overrides:
+          # Model Architecture (Reduced Depth)
+          - "model.type=dual_conformer"
+          - "model.hidden_dim=256"
+          - "model.num_layers=1"   # Main Encoder Layers (Reduced)
+          - "model.acc_layers=1"   # Stream Encoder Layers (Reduced)
+          - "model.decoder_layers=2" # Decoder Layers (Reduced from 4)
+          
+          # Trainer
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          
+          # Regularization
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # No CTC
+          - "training.ctc_weight=0.0"
+          
+          # Blind Decoder Schedule
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+
+      # ==============================================================================
+      # EXPERIMENT 3: Single Conformer (S3 Patient Long-Run)
+      # Architecture: Standard Conformer (Single Stream)
+      # Strategy: Long run, High Patience, S3 Config
+      # Goal: Baseline check - will the original best model converge better if given 300 epochs?
+      # ==============================================================================
+      - name: "3_S3_Patient_LongRun"
+        overrides:
+          # Model Architecture (Standard Single Conformer, 256d, 4L)
+          - "model.type=conformer"
+          # implicitly hidden_dim=256, num_layers=4 from base config
+          
+          # Trainer (Long Run)
+          - "trainer.epochs=300"
+          - "trainer.patience=150" # Massive patience
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=15" # Increased from 5
+          - "training.lr=0.0005"
+          
+          # Regularization (Standard)
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          
+          # CTC Enabled (Hybrid)
+          - "training.ctc_weight=0.2"
+          
+          # Standard Scheduled Masking (0->0.5) - NOT Blind Decoder
+          # S3 used this, so we replicate it
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.5"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: encoder_dual_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\encoder_dual_sweep.yaml
+================================================================================
+
+sweep:
+  name: "6_dual_encoder_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: Dual-Encoder + Blind Decoder (The "Best of Both Worlds" Hypothesis)
+      # Architecture: Hands (128d) + Body (128d) -> Fusion (256d) -> Decoder
+      # Strategy: Blind Decoder (0.9 -> 0.2 tokens masked) to force attention
+      # ==============================================================================
+      - name: "DualEncoder_Blind_NoCTC"
+        overrides:
+          # Model Architecture (Dual Encoder)
+          - "model.type=asl_translator"
+          - "model.multi_encoder=True"
+          
+          # Trainer
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          
+          # Scheduler (Best from S3)
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          - "training.scheduler_factor=0.8"
+          - "training.scheduler_patience=5"
+          
+          # Regularization (Baseline)
+          - "training.weight_decay=0.0001"
+          - "model.dropout=0.1"
+          - "data.masking_ratio=0.15"           # Moderate Frame Masking
+          - "data.independent_masking=True"     # Independent Components
+          
+          # No CTC (Pure Seq2Seq)
+          - "training.ctc_weight=0.0"
+          
+          # Blind Decoder Schedule (0.9 -> 0.2)
+          # Forces the decoder to look at the new Dual-Encoder signals
+          - "training.scheduling.token_masking_prob.start=0.9"
+          - "training.scheduling.token_masking_prob.end=0.2"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Dual-Encoder + CTC Reference (High Reg)
+      # Architecture: Dual Encoder
+      # Strategy: Standard CTC+Attention training (scheduled masking 0->0.5)
+      # Just to see if Dual Encoder helps standard training too.
+      # ==============================================================================
+      - name: "DualEncoder_CTC_Scheduled"
+        overrides:
+          # Model Architecture
+          - "model.type=asl_translator"
+          - "model.multi_encoder=True"
+          
+          # Trainer
+          - "trainer.epochs=200"
+          - "trainer.patience=15"
+          
+          # Scheduler
+          - "training.scheduler=warmup_plateau"
+          - "training.lr=0.0005"
+          - "training.warmup_epochs=15"
+          
+          # High Regularization
+          - "training.weight_decay=0.001"
+          - "model.dropout=0.3"
+          - "data.masking_ratio=0.25"
+          - "data.independent_masking=True"
+          
+          # CTC Enabled
+          - "training.ctc_weight=0.2"
+          
+          # Standard Scheduled Masking (0.0 -> 0.5)
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.5"
+          - "training.scheduling.token_masking_prob.start_epoch=0"
+          - "training.scheduling.token_masking_prob.end_epoch=50"
+
+
+================================================================================
+FILE: encoder_gemma_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\encoder_gemma_sweep.yaml
+================================================================================
+
+sweep:
+  name: "9_gemma_decoder_sweep"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+  experiments:
+      # ==============================================================================
+      # EXPERIMENT 1: Gemma 3 270M (Frozen)
+      # Encoder: Dual Conformer (Light)
+      # Bridge: Linear Projection -> Soft Prompts
+      # Decoder: Gemma 3 270M (Causal, Frozen)
+      # ==============================================================================
+      - name: "Gemma270M_DualConf_Light"
+        overrides:
+          # --- Model Strategy ---
+          - "model.type=seq2seq_llm"
+          - "model.llm_name=google/gemma-3-270m"
+          - "model.tokenizer_name=google/gemma-3-270m"
+          - "model.gradient_checkpointing=True"
+          
+          # --- Encoder Config (DualConformer Light) ---
+          - "model.hidden_dim=256"      # Encoder dim (Projected to LLM dim internally)
+          - "model.num_layers=1"        # Main Encoder
+          - "model.acc_layers=1"        # Stream Encoder
+          - "model.input_dim=602"       # Explicit
+          
+          # --- Training ---
+          - "trainer.epochs=100"
+          - "trainer.patience=10"
+          - "trainer.accumulate_grad_batches=8" # Effective Batch = 4 * 8 = 32
+          - "trainer.val_check_interval=0.25" # Validate every 25% of epoch
+          - "trainer.limit_val_batches=0.25" # Validate on 25% of val set
+          - "trainer.limit_val_batches_metrics=10" # Compute WER/BLEU only on first 10 batches
+          
+          # --- Scheduler ---
+          - "training.scheduler=warmup_plateau"
+          - "training.warmup_epochs=0" # Jump start (was 8)
+          - "training.lr=0.0005"
+          
+          # --- Data ---
+          # We need padding masking but NOT token masking (LLM handles causal mask)
+          # Same masking as visual (MAE) will apply to encoder inputs
+          - "data.masking_ratio=0.15"
+          - "data.independent_masking=True"
+          - "data.batch_size=4"  # Reduce from 32/16 to fit LLM in VRAM
+          - "data.num_workers=0" # 0 Workers = Main Process (Saves RAM/Overhead)
+          
+          # Disable CTC (Not used in Causal LM setup)
+          - "training.ctc_weight=0.0"
+          # Disable Token Masking (posteriror collapse fix not needed for Causal SoftPrompt usually)
+          # Or maybe helpful? Let's disable for first run to see baseline.
+          - "training.scheduling.token_masking_prob.start=0.0"
+          - "training.scheduling.token_masking_prob.end=0.0"
+
+      # ==============================================================================
+      # EXPERIMENT 2: Same but with Token Masking (Input Perturbation)
+      # Hypothesis: If LLM ignores soft prompts, this forces it to look?
+      # But LLM is frozen, so it can't "learn" to look better aside from Projector.
+      # ==============================================================================
+      # (Skipped for now, let's just run Exp 1)
+
+
+================================================================================
+FILE: english_content_ctc.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\english_content_ctc.yaml
+================================================================================
+
+sweep:
+  name: "english_content_ctc_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (English Content Setup)
+  global_overrides:
+    - "trainer.epochs=50"
+    - "trainer.patience=10"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=128" # Efficient full training
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=3"
+    
+    # --- English Setup ---
+    - "data.text_column=sentence" # Train on English Sentences
+    - "model.tokenizer_name=tools/universal-ml/src/data/english_content_tokenizer.json"
+    
+    # --- Standardize ---
+    - "data.num_workers=4" 
+    - "data.persistent_workers=true"
+    - "data.drop_last=true"
+
+    # --- Baseline Model (L2/D256) ---
+    - "model.type=conformer"
+    - "model.num_layers=2"
+    - "model.hidden_dim=256"
+    - "model.dropout=0.1"
+  
+  experiments:
+    # --- GROUP A: Learning Rate ---
+    - name: "EngContent_L2_D256_LR5e-4"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "EngContent_L2_D256_LR1e-3"
+      overrides:
+        - "training.lr=0.001"
+        - "training.anti_blank_weight=0.0"
+
+    # --- GROUP B: Anti-Blank (Force content out) ---
+    - name: "EngContent_L2_D256_LR5e-4_AB0.1"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.1"
+
+
+================================================================================
+FILE: fast_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\fast_sweep.yaml
+================================================================================
+
+sweep:
+  name: "fast_reg_tuning"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. GRU Baseline ---
+    # # Fast model to establish baseline overfitting behavior
+    # - name: "gru_baseline"
+    #   overrides:
+    #     - "model.type=gru"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.dropout=0.1"
+    #     - "training.lr=0.001"
+    #     - "trainer.epochs=30"
+
+    # --- 2. High Regularization ---
+    # Testing heavy dropout and weight decay
+    - name: "gru_high_reg"
+      resume_id: 1
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.dropout=0.5" # Aggressive Dropout
+        - "training.weight_decay=0.01" # 100x standard decay
+
+
+    # --- 3. Augmentation Heavy ---
+    # Testing if data augmentation is the key
+    # (Note: Requires data provider to support these flags, or we assume they are standard)
+    # If not supported, this might need code changes in ASLDataProvider.
+    # We will assume standardized augmentation config keys if available.
+    - name: "gru_aug_heavy"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "data.aug_prob=0.8" # 80% chance of augmentation
+        - "data.time_mask=true" # Enable time masking
+
+
+    # --- 4. LSTM Lite (Fast Recurrent) ---
+    - name: "lstm_lite"
+      overrides:
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.dropout=0.2"
+
+
+    # --- 5. Transformer Lite (Attention Baseline) ---
+    - name: "transformer_lite"
+      overrides:
+        - "model.type=transformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "model.dropout=0.2"
+
+
+    # --- 6. Conformer Lite (Hybrid Baseline) ---
+    # Tested safe at 32 (11GB VRAM use)
+    - name: "conformer_lite"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+
+
+    # --- 7. TCN Fix Verify (Original Model) ---
+    - name: "tcn_verify"
+      overrides:
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+
+
+    # --- 8. Max Speed Test (GRU + Batch 64) ---
+    # Testing the limits. If it crashes, OOM catcher will save us.
+    - name: "gru_batch_64"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "data.batch_size=64" 
+
+
+
+================================================================================
+FILE: geometry_ctc_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\geometry_ctc_sweep.yaml
+================================================================================
+
+sweep:
+  name: "geometry_ctc_benchmark"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Optimizations)
+  global_overrides:
+    - "trainer.epochs=200"
+    - "trainer.patience=35"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=64"
+    - "training.amp=true" # AMP
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.lr=0.0005"
+  
+  experiments:
+    # --- Set 1: Baseline (Landmarks Only - 602 dim) ---
+    - name: "TCN_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+
+    - name: "LSTM_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
+
+    - name: "Conformer_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+
+    # --- Set 2: Geometry (Landmarks + Geometry - 804 dim) ---
+    - name: "TCN_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+
+    - name: "LSTM_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
+
+    - name: "Conformer_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+            
+    # --- Set 3: Geometry Only (202 dim) ---
+    - name: "TCN_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+
+    - name: "LSTM_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
+
+    - name: "Conformer_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+
+
+    - name: "Conformer_Geometry_Only_3_256_8"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.nhead=8"
+        - "model.dropout=0.1"
+        - "trainer.accumulate_grad_batches=2"
+        - "data.batch_size=32"
+
+
+
+================================================================================
+FILE: gloss_decoder_s3_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_decoder_s3_sweep.yaml
+================================================================================
+
+sweep:
+  name: "gloss_decoder_s3_strategies"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs + GLOSS)
+  global_overrides:
+    - "data.batch_size=32"
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    # Gloss Support
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_tokenizer.json"
+    
+  experiments:
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # The user asked for "S3 but with glosses CTC". S3_Patient uses CTC weight 0.2.
+    # This means the encoder is trained with a Gloss-CTC loss, and the decoder with a Gloss-CE loss.
+    
+    - name: "Gloss_S3_Patient_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+ 
+    - name: "Gloss_S3_Patient_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # User asked for "S3". This includes the NoCTC variants too. 
+    # BUT user said "I want to try it out, maybe it will help? I want to keep same settings as decoder_geometry_s3_sweep, but now we make a new sweep with the S3 but with glosses CTC"
+    # The NoCTC ones EXPLICITLY disable CTC.
+    # If the user's goal is to see if Gloss CTC helps, I should probably prioritize the ones *with* CTC.
+    # However, to keep it "exact same config", I will include these, but note they don't use CTC.
+    # Actually, the user said "ignore the encoder'decoder inside that has no CTC".
+    # This might mean "ignore the NoCTC experiments".
+    # I will limit to the "Patient" set (which has CTC).
+
+
+================================================================================
+FILE: gloss_dense_curriculum.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_dense_curriculum.yaml
+================================================================================
+
+sweep:
+  name: "gloss_dense_curriculum_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Dense Curriculum Setup)
+  global_overrides:
+    - "trainer.epochs=50" # Full dataset is big, 50 epochs is plenty
+    - "trainer.patience=10"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=128" # Increased utilization
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=3"
+    
+    # --- Gloss Setup ---
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    # NO WHITELIST -> Uses full dataset, UNKing everything else
+    
+    # --- Standardize ---
+    - "data.num_workers=4" # Restore multiprocessing for big data
+    - "data.persistent_workers=true"
+    - "data.drop_last=true"
+
+    # --- Baseline Model (Lighter) ---
+    - "model.type=conformer"
+    - "model.num_layers=2" # Start shallow
+    - "model.hidden_dim=256"
+    - "model.dropout=0.1"
+  
+  experiments:
+    # --- GROUP A: Learning Rate ---
+    - name: "Dense_Conf_L2_D256_LR5e-4"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Dense_Conf_L2_D256_LR1e-3"
+      overrides:
+        - "training.lr=0.001"
+        - "training.anti_blank_weight=0.0"
+
+    # --- GROUP B: Anti-Blank ---
+    - name: "Dense_Conf_L2_D256_LR5e-4_AB0.1"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.1"
+
+    # --- GROUP C: Regularization ---
+    - name: "Dense_Conf_L2_D256_LR5e-4_Drop0.3"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+
+================================================================================
+FILE: gloss_geometry_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_geometry_sweep.yaml
+================================================================================
+
+sweep:
+  name: "gloss_geometry_benchmark"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Optimizations + Gloss Support)
+  global_overrides:
+    - "trainer.epochs=200"
+    - "trainer.patience=35"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=64"
+    - "training.amp=true" # AMP
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.lr=0.0005"
+    # Gloss Support (Applied to ALL experiments)
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_tokenizer.json"
+  
+  experiments:
+    # --- Set 1: Baseline (Landmarks Only - 602 dim) ---
+    - name: "Gloss_TCN_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+
+    - name: "Gloss_LSTM_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
+
+    - name: "Gloss_Conformer_Baseline_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+
+    # --- Set 2: Geometry (Landmarks + Geometry - 804 dim) ---
+    - name: "Gloss_TCN_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+
+    - name: "Gloss_LSTM_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
+
+    - name: "Gloss_Conformer_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+            
+    # --- Set 3: Geometry Only (202 dim) ---
+    - name: "Gloss_TCN_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=tcn"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.dropout=0.3"
+
+    - name: "Gloss_LSTM_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=lstm"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.dropout=0.3"
+
+    - name: "Gloss_Conformer_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+
+
+    - name: "Gloss_Conformer_Geometry_Only_3_256_8"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.nhead=8"
+        - "model.dropout=0.1"
+        - "trainer.accumulate_grad_batches=2"
+        - "data.batch_size=32"
+
+
+================================================================================
+FILE: gloss_no_reg_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_no_reg_sweep.yaml
+================================================================================
+
+sweep:
+  name: "gloss_no_reg_benchmark"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides
+  # Goal: STRIPPED training. No fancy stuff.
+  global_overrides:
+    - "trainer.epochs=200"
+    - "trainer.patience=15"
+    - "trainer.accumulate_grad_batches=2"
+    - "data.batch_size=32"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.lr=0.0005"
+    
+    # --- Gloss Base Setup ---
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_tokenizer.json"
+    
+    # --- REMOVE REGULARIZATION & AUGMENTATION ---
+    - "data.augment=false"                  # Disable Data Augmentation
+    - "training.label_smoothing=0.0"        # Disable Label Smoothing
+    - "training.token_masking_prob=0.0"     # Disable Token Masking (Posterior Collapse fix)
+    - "data.masking_ratio=0.0"              # Disable Input Masking (MAE/GCN)
+    - "training.weight_decay=0.0"           # Disable Weight Decay (as requested "all regularization")
+    
+    # --- ADD Penalties ---
+    - "training.anti_blank_weight=0.1"      # Penalize Blanks (prevent "q" / blank output)
+  
+  experiments:
+    # --- Conformer Configs Only ---
+    
+    # Set 1: Baseline (Landmarks - 602 dim)
+    - name: "Gloss_NoReg_Conformer_Landmarks"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1" # Requested to keep
+
+    # Set 2: Geometry (Landmarks + Geometry - 804 dim)
+    - name: "Gloss_NoReg_Conformer_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+            
+    # Set 3: Geometry Only (202 dim)
+    - name: "Gloss_NoReg_Conformer_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "model.nhead=4"
+        - "model.dropout=0.1"
+
+
+    # larger models
+    - name: "Gloss_NoReg_Conformer_Geometry_Only_Big"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.nhead=8"
+        - "model.dropout=0.1"
+
+
+================================================================================
+FILE: gloss_normalized_spotting.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_normalized_spotting.yaml
+================================================================================
+
+sweep:
+  name: "gloss_normalized_spotting_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Gloss Spotting Setup)
+  global_overrides:
+    - "trainer.epochs=50"
+    - "trainer.patience=15"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=64"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=3"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=3"
+    
+    # --- Gloss Spotting ---
+    - "data.text_column=gloss" # Targeting Normalized Glosses
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_normalized_tokenizer.json"
+    
+    # --- Standardize ---
+    - "data.num_workers=4" 
+    - "data.persistent_workers=true"
+    - "data.drop_last=true"
+
+    # --- Baseline Model (L2/D256) ---
+    - "model.type=conformer"
+    - "model.num_layers=3"
+    - "model.hidden_dim=256"
+    - "model.dropout=0.2"
+  
+  experiments:
+    # --- GROUP A: Learning Rate ---
+    - name: "GlossSpot_200_L3_D256_LR5e-4"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "GlossSpot_200_L3_D256_LR1e-3"
+      overrides:
+        - "training.lr=0.001"
+        - "training.anti_blank_weight=0.0"
+
+    # --- GROUP B: Anti-Blank (Force spotting) ---
+    - name: "GlossSpot_200_L3_D256_LR5e-4_AB0.1"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.1"
+
+
+================================================================================
+FILE: gloss_sanity_overfit.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_sanity_overfit.yaml
+================================================================================
+
+sweep:
+  name: "gloss_sanity_overfit"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Sanity Check)
+  global_overrides:
+  global_overrides:
+    - "trainer.epochs=2000"           # Run long enough to hit 0 loss
+    - "trainer.check_val_every_n_epoch=50" # Don't validate often
+    - "trainer.overfit_batch=true"    # CRITICAL: Use correct engine flag!
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=4"             # Tiny batch for easy memorization
+    
+    # --- Gloss Setup ---
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    - "data.whitelist=tools/universal-ml/src/data/whitelist_top100.json"
+    
+    # --- No Reg / Anti-Blank ---
+    - "data.augment=false"
+    - "training.label_smoothing=0.0"
+    - "data.masking_ratio=0.0"
+    - "training.weight_decay=0.0"
+    - "training.dropout=0.0"
+    - "model.dropout=0.0"
+    - "training.anti_blank_weight=0.0" # Disable for pure memorization test
+    
+    - "training.lr=0.001" # Higher LR for fast memorization
+  
+  experiments:
+    # Test just the Conformer
+    - name: "Sanity_Overfit_Conformer"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2" # Smaller model = easier to overfit?
+        - "model.nhead=4"
+
+
+================================================================================
+FILE: gloss_tiny_curriculum.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_tiny_curriculum.yaml
+================================================================================
+
+sweep:
+  name: "gloss_tiny_curriculum_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Tiny Curriculum Setup)
+  global_overrides:
+    - "trainer.epochs=20" # Reduced logical epochs
+    - "trainer.repeat_train_loader=10" # Repeat loader 10x per epoch
+    - "trainer.patience=5" 
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=32"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=1"
+    - "data.persistent_workers=true" # Keep workers alive for repeats
+    
+    # --- Gloss Setup ---
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    - "data.whitelist=tools/universal-ml/src/data/whitelist_top100.json"
+
+    # --- Baseline: No Reg ---
+    - "data.augment=false"
+    - "training.label_smoothing=0.0"
+    - "data.masking_ratio=0.0"
+    - "training.weight_decay=0.0"
+    - "model.dropout=0.1" # Low dropout
+  
+  experiments:
+    # --- GROUP A: LR Sweep (Anti-Blank=0.0) ---
+    # Testing optimization range with NO blank penalty (safest).
+    
+    - name: "Tiny_Conf_GeoLand_LR1e-3_AB0"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.001"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Tiny_Conf_GeoLand_LR5e-4_AB0"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Tiny_Conf_GeoLand_LR1e-4_AB0"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0001"
+        - "training.anti_blank_weight=0.0"
+
+    # --- GROUP B: Anti-Blank Sweep (LR=5e-4) ---
+    # Testing if forcing tokens helps.
+    
+    - name: "Tiny_Conf_GeoLand_LR5e-4_AB0.1"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.1"
+
+    - name: "Tiny_Conf_GeoLand_LR5e-4_AB0.01"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.01" # Subtle push
+
+    # --- GROUP C: Feature Comparison (LR=5e-4, AB=0) ---
+    # Sanity checks for inputs.
+    
+    - name: "Tiny_Conf_Landmarks_LR5e-4"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Tiny_Conf_Geometry_LR5e-4"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+        
+    # --- GROUP D: Architecture Depth (LR=5e-4, AB=0) ---
+    - name: "Tiny_Conf_GeoLand_2Layers"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "model.num_layers=2" # Shallower might learn faster on small data
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+
+
+================================================================================
+FILE: gloss_tiny_model_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\gloss_tiny_model_sweep.yaml
+================================================================================
+
+sweep:
+  name: "gloss_tiny_model_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Tiny Curriculum Setup - Copied from Phase 4)
+  global_overrides:
+    - "trainer.epochs=30" # Slightly more epochs for smaller models?
+    - "trainer.repeat_train_loader=10"
+    - "trainer.patience=10"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=32"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=1"
+    - "data.persistent_workers=true"
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    - "data.whitelist=tools/universal-ml/src/data/whitelist_top100.json"
+    
+    # Baseline: No Reg (except we might add dropout later)
+    - "data.augment=false"
+    - "training.label_smoothing=0.0"
+    - "data.masking_ratio=0.0"
+    - "training.weight_decay=0.0"
+    # Note: model.dropout is set in experiments
+  
+  experiments:
+    # --- GROUP A: Reduced Depth (2 Layers) ---
+    - name: "TinyModel_L2_D256"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=256"
+        - "model.dropout=0.1"
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+    # --- GROUP B: Reduced Width (128 Dim) ---
+    - name: "TinyModel_L4_D128"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=4"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.1"
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+    - name: "TinyModel_L2_D128"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.1"
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+    # --- GROUP C: Minimalist (64 Dim / 1 Layer) ---
+    - name: "TinyModel_L2_D64"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=64"
+        - "model.dropout=0.1"
+        - "training.lr=0.001" # Higher LR for small model
+        - "data.use_features=['landmarks', 'geometry']"
+    
+    # --- GROUP D: Regularization (Dropout) ---
+    - name: "TinyModel_L2_D128_Drop0.3"
+      overrides:
+        - "model.type=conformer"
+        - "model.num_layers=2"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.3" # Heavy Dropout
+        - "training.lr=0.0005"
+        - "data.use_features=['landmarks', 'geometry']"
+
+
+
+================================================================================
+FILE: oom_test.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\oom_test.yaml
+================================================================================
+
+sweep:
+  name: "oom_verification"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # --- 1. The Crash Dummy (Should OOM) ---
+    - name: "crash_dummy"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=128" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+        - "training.lr=0.001"
+
+    - name: "crash_dummy2"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=64" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+
+    - name: "crash_dummy3"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=32" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+
+    - name: "crash_dummy4"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=4"
+        - "data.batch_size=16" # Guaranteed OOM on most cards
+        - "trainer.epochs=1"
+
+    # --- 2. The Survivor (Should Run) ---
+    # If the script continues to this, the fix works.
+    - name: "survivor"
+      overrides:
+        - "model.type=gru"
+        - "model.hidden_dim=256"
+        - "data.batch_size=2"
+        - "trainer.epochs=1"
+
+
+================================================================================
+FILE: overfit_seq2seq.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\overfit_seq2seq.yaml
+================================================================================
+
+sweep:
+  name: "seq2seq_overfit_test"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    - name: "overfit_sanity_check"
+      overrides:
+        - "model.architecture=seq2seq"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.nhead=4"
+        - "model.decoder_layers=2"
+        - "model.decoder_heads=4"
+        
+        # High Learning Rate for fast memorization
+        - "training.lr=0.001"
+        - "training.scheduler=one_cycle"
+        - "model.dropout=0.0" # Disable dropout for overfitting
+        - "training.label_smoothing=0.0" # Disable weak labels for memorization
+        
+        # Overfit Mode Control
+        - "trainer.overfit_batch=true" # Magic flag in Engine
+        - "trainer.epochs=200"
+        - "data.batch_size=8" # Small batch for rapid repeats
+        - "trainer.patience=200" # Disable early stopping
+
+
+================================================================================
+FILE: pretrain_base.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\pretrain_base.yaml
+================================================================================
+
+trainer:
+  epochs: 60  # Reduced for overnight sweep
+  lr: 0.0001 
+  log_dir: tools/universal-ml/reports/runs
+  debug: false
+  accumulate_grad_batches: 1 
+  early_stopping: true
+  patience: 20 # Reduced for overnight sweep
+
+data:
+  type: asl
+  root: data
+  batch_size: 32
+  num_workers: 4
+  prefetch_factor: 4
+  persistent_workers: true
+  max_frames: 500 
+
+model:
+  type: conformer # Changed from asl_translator for Seq2Seq compatibility
+  input_dim: 602 
+  hidden_dim: 256
+  num_layers: 4
+  nhead: 4 # Conformer specific
+
+training:
+  mode: pretrain 
+  amp: false
+  scheduler: plateau
+
+
+================================================================================
+FILE: pretrain_mae_tokenized.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\pretrain_mae_tokenized.yaml
+================================================================================
+
+sweep:
+  name: "pretrain_mae_tokenized_v2"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.use_features=['landmarks','geometry']"
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=1200" 
+    
+    # --- MODEL & MLM ---
+    - "model.type=conformer"
+    - "model.input_type=tokens"
+    - "training.mode=pretrain_mlm" # Activates MLM Logic
+    
+    # --- TRAINING CONFIG ---
+    - "training.token_masking_prob=0.30" # Increased Masking for Harder Task
+    - "trainer.accumulate_grad_batches=1" 
+    - "data.batch_size=128"      
+    - "trainer.epochs=100" 
+    - "trainer.patience=15"
+    
+    # --- OPTIMIZATION & REGULARIZATION ---
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.scheduler_patience=5"
+    - "training.scheduler_factor=0.5"
+    - "training.lr=0.0005"
+    - "training.weight_decay=0.0"          # Disable Standard Decay
+    - "training.custom_weight_regularization=0.01" # Enable Range Penalty (0.1-0.9)
+    - "model.dropout=0.1"
+    - "training.label_smoothing=0.0" # Not usually used for MLM? Or kept low.
+    
+    - "training.freeze_encoder_epochs=0"
+    - "training.amp=false"      
+
+  experiments:
+    # Target K=512 for high capacity pre-training
+    
+    # --- Depth Sweep (Dim 256) ---
+    - name: "MAE_K512_D256_L1"
+      overrides:
+        - "model.kmeans_k=512"
+        - "model.vocab_size=514"
+        - "model.hidden_dim=256"
+        - "model.num_layers=1"
+        - "model.nhead=4"
+
+    - name: "MAE_K512_D256_L2"
+      overrides:
+        - "model.kmeans_k=512"
+        - "model.vocab_size=514"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        
+    - name: "MAE_K512_D256_L3"
+      overrides:
+        - "model.kmeans_k=512"
+        - "model.vocab_size=514"
+        - "model.hidden_dim=256"
+        - "model.num_layers=3"
+        - "model.nhead=4"
+        
+    # --- Width Sweep (Layer 2) ---
+    - name: "MAE_K512_D128_L2"
+      overrides:
+        - "model.kmeans_k=512"
+        - "model.vocab_size=514"
+        - "model.hidden_dim=128" # Small
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        
+    - name: "MAE_K512_D512_L2"
+      overrides:
+        - "model.kmeans_k=512"
+        - "model.vocab_size=514"
+        - "model.hidden_dim=512" # Large
+        - "model.num_layers=2"
+        - "model.nhead=8"
+
+
+================================================================================
+FILE: pretrain_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\pretrain_sweep.yaml
+================================================================================
+
+sweep:
+  name: "pretrain_lite_tuning"
+  base_config: "tools/universal-ml/config/pretrain_base.yaml"
+  
+  experiments:
+    # --- 1. Conformer Lite (Mask 0.90) ---
+    # Moderate difficulty mask. L2/H256.
+    - name: "lite_mask90"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.masking_ratio=0.98"
+        - "model.dropout=0.1"
+        - "training.weight_decay=0.01"
+
+    # --- 2. Conformer Lite (High Reg) ---
+    # Mask 0.65 but with more regularizaton
+    - name: "lite_mask90_reg"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.masking_ratio=0.90"
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.05"
+
+    # --- 3. Conformer Lite (Mask 0.45) ---
+    # Moderate difficulty mask. L2/H256.
+    - name: "lite_mask90_128"
+      overrides:
+        - "model.type=conformer"
+        - "model.hidden_dim=128"
+        - "model.num_layers=2"
+        - "model.nhead=4"
+        - "data.masking_ratio=0.90"
+        - "model.dropout=0.1"
+        - "training.weight_decay=0.01"
+        - "data.batch_size=64"
+
+
+================================================================================
+FILE: seq2seq_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\seq2seq_sweep.yaml
+================================================================================
+
+sweep:
+  name: "seq2seq_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. Seq2Seq Tiny (Baseline) ---
+    # # Small model to baseline generalization
+    # - name: "seq2seq_tiny"
+    #   overrides:
+    #     - "model.architecture=seq2seq"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "model.decoder_layers=1"
+    #     - "model.decoder_heads=4"
+    #     - "training.lr=0.001"
+    #     - "model.dropout=0.1"
+    #     - "training.label_smoothing=0.1"
+    #     - "data.batch_size=32"
+
+    # # --- 2. Seq2Seq Masked (Posterior Fix) ---
+    # # Tiny model + Input Token Masking (15%) to force encoder usage
+    # - name: "seq2seq_masked"
+    #   overrides:
+    #     - "model.architecture=seq2seq"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "model.decoder_layers=1"
+    #     - "model.decoder_heads=4"
+    #     - "training.lr=0.001"
+    #     - "model.dropout=0.1"
+    #     - "training.label_smoothing=0.1"
+    #     - "training.token_masking_prob=0.15" # [NEW] Mask Inputs
+    #     - "data.batch_size=32"
+
+    # # --- 3. Seq2Seq Scheduled Sampling (True Autoregression) ---  # too much ram used, bad
+    # # Slow training but forces alignment (1.0 -> 0.7 ratio)
+    # - name: "seq2seq_scheduled"
+    #   overrides:
+    #     - "model.architecture=seq2seq"
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2" 
+    #     - "model.nhead=4"
+    #     - "model.decoder_layers=2"
+    #     - "training.lr=0.001"
+    #     - "model.dropout=0.3"
+    #     - "training.label_smoothing=0.1"
+    #     - "training.scheduled_sampling=true" # [NEW] Enable Autoreg Loop
+    #     - "training.ss_start_epoch=5"
+    #     - "training.ss_end_epoch=40"
+    #     - "training.ss_min_ratio=0.7"
+    #     - "trainer.accumulate_grad_batches=8"
+    #     - "data.batch_size=8" # Reduced BS for slower loops
+
+    # --- 4. Seq2Seq Wide Shallow (User Config Fixed) ---
+    # High Reg, High Width
+    - name: "wide_shallow_fixed"
+      resume_id: 3
+      resume_checkpoint_type: "last"
+      overrides:
+        - "model.architecture=seq2seq"
+        - "model.type=conformer"
+        - "model.hidden_dim=512" 
+        - "model.nhead=8"
+        - "model.num_layers=2"      
+        - "model.decoder_layers=2"  
+        - "model.dropout=0.3"       
+        - "training.label_smoothing=0.15" 
+        - "training.weight_decay=0.001"
+        - "data.batch_size=32"
+        - "trainer.epochs=100"
+        - "training.lr=0.0005"
+        - "training.token_masking_prob=0.15"
+
+
+================================================================================
+FILE: small_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\small_sweep.yaml
+================================================================================
+
+sweep:
+  name: "small_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  experiments:
+    # # --- 1. Conformer Micro 1 (Dim 128) ---
+    # - name: "conformer_micro_1"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "data.batch_size=32"
+
+    # # --- 2. Conformer Micro 2 (Dim 64 - Very Small) ---
+    # - name: "conformer_micro_2"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "data.batch_size=32"
+        
+    # # --- 3. Conformer Shallow (1 Layer) ---
+    # - name: "conformer_shallow"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+    #     - "data.batch_size=32"
+
+    # # --- 4. Conformer Regularized (Lite + Dropout 0.3) ---
+    # - name: "conformer_reg"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "model.dropout=0.3" 
+    #     - "data.batch_size=32"
+
+    # # --- 5. Conformer Plateau (Scheduler Test) ---
+    # - name: "conformer_plateau"
+    #   resume_id: 1
+    #   resume_checkpoint_type: "last"
+    #   overrides:
+    #     - "model.type=conformer"
+    #     - "model.hidden_dim=256"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+    #     - "training.scheduler=plateau"
+    #     - "data.batch_size=32"
+
+    # --- 6. GCN 6-Layer (Dim 32) ---
+    - name: "gcn_small_6"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=32"
+        - "model.num_layers=6"
+        - "data.batch_size=16" # GCN usually handles larger batch, but let's be safe logic wise
+
+    # --- 7. GCN 3-Layer (Dim 64) ---
+    - name: "gcn_small_3"
+      overrides:
+        - "model.type=gcn"
+        - "model.hidden_dim=64"
+        - "model.num_layers=3"
+        - "data.batch_size=16" 
+
+

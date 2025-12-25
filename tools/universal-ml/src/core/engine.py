@@ -441,6 +441,16 @@ class Engine:
             # Update progress bar
             pbar.set_postfix(loss=f"{loss:.4f}")
             
+            # Print Training Samples (Batch 0)
+            if i == 0 and 'preds' in metrics:
+                logger.info("--- Training Samples (Batch 0) ---")
+                preds = metrics['preds']
+                targets = metrics['targets']
+                for j in range(min(2, len(preds))):
+                    logger.info(f"Train Target: {targets[j]}")
+                    logger.info(f"Train Pred  : {preds[j]}")
+                    logger.info("-" * 30)
+            
             if self.debug_mode and i >= 0: # Break after 1st batch (index 0)
                 logger.info("DEBUG: Breaking train loop")
                 break
@@ -509,9 +519,9 @@ class Engine:
                 logger.info("--- Validation Samples (Batch 0) ---")
                 preds = metrics['preds']
                 targets = metrics['targets']
-                for j in range(min(3, len(preds))):
-                    logger.info(f"Target: {targets[j]}")
-                    logger.info(f"Pred  : {preds[j]}")
+                for j in range(min(2, len(preds))):
+                    logger.info(f"Val Target: {targets[j]}")
+                    logger.info(f"Val Pred  : {preds[j]}")
                     logger.info("-" * 30)
                 
         avg_loss = total_loss / max(1, steps)

@@ -1,0 +1,229 @@
+sweep:
+  name: "component_fusion_sweep_v2"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.root=data/processed_data_component_tokens"
+    - "data.max_frames=200"
+    - "data.masking_ratio=0.0" 
+    
+    # --- MODEL ARCHITECTURE ---
+    - "model.type='conformer'"
+    - "model.input_type='tokens'"
+    
+    # --- COMPONENT CONFIGURATION ---
+    - "model.components.hands.k_values=[64, 256, 1024]"
+    - "model.components.face.k_values=[64, 256]"
+    - "model.components.pose.k_values=[32, 128]"
+    
+    - "model.token_embed_dim=64" 
+    
+    # Base Params (Starting Point)
+    - "model.input_dim=256"      
+    - "model.num_layers=4"       
+    - "model.hidden_dim=256"     
+    - "model.decoder_layers=2"   
+    - "model.nhead=4"
+    
+    # --- TRAINING configuration ---
+    - "data.batch_size=128"        
+    - "trainer.accumulate_grad_batches=1"
+    - "training.amp=true"
+    - "trainer.repeat_train_loader=3" 
+    - "training.weight_decay=0.001"      
+    
+    # Seq2Seq Mode
+    - "training.ctc_weight=0.0" 
+    - "model.architecture='seq2seq'" 
+    
+    # Standard Training Params
+    - "trainer.epochs=150" # Reduced slightly as overfitting was early
+    - "trainer.patience=15"
+    - "training.freeze_encoder_epochs=0"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=5"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=5"
+    
+  experiments:
+    # --- GROUP A: Smaller Models (Combat Overfitting via Capacity) ---
+    
+    # 1. Tiny Model (128 Dim)
+    - name: "S6_Exp1_Tiny"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.2"
+
+    # 2. Shallow Model (2 Layers)
+    - name: "S6_Exp2_Shallow"
+      overrides:
+        - "model.num_layers=2"
+        - "model.decoder_layers=1"
+        - "model.dropout=0.2"
+
+    # 3. Micro Model (64 Dim - Very Small)
+    - name: "S6_Exp3_Micro"
+      overrides:
+        - "model.input_dim=64"
+        - "model.hidden_dim=64"
+        - "model.dropout=0.1"
+        
+    # 4. Tiny + Shallow (128 Dim, 2 Layers)
+    - name: "S6_Exp4_TinyShallow"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=2"
+        - "model.dropout=0.2"
+
+    # --- GROUP B: Regularization Heavy (Combat Overfitting via Constraints) ---
+
+    # 5. High Dropout (0.4)
+    - name: "S6_Exp5_Dropout04"
+      overrides:
+        - "model.dropout=0.4"
+        
+    # 6. Very High Dropout (0.5)
+    - name: "S6_Exp6_Dropout05"
+      overrides:
+        - "model.dropout=0.5"
+
+    # 7. High Weight Decay (0.01 -> 0.05)
+    - name: "S6_Exp7_HighWD"
+      overrides:
+        - "training.weight_decay=0.05"
+
+    # 8. High Label Smoothing (0.25)
+    - name: "S6_Exp8_Smooth025"
+      overrides:
+        - "training.label_smoothing=0.25"
+
+    # 9. Input Noise (0.1)
+    - name: "S6_Exp9_InputNoise"
+      overrides:
+        - "data.aug_noise_sigma=0.1"
+
+    # --- GROUP C: Optimization Tuning ---
+
+    # 10. Low LR (0.0001 - Generic Reg)
+    - name: "S6_Exp10_LowLR"
+      overrides:
+        - "training.lr=0.0001"
+        - "training.warmup_epochs=10"
+
+    # 11. Cosine Scheduler
+    - name: "S6_Exp11_Cosine"
+      overrides:
+        - "training.scheduler='cosine'"
+
+    # 12. Scheduler Aggressive (Factor 0.5)
+    - name: "S6_Exp12_AggressiveSched"
+      overrides:
+        - "training.scheduler_factor=0.5"
+        - "training.scheduler_patience=3"
+
+    # --- GROUP D: Regularization Combos (The "Kitchen Sinks") ---
+
+    # 13. Reg Combo 1 (Drop 0.3 + WD 0.02)
+    - name: "S6_Exp13_RegCombo1"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.02"
+
+    # 14. Reg Combo 2 (Drop 0.4 + Smooth 0.2)
+    - name: "S6_Exp14_RegCombo2"
+      overrides:
+        - "model.dropout=0.4"
+        - "training.label_smoothing=0.2"
+
+    # 15. The "Anti-Overfit" Special (Small + Reg)
+    - name: "S6_Exp15_AntiOverfit_Tiny"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.01"
+
+    # 16. Augmentation Focused
+    - name: "S6_Exp16_AugFocused"
+      overrides:
+        - "data.aug_noise_sigma=0.05"
+        - "data.aug_time_scale=0.3"
+        - "model.dropout=0.2"
+
+    # --- GROUP E: Architecture Variations (Small-Medium) ---
+
+    # 17. Thin & Deep (4L, 128D)
+    - name: "S6_Exp17_ThinDeep"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=4"
+        
+    # 18. Wide & Shallow (2L, 384D)
+    - name: "S6_Exp18_WideShallow"
+      overrides:
+        - "model.input_dim=384"
+        - "model.hidden_dim=384"
+        - "model.num_layers=2"
+        - "model.dropout=0.3"
+
+    # 19. Encoder Heavy Small (6 Enc, 1 Dec, 128D)
+    - name: "S6_Exp19_EncHeavy_Small"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=6"
+        - "model.decoder_layers=1"
+
+    # 20. Decoder Heavy Small (2 Enc, 4 Dec, 128D)
+    - name: "S6_Exp20_DecHeavy_Small"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.num_layers=2"
+        - "model.decoder_layers=4"
+        
+    # 21. High Heads (8 Heads, 256 Dim)
+    - name: "S6_Exp21_HighHeads"
+      overrides:
+        - "model.nhead=8"
+        - "model.dropout=0.2"
+
+    # 22. Standard + Max Reg (Base size, max reg)
+    - name: "S6_Exp22_BaseMaxReg"
+      overrides:
+        - "model.dropout=0.4"
+        - "training.weight_decay=0.02"
+        - "training.label_smoothing=0.2"
+        - "data.aug_noise_sigma=0.05"
+
+    # --- GROUP F: The "Big" Ones (Testing Hypotheses - Last) ---
+
+    # 23. Deep Model (8 Layers) - Reduced Batch
+    - name: "S6_Exp23_Deep8"
+      overrides:
+        - "model.num_layers=8"
+        - "model.decoder_layers=4"
+        - "data.batch_size=64"
+        - "model.dropout=0.3" # Higher dropout for deep
+
+    # 24. Wide Model (512 Dim) - Reduced Batch
+    - name: "S6_Exp24_Wide512"
+      overrides:
+        - "model.input_dim=512"
+        - "model.hidden_dim=512"
+        - "data.batch_size=64"
+        - "model.dropout=0.3"
+
+    # 25. The Final Test (Deep & Wide Balanced)
+    - name: "S6_Exp25_DeepWide_Bal"
+      overrides:
+        - "model.num_layers=6"
+        - "model.input_dim=384"
+        - "model.hidden_dim=384"
+        - "data.batch_size=64"
+        - "model.dropout=0.3"

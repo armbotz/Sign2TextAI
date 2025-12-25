@@ -57,7 +57,7 @@ class Seq2SeqModel(nn.Module):
         return decoder_logits, memory
             
     def _forward_parallel(self, tgt, memory, src_lengths, tgt_mask, tgt_pad_mask):
-        tgt_emb = self.tgt_embedding(tgt) # (B, L, H)
+        tgt_emb = self.tgt_embedding(tgt) * math.sqrt(self.hidden_dim) # (B, L, H)
         tgt_emb = self.pos_encoder(tgt_emb)
         
         src_key_pad_mask = None
@@ -98,7 +98,7 @@ class Seq2SeqModel(nn.Module):
             if t > 1 and current_input.size(1) > L: break
 
             # Embed
-            tgt_emb = self.tgt_embedding(current_input)
+            tgt_emb = self.tgt_embedding(current_input) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder (Pass full history)
@@ -144,7 +144,7 @@ class Seq2SeqModel(nn.Module):
         
         for k in range(max_len):
             # Embed current sequence
-            tgt_emb = self.tgt_embedding(generated)
+            tgt_emb = self.tgt_embedding(generated) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder (No causal mask needed if we pass whole sequence? 
@@ -220,7 +220,7 @@ class Seq2SeqModel(nn.Module):
         
         for k in range(max_len):
             # Embed current sequences
-            tgt_emb = self.tgt_embedding(generated)
+            tgt_emb = self.tgt_embedding(generated) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder

@@ -297,23 +297,36 @@ def main():
                         has_geometry = any(step.get('name') == 'geometry' for step in cfg.pipeline)
                         
                         if has_geometry:
-                            # Standard 86 landmarks (7 channels) + Geometry (202) = 804
-                            # We construct explicit metadata
+                            # Detect 2D vs 3D based on total dimension
+                            # 2D: 86*7 + 202 = 804
+                            # 3D: 86*10 + 287 = 1147
+                            
+                            is_3d = detected_dim > 900
+                            
+                            if is_3d:
+                                lm_dim = 86 * 10 # 860
+                                geo_dim = detected_dim - lm_dim # Should be 287
+                                channels = ["x", "y", "z", "vx", "vy", "vz", "ax", "ay", "az", "confidence"]
+                            else:
+                                lm_dim = 602
+                                geo_dim = detected_dim - lm_dim # 202
+                                channels = ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+                                
                             extra_metadata = {
                                 "feature_structure": {
                                     "landmarks": {
                                         "count": 86, 
-                                        "dim": 602,
-                                        "channels": ["x", "y", "vx", "vy", "ax", "ay", "confidence"]
+                                        "dim": lm_dim,
+                                        "channels": channels
                                     },
                                     "geometry": {
-                                        "dim": detected_dim - 602, # Should be 202
+                                        "dim": geo_dim,
                                         "components": ["static_bones", "face_bones", "angles", "interactions"]
                                     }
                                 }
                             }
                             detected_channels = [] # Custom structure
-                            logger.info(f"Auto-detected Feature Dim: {detected_dim}. Geometry enabled.")
+                            logger.info(f"Auto-detected Feature Dim: {detected_dim}. Geometry enabled (3D={is_3d}).")
                         else:
                             # Standard Fallback
                             num_landmarks = detected_dim // 7

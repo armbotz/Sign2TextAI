@@ -270,3 +270,31 @@ scheduling:
     end_epoch: 30
     mode: "linear" # linear, step, cosine
 ```
+
+### 7.5. Component Fusion (Multi-K V2)
+**New in V2**: The system now supports "Component-Based Tokenization", where different body parts are tokenized separately.
+
+*   **Config**: Defined under `model.components` (e.g., `hands`, `face`, `pose`).
+*   **Data Flow**:
+    1.  `ASLDataset` loads tokens for each component (e.g., `hands_left`, `face`).
+    2.  `PyTorchAdapter` initializes separate `nn.Embedding` layers for each component stream.
+    3.  **Embeddings**: Each component can have multiple "K" streams (e.g., K=64, K=256).
+    4.  **Fusion**: All embeddings are concatenated and projected to `model.input_dim` via a linear layer.
+*   **Key Params**:
+    *   `model.input_type='tokens'`: Activates this mode.
+    *   `model.token_embed_dim`: Dimension of *individual* stream embeddings (e.g., 64).
+    *   `model.input_dim`: Target dimension *after* fusion (e.g., 256 for Conformer).
+
+## 8. Utility Scripts
+
+### 8.1. Tokenization V2 (`src/scripts/run_tokenization_v2.py`)
+**Purpose**: Generates component-specific semantic tokens from raw landmarks.
+*   **Input**: Parquet files with global landmarks.
+*   **Process**:
+    1.  **Extract**: Slices landmarks into semantic groups (Hands, Face, Pose).
+    2.  **Normalize**: Applies logical normalization (e.g., root-centering hands).
+    3.  **Cluster**: Runs MiniBatch K-Means on each group/stream.
+    4.  **Tokenize**: Assigns cluster IDs to every frame.
+*   **Output**: New Parquet files containing `token_ids_{component}_{k}` columns.
+
+```

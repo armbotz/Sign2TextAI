@@ -25,6 +25,8 @@ class TransformerModel(nn.Module):
         if kwargs:
             raise TypeError(f"TransformerModel received unexpected arguments: {list(kwargs.keys())}")
         
+        self.hidden_dim = hidden_dim
+        
         self.embedding = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
@@ -48,7 +50,7 @@ class TransformerModel(nn.Module):
         # x: (Batch, Time, Feats) -> (Time, Batch, Feats) for Transformer
         x = x.permute(1, 0, 2)
         
-        x = self.embedding(x)
+        x = self.embedding(x) * math.sqrt(self.hidden_dim)
         x = self.pos_encoder(x)
         
         # Create padding mask if lengths are provided

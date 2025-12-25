@@ -108,3 +108,61 @@ This document tracks the critical technical challenges encountered during the de
 -   User re-processed data at **24 FPS**.
 -   **Result**: The same model reached **0.03 BLEU at Epoch 17** (nearly 2x faster) and continued to improve.
 **Lesson**: For Sign Language, frame rate is not just "smoothness"—it is information content. 10 FPS is below the Nyquist rate for fast hand movements.
+
+## 12. The "Argument Leak" (Strict Configs)
+**Symptom**: `TypeError: ConformerModel.__init__() got an unexpected keyword argument 'components'`.
+**Cause**:
+-   **Config Passing**: We passed the entire `encoder_kwargs` (derived from `model` config) to the `ConformerModel` constructor.
+-   **New Params**: We added `components` to the config for the Adapter, but the inner Model didn't know what to do with it and crashed.
+**Fix**:
+-   **Filtering**: Explicitly popped `components`, `token_embed_dim`, and `k_values` from `encoder_kwargs` in `PyTorchAdapter._init_model` before instantiation.
+
+## 13. The "Dimension Collision" (Auto-Config vs. Manual)
+**Symptom**: Model initialized with `input_dim=1147` (Feature Dim) instead of `input_dim=256` (Target Model Dim), leading to massive parameter explosion or mismatches.
+**Cause**:
+-   **Auto-Config**: `ASLDataset` automatically detects the feature dimension (1147 for Hands+Face+Pose+Geometry) and overrides `model.input_dim`.
+-   **Component Fusion**: In Multi-K, `input_dim` means the *output* of the fusion projection, not the raw input.
+**Fix**:
+-   **Decoupling**: Renamed the embedding sizing param to `token_embed_dim`.
+-   **Logic**: If `input_type='tokens'`, `PyTorchAdapter` ignores the auto-configured `input_dim` for embedding initialization and uses `token_embed_dim` (64) instead. The `input_dim` (256) is reserved for the Transformer backbone.
+
+## 14. The "Scope Ghost" (NameError)
+**Symptom**: `NameError: name 'vid_tokens' is not defined` in `ASLDataset`.
+**Cause**:
+-   **Refactoring**: Logic was moved into an `if is_tokenized:` block, but the variable `vid_tokens` was only defined in the loop *above* the block or assumed to be globally available from context, but was actually missing initialization inside the specific `isinstance` check branch.
+**Fix**:
+-   **Assignment**: Explicitly assigned `vid_tokens = video_tokens_list[i]` before usage.
+
+## 15. The "Silent Array" (CUDA Assert)
+**Symptom**: `RuntimeError: CUDA error: device-side assert triggered`.
+**Cause**:
+-   **Index Mismatch**: The DataLoader padding constant was `2048` (to support vocab sizes up to ~2000).
+-   **Initialization**: The Component Embeddings were initialized based on K-values (e.g., K=64 -> Vocab=66).
+-   **Crash**: When the model encountered a padding token `2048` in a stream that only expected `66`, it tried to access index 2048 in a tensor of size 66.
+**Fix**:
+-   **Standardization**: Enforced `GLOBAL_PAD_IDX = 2048` for *all* component embeddings, regardless of their individual K-values.
+
+## 16. The "Type Blindness" (Validation Crash)
+**Symptom**: `AttributeError: 'dict' object has no attribute 'numel'` (and later `dim`).
+**Cause**:
+-   **Legacy Assumptions**: The `val_step` code assumed `video_tokens` was always a `torch.Tensor`.
+-   **New Reality**: With Component Fusion, `video_tokens` became a `dict` of tensors.
+**Fix**:
+-   **Type Checking**: Added explicit checks `if isinstance(video_tokens, dict): ...` to bypass legacy tensor-specific validations (`numel()`, `dim()`) that don't apply to dictionaries.
+
+## 17. The "Masking Mismatch" (Feature vs. Token)
+**Symptom**: `independent_masking=True` failed silently or behaved identically to global masking.
+**Cause**:
+-   **Hardcoded Shapes**: The masking logic expects a specific feature shape (602 dim) to identify body parts.
+-   **New Data**: The new scaled geometry data has 1147 dimensions.
+-   **Fallback**: The code caught the reshape error and fell back to global zeroing.
+**Fix**:
+-   **Architecture Decision**: Realized `masking_ratio` (Zeroing) is for *Continuous Features*, while `token_masking_prob` (Replacement) is for *Discrete Tokens*. For tokens, we rely on the latter.
+
+## 18. The "Capacity Trap" (Overfitting)
+**Symptom**: Large models (12 Layers, 768 Dim) overfitted immediately (Epoch 15).
+**Cause**:
+-   **Data Size**: The dataset is relatively small for such massive Transformer capacities.
+-   **Regularization**: Default dropout/weight decay was insufficient for parameters > 50M.
+**Fix**:
+-   **Pivot**: Shifted sweep strategy to "Small & Diligent" (2-4 Layers, 128 Dim) with heavy regularization (Dropout 0.5, Smooth 0.25).

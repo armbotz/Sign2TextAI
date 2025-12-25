@@ -33,7 +33,7 @@ pipeline:
   - name: "selection"
     params: { }
   - name: "normalization"
-    params: { method: "rotation_agnostic" }
+    params: { method: "simple_3d" }
   - name: "kinematics"
     params: { compute_acceleration: true }
   - name: "geometry"

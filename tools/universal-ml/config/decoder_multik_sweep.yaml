@@ -1,0 +1,99 @@
+sweep:
+  name: "decoder_multik_fusion"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.root=data/processed_data_clustered_tokens" # Output of run_tokenization
+    - "data.max_frames=200"
+    - "data.masking_ratio=0.0" # No masking for tokens
+    
+    # --- MODEL ARCHITECTURE ---
+    - "model.type='conformer'"
+    - "model.input_type='tokens'" # Activates Embedding Layer
+    
+    # Multi-K Config
+    - "model.k_values=[64, 128, 256, 512, 1024, 2048]" # Multi-K List
+    - "model.token_embed_dim=64" # Per-K Embedding Size (Input to Projection)
+    - "model.input_dim=256"      # Model Hidden Dim (Output of Projection -> Conformer Input)
+    
+    - "model.num_layers=4"       # Standard Conformer Encoder Layers
+    - "model.hidden_dim=256"     # Match input_dim
+    - "model.decoder_layers=2"   # Explicitly set Decoder Depth (Default is often 4)
+    - "model.nhead=4"
+    
+    # --- TRAINING configuration ---
+    - "data.batch_size=128"        
+    - "trainer.accumulate_grad_batches=1"
+    - "training.amp=true"
+    - "trainer.repeat_train_loader=3" # Repeat loader 10x per epoch
+    - "training.weight_decay=0.001"      
+    
+    # Disable CTC (Seq2Seq Mode)
+    - "training.ctc_weight=0.0" 
+    - "model.architecture='seq2seq'" # Explicitly set architecture mode
+    
+    # Standard Training Params
+    - "trainer.epochs=200"
+    - "trainer.patience=5"
+    - "training.freeze_encoder_epochs=0"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=3"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=3"
+    
+  experiments:
+    # 1. High Dropout Baseline
+    - name: "S4_Exp1_HighDropout"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.01"
+
+    # 2. Tiny Model (128 Dim)
+    - name: "S4_Exp2_TinyModel"
+      overrides:
+        - "model.input_dim=128"
+        - "model.hidden_dim=128"
+        - "model.dropout=0.2"
+
+    # 3. Nano Model (64 Dim)
+    - name: "S4_Exp3_NanoModel"
+      overrides:
+        - "model.input_dim=64"
+        - "model.hidden_dim=64"
+        - "model.dropout=0.1"
+
+    # 4. Shallow Model (1 Layer)
+    - name: "S4_Exp4_SingleLayer"
+      overrides:
+        - "model.num_layers=1"
+        - "model.decoder_layers=1"
+        - "model.dropout=0.2"
+
+    # 5. Heavy Token Masking
+    - name: "S4_Exp5_Masking025"
+      overrides:
+        - "data.masking_ratio=0.25"
+        - "model.dropout=0.1"
+
+    # 6. High Label Smoothing
+    - name: "S4_Exp6_Smoothing025"
+      overrides:
+        - "training.label_smoothing=0.25"
+        - "model.dropout=0.2"
+
+    # 7. Max Augmentation
+    - name: "S4_Exp7_MaxAugment"
+      overrides:
+        - "data.aug_noise_sigma=0.05"
+        - "data.aug_time_scale=0.4"
+        - "model.dropout=0.2"
+
+    # 8. Kitchen Sink (Combined Reg)
+    - name: "S4_Exp8_KitchenSink"
+      overrides:
+        - "model.dropout=0.3"
+        - "training.weight_decay=0.02"
+        - "training.label_smoothing=0.2"
+        - "data.masking_ratio=0.15"
