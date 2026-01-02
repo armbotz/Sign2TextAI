@@ -1402,6 +1402,278 @@ sweep:
 
 
 ================================================================================
+FILE: decoder_geometry_s3_24fps_zaxisSCALED_NIGHT2_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_zaxisSCALED_NIGHT2_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies_SCALED_NIGTH2"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root='data/processed_data_scaled'" # Point to Scaled Data
+    - "data.batch_size=16"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=3" # New Baseline (User wanted 2 or 3)
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS
+    - "model.num_layers=4"
+    - "model.nhead=4"
+    - "model.dropout=0.1"
+    - "model.decoder_layers=4"
+    - "training.weight_decay=0.0001"
+    - "training.lr=0.0007"        # Safe Middle Baseline
+
+  experiments:
+    
+    # 1. Baseline Center (LR=0.0007, Accum=3)
+    - name: "S3_NIGTH2_Baseline_LR7e4_Accum3"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+
+    # 2. Higher LR (LR=0.0009, Accum=3) - Touching upper limit
+    - name: "S3_NIGTH2_HighLR_LR9e4_Accum3"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.0009"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+
+    # 3. Lower LR / Faster Updates (LR=0.0006, Accum=2)
+    - name: "S3_NIGTH2_LowLR_FastUpd_LR6e4_Accum2"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.0006"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=2"
+
+    # 4. Standard LR / Faster Updates (LR=0.00075, Accum=2)
+    - name: "S3_NIGTH2_MidLR_FastUpd_LR75e5_Accum2"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.00075"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=2"
+
+    # 5. Architecture: Shallow (Enc=3, Dec=2)
+    - name: "S3_NIGTH2_Arch_Shallow_E3D2"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+
+    # 6. Architecture: Very Shallow (Enc=2, Dec=1)
+    - name: "S3_NIGTH2_Arch_VeryShallow_E2D1"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+        - "model.num_layers=2"
+        - "model.decoder_layers=1"
+
+    # 7. No CTC (Pure Seq2Seq)
+    - name: "S3_NIGTH2_NoCTC"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.0"
+        - "trainer.accumulate_grad_batches=3"
+
+    # 8. Combo: Fast Updates + Shallow (LR=0.0008, Accum=2, E3D2)
+    - name: "S3_NIGTH2_Combo_FastShallow"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0008"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=2"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+
+
+================================================================================
+FILE: decoder_geometry_s3_24fps_zaxisSCALED_NIGHT_sweep.yaml
+PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_zaxisSCALED_NIGHT_sweep.yaml
+================================================================================
+
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies_SCALED_NIGHT"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root='data/processed_data_scaled'" # Point to Scaled Data
+    - "data.batch_size=16"        # User confirmed this works
+    - "trainer.accumulate_grad_batches=3" # New Baseline (User wanted 2 or 3)
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS
+    - "model.num_layers=4"
+    - "model.nhead=4"
+    - "model.dropout=0.1"
+    - "model.decoder_layers=4"
+    - "training.weight_decay=0.0001"
+    - "training.lr=0.0007"        # Safe Middle Baseline
+
+  experiments:
+    
+    # 1. Baseline Center (LR=0.0007, Accum=3)
+    - name: "S3_NIGHT_Baseline_LR7e4_Accum3"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+
+    # 2. Higher LR (LR=0.0009, Accum=3) - Touching upper limit
+    - name: "S3_NIGHT_HighLR_LR9e4_Accum3"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.0009"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+
+    # 3. Lower LR / Faster Updates (LR=0.0006, Accum=2)
+    - name: "S3_NIGHT_LowLR_FastUpd_LR6e4_Accum2"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.0006"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=2"
+
+    # 4. Standard LR / Faster Updates (LR=0.00075, Accum=2)
+    - name: "S3_NIGHT_MidLR_FastUpd_LR75e5_Accum2"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.00075"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=2"
+
+    # 5. Architecture: Shallow (Enc=3, Dec=2)
+    - name: "S3_NIGHT_Arch_Shallow_E3D2"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+
+    # 6. Architecture: Very Shallow (Enc=2, Dec=1)
+    - name: "S3_NIGHT_Arch_VeryShallow_E2D1"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=3"
+        - "model.num_layers=2"
+        - "model.decoder_layers=1"
+
+    # 7. No CTC (Pure Seq2Seq)
+    - name: "S3_NIGHT_NoCTC"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0007"
+        - "training.ctc_weight=0.0"
+        - "trainer.accumulate_grad_batches=3"
+
+    # 8. Combo: Fast Updates + Shallow (LR=0.0008, Accum=2, E3D2)
+    - name: "S3_NIGHT_Combo_FastShallow"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=15"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.lr=0.0008"
+        - "training.ctc_weight=0.2"
+        - "trainer.accumulate_grad_batches=2"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+
+
+================================================================================
 FILE: decoder_geometry_s3_24fps_zaxisSCALED_sweep.yaml
 PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\config\decoder_geometry_s3_24fps_zaxisSCALED_sweep.yaml
 ================================================================================
@@ -1417,11 +1689,11 @@ sweep:
     - "trainer.accumulate_grad_batches=4"
     - "training.amp=true"
     - "data.max_frames=1200"      # Adapted for 24 FPS (500 * 2.4)
-    - "model.num_layers=2"
+    - "model.num_layers=4"
     - "model.nhead=4"
-    - "model.dropout=0.2"
-    - "model.decoder_layers=1"
-    - "training.weight_decay=0.01"
+    - "model.dropout=0.1"
+    - "model.decoder_layers=4"
+    - "training.weight_decay=0.0001"
 
   experiments:
     # # Set 0: Baseline (Landmarks Only) - The Control Test
@@ -1459,12 +1731,12 @@ sweep:
       overrides:
         - "data.use_features=['geometry']"
         - "trainer.epochs=200"
-        - "trainer.patience=10"
+        - "trainer.patience=15"
         - "training.scheduler=warmup_plateau"
         - "training.warmup_epochs=15"
         - "training.scheduler_factor=0.8"
-        - "training.scheduler_patience=5"
-        - "training.lr=0.0005"
+        - "training.scheduler_patience=3"
+        - "training.lr=0.001"
         - "training.ctc_weight=0.2"
         - "model.pretrained_run_id=null"
         - "training.freeze_encoder_epochs=0"

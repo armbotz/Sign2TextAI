@@ -2,9 +2,35 @@ import torch
 import torch.nn as nn
 import math
 
+from .transformer import PositionalEncoding
+
 class Swish(nn.Module):
     def forward(self, x):
         return x * torch.sigmoid(x)
+
+class Conv1dSubsampling(nn.Module):
+    """
+     Convolutional Subsampling to reduce sequence length (Stride 4).
+     Essential for 24 FPS video to reduce time dim from ~500 -> ~125.
+    """
+    def __init__(self, input_dim, hidden_dim):
+        super().__init__()
+        self.conv = nn.Sequential(
+            # Layer 1: Stride 2 (T -> T/2)
+            nn.Conv1d(input_dim, hidden_dim, kernel_size=3, stride=2, padding=1),
+            nn.ReLU(),
+            # Layer 2: Stride 2 (T/2 -> T/4)
+            nn.Conv1d(hidden_dim, hidden_dim, kernel_size=3, stride=2, padding=1),
+            nn.ReLU(),
+        )
+        self.out_proj = nn.Linear(hidden_dim, hidden_dim)
+
+    def forward(self, x):
+        # x: (Batch, Time, Dim) -> Permute for Conv1d -> (Batch, Dim, Time)
+        x = x.permute(0, 2, 1) 
+        x = self.conv(x)
+        x = x.permute(0, 2, 1) # Back to (B, T/4, D)
+        return self.out_proj(x)
 
 class ConformerBlock(nn.Module):
     def __init__(self, d_model, nhead, kernel_size=31, dropout=0.1):
@@ -50,7 +76,7 @@ class ConformerBlock(nn.Module):
         self.norm_out = nn.LayerNorm(d_model)
 
     def forward(self, x, mask=None):
-        # x: (Time, Batch, Dim)
+        # x: (Batch, Time, Dim)
         
         # FF1 (Macaron style: 0.5 * FF)
         x = x + 0.5 * self.ff1(x)
@@ -77,12 +103,16 @@ class ConformerModel(nn.Module):
     def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1, kernel_size=15):
         super().__init__()
         
-        self.embedding = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.ReLU(),
-            nn.Dropout(dropout)
-        )
+        self.hidden_dim = hidden_dim
+        
+        # Fix 10: Temporal Subsampling (Stride 4)
+        # Replaces simple Linear(1:1) with Conv1d(1:4)
+        self.embedding = Conv1dSubsampling(input_dim, hidden_dim)
+        self.embedding_dropout = nn.Dropout(dropout)
+        
+        # Explicit Positional Encoding (Video Time)
+        # Max length 5000 + 5 buffer for safety
+        self.pos_encoder = PositionalEncoding(hidden_dim, max_len=5005, dropout=dropout)
         
         self.layers = nn.ModuleList([
             ConformerBlock(hidden_dim, nhead, kernel_size=kernel_size, dropout=dropout)
@@ -93,12 +123,20 @@ class ConformerModel(nn.Module):
 
     def forward(self, x, lengths=None):
         # x: (Batch, Time, Feats)
-        x = self.embedding(x)
+        x = self.embedding(x) 
+        x = self.embedding_dropout(x)
+        x = x * math.sqrt(self.hidden_dim) # Scaling
+        
+        x = self.pos_encoder(x) # Add "Video Time" signal
         
         # Mask
         mask = None
         if lengths is not None:
-             # (Batch, Time, Feats)
+            # Fix 10: Adjust lengths for Subsampling (Stride 4)
+            # Fix: Clamp to min=1 to prevent empty masks -> NaN Attention
+            lengths = self.get_output_lengths(lengths)
+             
+            # (Batch, Time, Feats)
             batch_size, time_steps, _ = x.size()
             
             # Create mask (Batch, Time)
@@ -109,3 +147,12 @@ class ConformerModel(nn.Module):
             x = layer(x, mask)
             
         return self.fc(x)
+
+    def get_output_lengths(self, lengths):
+        """
+        Returns the output sequence lengths after subsampling.
+        Used by CTC Loss and Decoder Masking.
+        NOTE: Clamped to min=1 to prevent CTC/Attention NaNs on very short files.
+        """
+        # Fix: Clamp to min=1
+        return torch.div(lengths, 4, rounding_mode='floor').clamp(min=1)

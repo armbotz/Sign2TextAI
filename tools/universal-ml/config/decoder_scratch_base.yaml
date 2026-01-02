@@ -17,7 +17,9 @@ data:
   max_frames: 500
   # Standard augmentation
   aug_noise_sigma: 0.01
-  aug_time_scale: 0.15
+  aug_time_scale: 0.2
+  masking_ratio: 0.2
+  independent_masking: True
 
 model:
   architecture: "seq2seq"

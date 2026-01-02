@@ -1356,7 +1356,7 @@ def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[s
     # We need to find max token length in this batch
     token_lengths = [len(x['token_ids']) for x in batch]
     max_token_len = max(token_lengths)
-    padded_tokens = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
+    padded_token_ids = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
     # Wait, BPE might have specific PAD ID. 
     # But for CTC, we usually don't pad targets with 0 if 0 is blank.
     # Actually, PyTorch CTCLoss takes target_lengths, so padding value doesn't matter much as long as we ignore it.
@@ -1364,38 +1364,65 @@ def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[s
     # However, tokenizer might use 0 for something else.
     # Let's check tokenizer in PyTorchAdapter.
     
-    for i, item in enumerate(batch):
-        kps = item['keypoints']
-        target = item['target_keypoints']
-        mask = item.get('mask')
-        len_i = item['length']
+    for i, x in enumerate(batch):
+        length = x['length']
+        is_tokenized = x.get('is_tokenized', False) # Assuming this flag exists in the item
         
-        # Check if dummy
-        if kps.numel() > 1:
-            padded_kps[i, :len_i, :] = kps
-            padded_targets[i, :len_i, :] = target
-            
-        if mask is not None:
-             padded_masks[i, :len_i] = mask
-
-        # Video Tokens
-        # Video Tokens
-        vid_tokens = item.get('video_tokens', None)
-        if vid_tokens is not None:
-            if isinstance(vid_tokens, dict):
-                # Component Dict
-                for key, v_tensor in vid_tokens.items():
-                    # Check shape
-                    if v_tensor.numel() > 0:
-                        padded_video_tokens[key][i, :len_i] = v_tensor
-            elif vid_tokens.numel() > 1:
-                # Standard Tensor
-                padded_video_tokens[i, :len_i] = vid_tokens
-            
-        texts.append(item['text'])
+        # --- Continuous Keypoints Padding ---
+        # Use Replication Padding (Copy last frame) instead of Zeros
+        # Zeros (Mean) can look like "Return to Neutral" in normalized data
+        if not is_tokenized and x['keypoints'] is not None and x['keypoints'].numel() > 1:
+             # Copy valid data
+             kps_data = x['keypoints']
+             if isinstance(kps_data, np.ndarray):
+                 kps_data = torch.from_numpy(kps_data)
+             
+             padded_kps[i, :length] = kps_data
+             
+             # Replicate last frame for the rest
+             if length < max_len:
+                 last_frame = kps_data[length-1]
+                 padded_kps[i, length:] = last_frame
         
-        tokens = item['token_ids']
-        padded_tokens[i, :len(tokens)] = tokens
+        # --- Token Padding (Discrete) ---
+        else:
+             # For tokens, use generic pad value (usually in x['video_tokens'] or handled below)
+             # Wait, strict logic needed.
+             pass
+        
+        if x.get('target_keypoints') is not None and x['target_keypoints'].numel() > 1:
+             padded_targets[i, :length] = x['target_keypoints'] # target_keypoints is already a tensor
+             # Should we replicate targets too? For MAE, usually we ignore padded loss.
+             # So zeros is fine if masked.
+             
+        # Mask is (T,)
+        mask_ratio = x.get('mask_ratio', 1.0) # If not present, assume full mask (1.0)
+        if x.get('mask') is not None and x['mask'].numel() > 0:
+             padded_masks[i, :length] = x['mask']
+        # The original instruction had `padded_masks[i, :int(length * x.get('mask_ratio', 1.0))] = 1.0`
+        # This implies the mask is generated here, but the dataset already yields a 'mask' tensor.
+        # Sticking to the dataset's 'mask' tensor for consistency.
+        
+        # --- Token Handling ---
+        vt = x.get('video_tokens')
+        if vt is not None:
+            if isinstance(vt, dict):
+                 for key, tensor in vt.items():
+                      # tensor (T, K)
+                      T_curr = tensor.shape[0]
+                      padded_video_tokens[key][i, :T_curr] = tensor
+                      
+            elif isinstance(vt, torch.Tensor):
+                 # tensor (T, K) or (T,)
+                 T_curr = vt.shape[0]
+                 if vt.ndim > 1:
+                      # Multi-K or just (T, 1)
+                      padded_video_tokens[i, :T_curr, :] = vt
+                 else:
+                      padded_video_tokens[i, :T_curr] = vt
+        
+        tokens = x['token_ids']
+        padded_token_ids[i, :len(tokens)] = tokens
         
     return {
         "keypoints": padded_kps,
@@ -1403,8 +1430,8 @@ def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[s
         "target_keypoints": padded_targets,
         "mask": padded_masks,
         "lengths": lengths,
-        "texts": texts,
-        "token_ids": padded_tokens,
+        "texts": [x['text'] for x in batch],
+        "token_ids": padded_token_ids,
         "token_lengths": torch.tensor(token_lengths, dtype=torch.long)
     }
 
@@ -1981,8 +2008,10 @@ PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\src\models\a
 
 import torch
 import torch.nn as nn
+import math
 from .shift_gcn import ShiftGCN, get_adjacency_matrix, get_dual_adjacency_matrices
 from .squeezeformer import SqueezeFormerBlock
+from .transformer import PositionalEncoding
 
 class ASLTranslator(nn.Module):
     """
@@ -2033,6 +2062,10 @@ class ASLTranslator(nn.Module):
             # --- Stream 1: Body (0-43, 44 nodes) ---
             self.proj_body = nn.Linear(self.num_channels, SUB_DIM)
             self.gcn_body = nn.ModuleList([ShiftGCN(SUB_DIM, SUB_DIM, A_body) for _ in range(2)])
+            
+            # PE for Body Stream
+            self.pos_encoder_body = PositionalEncoding(SUB_DIM, max_len=5005, dropout=dropout)
+            
             self.temporal_body = nn.ModuleList([
                 SqueezeFormerBlock(SUB_DIM, SUB_DIM, dropout=dropout) for _ in range(SUB_LAYERS)
             ])
@@ -2040,6 +2073,10 @@ class ASLTranslator(nn.Module):
             # --- Stream 2: Hands (44-85, 42 nodes) ---
             self.proj_hands = nn.Linear(self.num_channels, SUB_DIM)
             self.gcn_hands = nn.ModuleList([ShiftGCN(SUB_DIM, SUB_DIM, A_hands) for _ in range(2)])
+            
+            # PE for Hands Stream
+            self.pos_encoder_hands = PositionalEncoding(SUB_DIM, max_len=5005, dropout=dropout)
+            
             self.temporal_hands = nn.ModuleList([
                 SqueezeFormerBlock(SUB_DIM, SUB_DIM, dropout=dropout) for _ in range(SUB_LAYERS)
             ])
@@ -2065,6 +2102,9 @@ class ASLTranslator(nn.Module):
                 ShiftGCN(hidden_dim, hidden_dim, self.adj)
                 for _ in range(2) 
             ])
+            
+            # PE for Single Stream
+            self.pos_encoder = PositionalEncoding(hidden_dim, max_len=5005, dropout=dropout)
             
             # 3. Temporal Encoder (SqueezeFormer)
             self.temporal_layers = nn.ModuleList([
@@ -2116,6 +2156,10 @@ class ASLTranslator(nn.Module):
             # Permute to (B, T, C) for SqueezeFormer
             h_body = h_body.permute(0, 2, 1)
             
+            # Add PE + Scale (SUB_DIM=128)
+            h_body = h_body * math.sqrt(128.0)
+            h_body = self.pos_encoder_body(h_body)
+            
             # Masking
             mask = None
             if lengths is not None:
@@ -2137,6 +2181,10 @@ class ASLTranslator(nn.Module):
             h_hands = torch.mean(h_hands, dim=3)
             # Permute back
             h_hands = h_hands.permute(0, 2, 1)
+            
+            # Add PE + Scale
+            h_hands = h_hands * math.sqrt(128.0)
+            h_hands = self.pos_encoder_hands(h_hands)
             
             for layer in self.temporal_hands:
                 h_hands = layer(h_hands, key_padding_mask=mask)
@@ -2164,6 +2212,10 @@ class ASLTranslator(nn.Module):
             # Permute back to (B, T, C)
             x = x.permute(0, 2, 1)
             
+            # Add PE + Scale
+            x = x * math.sqrt(self.hidden_dim)
+            x = self.pos_encoder(x)
+            
             mask = None
             if lengths is not None:
                 mask = torch.arange(T, device=x.device).expand(B, T) >= lengths.unsqueeze(1)
@@ -2189,6 +2241,8 @@ PATH: G:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml\src\models\a
 import torch
 import torch.nn as nn
 import math
+
+from .transformer import PositionalEncoding
 
 class Swish(nn.Module):
     def forward(self, x):
@@ -2238,7 +2292,7 @@ class ConformerBlock(nn.Module):
         self.norm_out = nn.LayerNorm(d_model)
 
     def forward(self, x, mask=None):
-        # x: (Time, Batch, Dim)
+        # x: (Batch, Time, Dim)
         
         # FF1 (Macaron style: 0.5 * FF)
         x = x + 0.5 * self.ff1(x)
@@ -2265,12 +2319,18 @@ class ConformerModel(nn.Module):
     def __init__(self, num_classes, input_dim=1629, hidden_dim=256, num_layers=4, nhead=4, dropout=0.1, kernel_size=15):
         super().__init__()
         
+        self.hidden_dim = hidden_dim
+        
         self.embedding = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
             nn.ReLU(),
             nn.Dropout(dropout)
         )
+        
+        # Explicit Positional Encoding (Video Time)
+        # Max length 5000 + 5 buffer for safety
+        self.pos_encoder = PositionalEncoding(hidden_dim, max_len=5005, dropout=dropout)
         
         self.layers = nn.ModuleList([
             ConformerBlock(hidden_dim, nhead, kernel_size=kernel_size, dropout=dropout)
@@ -2281,7 +2341,9 @@ class ConformerModel(nn.Module):
 
     def forward(self, x, lengths=None):
         # x: (Batch, Time, Feats)
-        x = self.embedding(x)
+        x = self.embedding(x) * math.sqrt(self.hidden_dim) # Scaling
+        
+        x = self.pos_encoder(x) # Add "Video Time" signal
         
         # Mask
         mask = None
@@ -3253,11 +3315,15 @@ class PositionalEncoding(nn.Module):
         div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
-        pe = pe.unsqueeze(0).transpose(0, 1)
+        # Old: pe = pe.unsqueeze(0).transpose(0, 1) -> (MaxLen, 1, D)
+        # New: Batch First -> (1, MaxLen, D)
+        pe = pe.unsqueeze(0) 
         self.register_buffer('pe', pe)
 
     def forward(self, x):
-        x = x + self.pe[:x.size(0), :]
+        # x: (Batch, Time, Dim)
+        # Slice based on Time (dim 1)
+        x = x + self.pe[:, :x.size(1), :]
         return self.dropout(x)
 
 class TransformerModel(nn.Module):
@@ -3281,30 +3347,32 @@ class TransformerModel(nn.Module):
             d_model=hidden_dim, 
             nhead=nhead, 
             dim_feedforward=hidden_dim*4, 
-            dropout=dropout
+            dropout=dropout,
+            batch_first=True # Optimization: Avoid permutes
         )
         self.transformer_encoder = nn.TransformerEncoder(encoder_layers, num_layers)
         
         self.fc = nn.Linear(hidden_dim, num_classes)
 
     def forward(self, x, lengths=None):
-        # x: (Batch, Time, Feats) -> (Time, Batch, Feats) for Transformer
-        x = x.permute(1, 0, 2)
+        # x: (Batch, Time, Feats)
+        x = self.embedding(x) * math.sqrt(self.hidden_dim) # Scaling added
         
-        x = self.embedding(x) * math.sqrt(self.hidden_dim)
+        # Apply PE (Batch First)
         x = self.pos_encoder(x)
         
+        # No Permute needed (Batch First)
+
         # Create padding mask if lengths are provided
         # src_key_padding_mask: (Batch, Time) - True where padded
         mask = None
         if lengths is not None:
-            batch_size, max_len = x.size(1), x.size(0)
+            batch_size, max_len = x.size(0), x.size(1) # Correct dim access for Batch First
             mask = torch.arange(max_len, device=x.device).expand(batch_size, max_len) >= lengths.unsqueeze(1)
         
         output = self.transformer_encoder(x, src_key_padding_mask=mask)
         
-        # output: (Time, Batch, Hidden) -> (Batch, Time, Hidden)
-        output = output.permute(1, 0, 2)
+        # output: (Batch, Time, Hidden)
         
         return self.fc(output)
 
@@ -3890,11 +3958,43 @@ class PyTorchAdapter(BaseModelAdapter):
              self.vocab_size = len(self.tokenizer)
 
         
-        # CTC Blank Token
-        # Use [PAD] as blank token
-        self.blank_idx = self.tokenizer.token_to_id("[PAD]")
-        if self.blank_idx is None:
-             self.blank_idx = 0
+        # --- RESOLVE SPECIAL IDS ONCE ---
+        # Priority: 1. Tokenizer Attribute, 2. Standard Token Strings, 3. Hardcoded Fallbacks
+        
+        # BOS
+        if hasattr(self.tokenizer, 'bos_token_id') and self.tokenizer.bos_token_id is not None:
+            self.bos_id = self.tokenizer.bos_token_id
+        else:
+            self.bos_id = self.tokenizer.token_to_id("[BOS]") or \
+                          self.tokenizer.token_to_id("<s>") or \
+                          self.tokenizer.token_to_id("[CLS]") or 1
+
+        # EOS
+        if hasattr(self.tokenizer, 'eos_token_id') and self.tokenizer.eos_token_id is not None:
+            self.eos_id = self.tokenizer.eos_token_id
+        else:
+            self.eos_id = self.tokenizer.token_to_id("[EOS]") or \
+                          self.tokenizer.token_to_id("</s>") or \
+                          self.tokenizer.token_to_id("[SEP]") or 2
+                          
+        # PAD
+        if hasattr(self.tokenizer, 'pad_token_id') and self.tokenizer.pad_token_id is not None:
+            self.pad_id = self.tokenizer.pad_token_id
+        else:
+            self.pad_id = self.tokenizer.token_to_id("[PAD]") or \
+                          self.tokenizer.token_to_id("<pad>") or 0
+
+        # UNK
+        if hasattr(self.tokenizer, 'unk_token_id') and self.tokenizer.unk_token_id is not None:
+            self.unk_id = self.tokenizer.unk_token_id
+        else:
+            self.unk_id = self.tokenizer.token_to_id("[UNK]") or \
+                          self.tokenizer.token_to_id("<unk>") or 3
+        
+        # CTC Blank Token (Use PAD)
+        self.blank_idx = self.pad_id
+                          
+        print(f"🆔 Special IDs Resolved: BOS={self.bos_id}, EOS={self.eos_id}, PAD={self.pad_id}, UNK={self.unk_id}")
              
         # We use the existing vocab size, no need to add +1 if we reuse PAD
         # But we must ensure the model output size matches vocab_size
@@ -4197,6 +4297,9 @@ class PyTorchAdapter(BaseModelAdapter):
                          embeddings_to_concat.append(emb_layer(tokens[:, :, i]))
                          
                  # Concat all
+                 if not embeddings_to_concat:
+                     raise ValueError(f"No components found in video_tokens matching config. Keys: {video_tokens.keys()}")
+                 
                  concat_embeds = torch.cat(embeddings_to_concat, dim=-1)
                  
                  # Project
@@ -4340,37 +4443,56 @@ class PyTorchAdapter(BaseModelAdapter):
             token_ids = batch['token_ids'].to(self.device)
             token_lengths = batch['token_lengths'].to(self.device)
             
-            # Create BOS/EOS
+            # USE RESOLVED IDS (Consistency Fix)
             B = token_ids.size(0)
-            BOS_ID = self.tokenizer.token_to_id("[CLS]") or 1 
-            EOS_ID = self.tokenizer.token_to_id("[SEP]") or 2 
-            PAD_ID = self.blank_idx # Usually 0
-            UNK_ID = self.tokenizer.token_to_id("[UNK]") or 3
+            BOS_ID = self.bos_id
+            EOS_ID = self.eos_id
+            PAD_ID = self.pad_id
+            UNK_ID = self.unk_id
+
+            # --- Construct Sequences per Sample ---
+            # tgt_in: [BOS] + tokens (Padded)
+            # tgt_out: tokens + [EOS] (Padded correctly)
             
-            bos = torch.full((B, 1), BOS_ID, device=self.device)
-            eos = torch.full((B, 1), EOS_ID, device=self.device)
+            tgt_in = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
+            tgt_out = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
             
-            # Input: BOS + Tokens
-            tgt_in = torch.cat([bos, token_ids], dim=1) 
+            tgt_in[:, 0] = BOS_ID
             
+            for i in range(B):
+                L = token_lengths[i].item()
+                raw_tokens = token_ids[i, :L].tolist()
+                
+                # Strip BOS, EOS, PAD to ensure clean sequence
+                # This prevents [BOS, BOS, ... ] identity mapping
+                clean_tokens = [t for t in raw_tokens if t not in [BOS_ID, EOS_ID, PAD_ID]]
+                L_clean = len(clean_tokens)
+                
+                # tgt_in: [BOS, t1, t2, ... tL, PAD...]
+                tgt_in[i, 1:1+L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                
+                # tgt_out: [t1, t2, ... tL, EOS, PAD...]
+                tgt_out[i, 0:L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                tgt_out[i, L_clean] = EOS_ID # EOS immediately after last token
+
             # --- Input Token Masking (Posterior Collapse Fix) ---
             # Randomly replace input tokens with UNK to force decoder to look at encoder
             masking_prob = self.config.get('training', {}).get('token_masking_prob', 0.0)
             if masking_prob > 0:
                 # Create mask: 1 = keep, 0 = mask
-                # Don't mask BOS (col 0) or PAD
+                # Don't mask BOS (col 0) or PAD based on Mask
                 mask_noise = torch.rand_like(tgt_in, dtype=torch.float) < masking_prob
                 
                 # Exclude BOS
                 mask_noise[:, 0] = False
-                # Exclude PAD
+                # Exclude PAD (Explicit check)
                 is_pad = (tgt_in == PAD_ID)
                 mask_noise = mask_noise & (~is_pad)
                 
                 # Apply Mask (Replace with UNK)
-                if masking_prob > 0.0:
-                     tgt_in = tgt_in.clone()
-                     tgt_in[mask_noise] = UNK_ID
+                masked_in_clone = tgt_in.clone()
+                masked_in_clone[mask_noise] = UNK_ID
+                tgt_in = masked_in_clone
 
             # --- Scheduled Sampling Ratio ---
             teacher_forcing_ratio = 1.0
@@ -4391,13 +4513,10 @@ class PyTorchAdapter(BaseModelAdapter):
             
             self.last_teacher_forcing_ratio = teacher_forcing_ratio
             
-            # Output: Tokens + EOS
-            tgt_out = torch.cat([token_ids, eos], dim=1)
-            
             # Masks
-            tgt_pad_mask = (tgt_in == self.blank_idx)
-            L = tgt_in.size(1)
-            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
+            tgt_pad_mask = (tgt_in == PAD_ID) # Use PAD_ID explicitly
+            L_seq = tgt_in.size(1)
+            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L_seq, device=self.device)
             
         else:
             # Standard CTC
@@ -4562,7 +4681,8 @@ class PyTorchAdapter(BaseModelAdapter):
             self.scaler.unscale_(self.optimizer)
             
             # Log Grad Norm
-            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+            grad_clip_val = self.config.get('training', {}).get('grad_clip', 1.0)
+            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=grad_clip_val)
             metrics['grad_norm'] = grad_norm.item()
             
             self.scaler.step(self.optimizer)
@@ -4825,19 +4945,37 @@ class PyTorchAdapter(BaseModelAdapter):
                  token_ids = batch['token_ids'].to(self.device)
                  token_lengths = batch['token_lengths'].to(self.device)
                  
+                 # USE RESOLVED IDS (Consistency Fix)
                  B = token_ids.size(0)
-                 BOS_ID = self.tokenizer.token_to_id("[CLS]") or 1 
-                 EOS_ID = self.tokenizer.token_to_id("[SEP]") or 2 
+                 BOS_ID = self.bos_id
+                 EOS_ID = self.eos_id
+                 PAD_ID = self.pad_id
+                 UNK_ID = self.unk_id
+
+                 # --- Construct Sequences per Sample ---
+                 tgt_in = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
+                 tgt_out = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
                  
-                 bos = torch.full((B, 1), BOS_ID, device=self.device)
-                 eos = torch.full((B, 1), EOS_ID, device=self.device)
+                 tgt_in[:, 0] = BOS_ID
                  
-                 tgt_in = torch.cat([bos, token_ids], dim=1)
-                 tgt_out = torch.cat([token_ids, eos], dim=1)
+                 for i in range(B):
+                     L = token_lengths[i].item()
+                     raw_tokens = token_ids[i, :L].tolist()
+
+                     # Strip BOS, EOS, PAD for clean sequence validation
+                     clean_tokens = [t for t in raw_tokens if t not in [BOS_ID, EOS_ID, PAD_ID]]
+                     L_clean = len(clean_tokens)
+
+                     # tgt_in: [BOS, t1, t2, ... tL, PAD...]
+                     tgt_in[i, 1:1+L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                     
+                     # tgt_out: [t1, t2, ... tL, EOS, PAD...]
+                     tgt_out[i, 0:L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                     tgt_out[i, L_clean] = EOS_ID # EOS immediately after last token
                  
-                 tgt_pad_mask = (tgt_in == self.blank_idx)
-                 L = tgt_in.size(1)
-                 tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
+                 tgt_pad_mask = (tgt_in == PAD_ID)
+                 L_seq = tgt_in.size(1)
+                 tgt_mask = nn.Transformer.generate_square_subsequent_mask(L_seq, device=self.device)
                  
                  logits, encoder_memory = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask)
                  
@@ -5372,6 +5510,17 @@ class Seq2SeqModel(nn.Module):
         tgt_emb = self.tgt_embedding(tgt) * math.sqrt(self.hidden_dim) # (B, L, H)
         tgt_emb = self.pos_encoder(tgt_emb)
         
+        # --- ENFORCE CAUSAL MASK ---
+        # Ensure the decoder cannot see future tokens.
+        # We generate a fresh square subsequent mask.
+        seq_len = tgt.size(1)
+        causal_mask = nn.Transformer.generate_square_subsequent_mask(seq_len, device=tgt.device)
+        
+        # If the user provided a mask (e.g. combined with pad mask), better to just use this
+        # or combine it. But typically for training parallel, we just need causal.
+        # Overwrite to be safe.
+        tgt_mask = causal_mask
+        
         src_key_pad_mask = None
         if src_lengths is not None:
              B, T = memory.shape[:2]
@@ -5456,12 +5605,17 @@ class Seq2SeqModel(nn.Module):
         
         for k in range(max_len):
             # Embed current sequence
-            tgt_emb = self.tgt_embedding(generated)
+            tgt_emb = self.tgt_embedding(generated) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder (No causal mask needed if we pass whole sequence? 
             # Yes, but usually we cache. For greedy without cache, just pass it all.)
             # Or simplified: The Transformer sees all history.
+            
+            # Forward Decoder
+            # Create Causal Mask (technically redundant for greedy if history extends, but safe)
+            L_gen = generated.size(1)
+            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L_gen, device=device)
             
             src_key_pad_mask = None
             if src_lengths is not None:
@@ -5469,6 +5623,7 @@ class Seq2SeqModel(nn.Module):
                  src_key_pad_mask = torch.arange(T_mem, device=memory.device).expand(B_mem, T_mem) >= src_lengths.unsqueeze(1)
             
             output = self.decoder(tgt=tgt_emb, memory=memory, 
+                                  tgt_mask=tgt_mask,
                                   memory_key_padding_mask=src_key_pad_mask)
                                   
             # Get last token logits
@@ -5532,7 +5687,7 @@ class Seq2SeqModel(nn.Module):
         
         for k in range(max_len):
             # Embed current sequences
-            tgt_emb = self.tgt_embedding(generated)
+            tgt_emb = self.tgt_embedding(generated) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder
@@ -5615,11 +5770,15 @@ class PositionalEncoding(nn.Module):
         div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
+        # Batch First Buffer (1, MaxLen, D)
         pe = pe.unsqueeze(0)
         self.register_buffer('pe', pe)
 
     def forward(self, x):
-        return self.dropout(x + self.pe[:, :x.size(1)])
+        # x: (Batch, Time, Dim)
+        # Slice based on Time (dim 1)
+        x = x + self.pe[:, :x.size(1), :]
+        return self.dropout(x)
 
 
 ================================================================================

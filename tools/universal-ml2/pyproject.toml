@@ -1,0 +1,40 @@
+[project]
+name = "universal-ml-v2"
+version = "0.1.0"
+description = "Universal Machine Learning Pipeline V2"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0.0", 
+    "numpy",
+    "omegaconf",
+    "pydantic",
+    "scikit-learn",
+    "matplotlib",
+    "pandas",
+    "pyarrow",
+    "tensorboard",
+    "tqdm",
+    "colorama",
+    "portalocker" 
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-mock",
+    "pytest-cov",
+    "black",
+    "isort",
+    "flake8",
+    "mypy"
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra -q --import-mode=importlib"

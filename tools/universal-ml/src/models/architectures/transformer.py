@@ -12,11 +12,15 @@ class PositionalEncoding(nn.Module):
         div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
-        pe = pe.unsqueeze(0).transpose(0, 1)
+        # Old: pe = pe.unsqueeze(0).transpose(0, 1) -> (MaxLen, 1, D)
+        # New: Batch First -> (1, MaxLen, D)
+        pe = pe.unsqueeze(0) 
         self.register_buffer('pe', pe)
 
     def forward(self, x):
-        x = x + self.pe[:x.size(0), :]
+        # x: (Batch, Time, Dim)
+        # Slice based on Time (dim 1)
+        x = x + self.pe[:, :x.size(1), :]
         return self.dropout(x)
 
 class TransformerModel(nn.Module):
@@ -40,29 +44,31 @@ class TransformerModel(nn.Module):
             d_model=hidden_dim, 
             nhead=nhead, 
             dim_feedforward=hidden_dim*4, 
-            dropout=dropout
+            dropout=dropout,
+            batch_first=True # Optimization: Avoid permutes
         )
         self.transformer_encoder = nn.TransformerEncoder(encoder_layers, num_layers)
         
         self.fc = nn.Linear(hidden_dim, num_classes)
 
     def forward(self, x, lengths=None):
-        # x: (Batch, Time, Feats) -> (Time, Batch, Feats) for Transformer
-        x = x.permute(1, 0, 2)
+        # x: (Batch, Time, Feats)
+        x = self.embedding(x) * math.sqrt(self.hidden_dim) # Scaling added
         
-        x = self.embedding(x) * math.sqrt(self.hidden_dim)
+        # Apply PE (Batch First)
         x = self.pos_encoder(x)
         
+        # No Permute needed (Batch First)
+
         # Create padding mask if lengths are provided
         # src_key_padding_mask: (Batch, Time) - True where padded
         mask = None
         if lengths is not None:
-            batch_size, max_len = x.size(1), x.size(0)
+            batch_size, max_len = x.size(0), x.size(1) # Correct dim access for Batch First
             mask = torch.arange(max_len, device=x.device).expand(batch_size, max_len) >= lengths.unsqueeze(1)
         
         output = self.transformer_encoder(x, src_key_padding_mask=mask)
         
-        # output: (Time, Batch, Hidden) -> (Batch, Time, Hidden)
-        output = output.permute(1, 0, 2)
+        # output: (Batch, Time, Hidden)
         
         return self.fc(output)

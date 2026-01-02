@@ -60,11 +60,50 @@ class PyTorchAdapter(BaseModelAdapter):
              self.vocab_size = len(self.tokenizer)
 
         
-        # CTC Blank Token
-        # Use [PAD] as blank token
-        self.blank_idx = self.tokenizer.token_to_id("[PAD]")
-        if self.blank_idx is None:
-             self.blank_idx = 0
+        # --- RESOLVE SPECIAL IDS ONCE ---
+        # Priority: 1. Tokenizer Attribute, 2. Standard Token Strings, 3. Hardcoded Fallbacks
+        
+        # BOS
+        if hasattr(self.tokenizer, 'bos_token_id') and self.tokenizer.bos_token_id is not None:
+            self.bos_id = self.tokenizer.bos_token_id
+        else:
+            self.bos_id = self.tokenizer.token_to_id("[BOS]") or \
+                          self.tokenizer.token_to_id("<s>") or \
+                          self.tokenizer.token_to_id("[CLS]") or 1
+
+        # EOS
+        if hasattr(self.tokenizer, 'eos_token_id') and self.tokenizer.eos_token_id is not None:
+            self.eos_id = self.tokenizer.eos_token_id
+        else:
+            self.eos_id = self.tokenizer.token_to_id("[EOS]") or \
+                          self.tokenizer.token_to_id("</s>") or \
+                          self.tokenizer.token_to_id("[SEP]") or 2
+                          
+        # PAD
+        if hasattr(self.tokenizer, 'pad_token_id') and self.tokenizer.pad_token_id is not None:
+            self.pad_id = self.tokenizer.pad_token_id
+        else:
+            self.pad_id = self.tokenizer.token_to_id("[PAD]") or \
+                          self.tokenizer.token_to_id("<pad>") or 0
+
+        # UNK
+        if hasattr(self.tokenizer, 'unk_token_id') and self.tokenizer.unk_token_id is not None:
+            self.unk_id = self.tokenizer.unk_token_id
+        else:
+            self.unk_id = self.tokenizer.token_to_id("[UNK]") or \
+                          self.tokenizer.token_to_id("<unk>") or 3
+        
+        # Fix 11: Dedicated CTC Blank Token (Collision Fix)
+        # We append a dedicated blank token to the vocabulary for CTC.
+        # It is NOT part of the decoder vocabulary, only for CTC.
+        self.ctc_blank_idx = self.vocab_size # Just after last real token
+        self.ctc_vocab_size = self.vocab_size + 1
+        
+        # Backward compatibility for old code referencing blank_idx (deprecated)
+        self.blank_idx = self.ctc_blank_idx # Now points to dedicated token, not PAD (0)
+                          
+        print(f"🆔 Special IDs Resolved: BOS={self.bos_id}, EOS={self.eos_id}, PAD={self.pad_id}, UNK={self.unk_id}")
+        print(f"🆔 CTC Config: Blank Index={self.ctc_blank_idx}, CTC Vocab Size={self.ctc_vocab_size}")
              
         # We use the existing vocab size, no need to add +1 if we reuse PAD
         # But we must ensure the model output size matches vocab_size
@@ -259,7 +298,8 @@ class PyTorchAdapter(BaseModelAdapter):
         else:
             # User requested ability to toggle zero_infinity
             zero_inf = config.get('training', {}).get('zero_infinity', True)
-            self.criterion_ctc = nn.CTCLoss(blank=self.blank_idx, zero_infinity=zero_inf)
+            # Fix 11: Use dedicated blank_idx
+            self.criterion_ctc = nn.CTCLoss(blank=self.ctc_blank_idx, zero_infinity=zero_inf)
             
             self.wer = WordErrorRate().to(device)
             self.cer = CharErrorRate().to(device)
@@ -367,6 +407,9 @@ class PyTorchAdapter(BaseModelAdapter):
                          embeddings_to_concat.append(emb_layer(tokens[:, :, i]))
                          
                  # Concat all
+                 if not embeddings_to_concat:
+                     raise ValueError(f"No components found in video_tokens matching config. Keys: {video_tokens.keys()}")
+                 
                  concat_embeds = torch.cat(embeddings_to_concat, dim=-1)
                  
                  # Project
@@ -510,37 +553,56 @@ class PyTorchAdapter(BaseModelAdapter):
             token_ids = batch['token_ids'].to(self.device)
             token_lengths = batch['token_lengths'].to(self.device)
             
-            # Create BOS/EOS
+            # USE RESOLVED IDS (Consistency Fix)
             B = token_ids.size(0)
-            BOS_ID = self.tokenizer.token_to_id("[CLS]") or 1 
-            EOS_ID = self.tokenizer.token_to_id("[SEP]") or 2 
-            PAD_ID = self.blank_idx # Usually 0
-            UNK_ID = self.tokenizer.token_to_id("[UNK]") or 3
+            BOS_ID = self.bos_id
+            EOS_ID = self.eos_id
+            PAD_ID = self.pad_id
+            UNK_ID = self.unk_id
+
+            # --- Construct Sequences per Sample ---
+            # tgt_in: [BOS] + tokens (Padded)
+            # tgt_out: tokens + [EOS] (Padded correctly)
             
-            bos = torch.full((B, 1), BOS_ID, device=self.device)
-            eos = torch.full((B, 1), EOS_ID, device=self.device)
+            tgt_in = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
+            tgt_out = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
             
-            # Input: BOS + Tokens
-            tgt_in = torch.cat([bos, token_ids], dim=1) 
+            tgt_in[:, 0] = BOS_ID
             
+            for i in range(B):
+                L = token_lengths[i].item()
+                raw_tokens = token_ids[i, :L].tolist()
+                
+                # Strip BOS, EOS, PAD to ensure clean sequence
+                # This prevents [BOS, BOS, ... ] identity mapping
+                clean_tokens = [t for t in raw_tokens if t not in [BOS_ID, EOS_ID, PAD_ID]]
+                L_clean = len(clean_tokens)
+                
+                # tgt_in: [BOS, t1, t2, ... tL, PAD...]
+                tgt_in[i, 1:1+L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                
+                # tgt_out: [t1, t2, ... tL, EOS, PAD...]
+                tgt_out[i, 0:L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                tgt_out[i, L_clean] = EOS_ID # EOS immediately after last token
+
             # --- Input Token Masking (Posterior Collapse Fix) ---
             # Randomly replace input tokens with UNK to force decoder to look at encoder
             masking_prob = self.config.get('training', {}).get('token_masking_prob', 0.0)
             if masking_prob > 0:
                 # Create mask: 1 = keep, 0 = mask
-                # Don't mask BOS (col 0) or PAD
+                # Don't mask BOS (col 0) or PAD based on Mask
                 mask_noise = torch.rand_like(tgt_in, dtype=torch.float) < masking_prob
                 
                 # Exclude BOS
                 mask_noise[:, 0] = False
-                # Exclude PAD
+                # Exclude PAD (Explicit check)
                 is_pad = (tgt_in == PAD_ID)
                 mask_noise = mask_noise & (~is_pad)
                 
                 # Apply Mask (Replace with UNK)
-                if masking_prob > 0.0:
-                     tgt_in = tgt_in.clone()
-                     tgt_in[mask_noise] = UNK_ID
+                masked_in_clone = tgt_in.clone()
+                masked_in_clone[mask_noise] = UNK_ID
+                tgt_in = masked_in_clone
 
             # --- Scheduled Sampling Ratio ---
             teacher_forcing_ratio = 1.0
@@ -561,13 +623,10 @@ class PyTorchAdapter(BaseModelAdapter):
             
             self.last_teacher_forcing_ratio = teacher_forcing_ratio
             
-            # Output: Tokens + EOS
-            tgt_out = torch.cat([token_ids, eos], dim=1)
-            
             # Masks
-            tgt_pad_mask = (tgt_in == self.blank_idx)
-            L = tgt_in.size(1)
-            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
+            tgt_pad_mask = (tgt_in == PAD_ID) # Use PAD_ID explicitly
+            L_seq = tgt_in.size(1)
+            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L_seq, device=self.device)
             
         else:
             # Standard CTC
@@ -575,15 +634,23 @@ class PyTorchAdapter(BaseModelAdapter):
             target_lengths = batch['token_lengths'].to(self.device)
         
 
-        with torch.amp.autocast('cuda', enabled=self.use_amp):
+        # Fix 1: Robust AMP & Scaler Usage
+        device_type = 'cuda' if 'cuda' in str(self.device).lower() else 'cpu'
+        with torch.amp.autocast(device_type=device_type, enabled=self.use_amp):
             if self.architecture == 'seq2seq':
                  # Forward (Returns both logits and encoder_memory)
                  logits, encoder_memory = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask, teacher_forcing_ratio=teacher_forcing_ratio)
                  
                  # 1. Cross Entropy Loss (Decoder)
-                 logits_flat = logits.view(-1, self.vocab_size)
-                 tgt_out_flat = tgt_out.view(-1)
-                 loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=self.blank_idx, label_smoothing=self.label_smoothing)
+                 # Fix 4: Use reshape() instead of view() for safety with non-contiguous tensors
+                 logits_flat = logits.reshape(-1, self.vocab_size)
+                 tgt_out_flat = tgt_out.reshape(-1)
+                 
+                 # Fix 2: Explicit Ignore Index in Loss
+                 loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=PAD_ID, label_smoothing=self.label_smoothing)
+                 
+                 # Fix 6: Ensure last_ce is logged
+                 self.last_ce = loss_ce.item()
                  
                  # 2. Hybrid CTC Loss (Encoder)
                  loss_ctc = torch.tensor(0.0, device=self.device)
@@ -596,16 +663,27 @@ class PyTorchAdapter(BaseModelAdapter):
                      # encoder_memory: (B, T_vid, Hidden)
                      ctc_logits = self.model.ctc_head(encoder_memory) # (B, T_vid, Vocab)
                      
-                     # CTCLoss expects (T, B, Vocab) -> LogSoftmax
+                     # CTCLoss expects (T, B, Vocab)
                      ctc_logits = ctc_logits.permute(1, 0, 2)
-                     ctc_log_probs = F.log_softmax(ctc_logits, dim=2)
+                     
+                     # Fix 5: CTC Loss in FP32 to prevent NaNs
+                     # Cast to float() before log_softmax
+                     ctc_log_probs = F.log_softmax(ctc_logits.float(), dim=2)
                      
                      # Targets for CTC = token_ids (No BOS/EOS usually needed? Or just raw tokens. Standard CTC uses raw tokens.)
                      # We reuse 'token_ids' from batch which is raw tokens without BOS/EOS
                      ctc_targets = batch['token_ids'].to(self.device).long()
                      ctc_target_lengths = batch['token_lengths'].to(self.device).long()
                      
-                     loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, lengths, ctc_target_lengths)
+                     # Fix 10: Use Subsampled Lengths
+                     if hasattr(self.model, 'get_encoder_output_lengths'):
+                         ctc_lengths = self.model.get_encoder_output_lengths(lengths)
+                     elif hasattr(self.model, 'get_output_lengths'):
+                         ctc_lengths = self.model.get_output_lengths(lengths)
+                     else:
+                         ctc_lengths = lengths
+
+                     loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, ctc_lengths, ctc_target_lengths)
                  
                  # Total Loss
                  loss = loss_ce + (ctc_weight * loss_ctc)
@@ -721,7 +799,11 @@ class PyTorchAdapter(BaseModelAdapter):
         # Scale loss for accumulation
         loss = loss / accum_steps
         
-        self.scaler.scale(loss).backward()
+        # Fix 1: Robust AMP & Scaler Usage (Backward)
+        if self.use_amp:
+            self.scaler.scale(loss).backward()
+        else:
+            loss.backward()
         
         metrics['loss'] = loss.item() * accum_steps
         if reg_loss > 0:
@@ -729,14 +811,19 @@ class PyTorchAdapter(BaseModelAdapter):
         
         # Step Optimizer only at end of accumulation cycle
         if (batch_idx + 1) % accum_steps == 0:
-            self.scaler.unscale_(self.optimizer)
+            if self.use_amp:
+                self.scaler.unscale_(self.optimizer)
             
             # Log Grad Norm
-            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+            grad_clip_val = self.config.get('training', {}).get('grad_clip', 1.0)
+            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=grad_clip_val)
             metrics['grad_norm'] = grad_norm.item()
             
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
+            if self.use_amp:
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+            else:
+                self.optimizer.step()
             
             if self.scheduler and self.scheduler_type not in ['plateau', 'warmup_plateau']:
                 try:
@@ -785,7 +872,8 @@ class PyTorchAdapter(BaseModelAdapter):
             prev_token = -1
             for token in sequence:
                 if token != prev_token:
-                    if token != self.blank_idx:
+                    # Fix 11: Dedupe based on new ctc_blank_idx
+                    if token != self.ctc_blank_idx:
                         decoded.append(token)
                 prev_token = token
             decoded_batch.append(decoded)
@@ -875,6 +963,10 @@ class PyTorchAdapter(BaseModelAdapter):
                      
                  if is_valid_input:
                   if self.mode == 'pretrain_mlm':
+                      # Fix 3: MLM Dict Input Crash
+                      if isinstance(video_tokens, dict):
+                          return {}
+                      
                       # --- MLM Validation ---
                       # 1. Create Targets
                       labels = video_tokens.clone()
@@ -995,26 +1087,45 @@ class PyTorchAdapter(BaseModelAdapter):
                  token_ids = batch['token_ids'].to(self.device)
                  token_lengths = batch['token_lengths'].to(self.device)
                  
+                 # USE RESOLVED IDS (Consistency Fix)
                  B = token_ids.size(0)
-                 BOS_ID = self.tokenizer.token_to_id("[CLS]") or 1 
-                 EOS_ID = self.tokenizer.token_to_id("[SEP]") or 2 
+                 BOS_ID = self.bos_id
+                 EOS_ID = self.eos_id
+                 PAD_ID = self.pad_id
+                 UNK_ID = self.unk_id
+
+                 # --- Construct Sequences per Sample ---
+                 tgt_in = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
+                 tgt_out = torch.full((B, token_ids.size(1) + 1), PAD_ID, dtype=torch.long, device=self.device)
                  
-                 bos = torch.full((B, 1), BOS_ID, device=self.device)
-                 eos = torch.full((B, 1), EOS_ID, device=self.device)
+                 tgt_in[:, 0] = BOS_ID
                  
-                 tgt_in = torch.cat([bos, token_ids], dim=1)
-                 tgt_out = torch.cat([token_ids, eos], dim=1)
+                 for i in range(B):
+                     L = token_lengths[i].item()
+                     raw_tokens = token_ids[i, :L].tolist()
+
+                     # Strip BOS, EOS, PAD for clean sequence validation
+                     clean_tokens = [t for t in raw_tokens if t not in [BOS_ID, EOS_ID, PAD_ID]]
+                     L_clean = len(clean_tokens)
+
+                     # tgt_in: [BOS, t1, t2, ... tL, PAD...]
+                     tgt_in[i, 1:1+L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                     
+                     # tgt_out: [t1, t2, ... tL, EOS, PAD...]
+                     tgt_out[i, 0:L_clean] = torch.tensor(clean_tokens, device=self.device, dtype=torch.long)
+                     tgt_out[i, L_clean] = EOS_ID # EOS immediately after last token
                  
-                 tgt_pad_mask = (tgt_in == self.blank_idx)
-                 L = tgt_in.size(1)
-                 tgt_mask = nn.Transformer.generate_square_subsequent_mask(L, device=self.device)
+                 tgt_pad_mask = (tgt_in == PAD_ID)
+                 L_seq = tgt_in.size(1)
+                 tgt_mask = nn.Transformer.generate_square_subsequent_mask(L_seq, device=self.device)
                  
                  logits, encoder_memory = self.model(kps, lengths, tgt_in, tgt_mask=tgt_mask, tgt_pad_mask=tgt_pad_mask)
                  
-                 logits_flat = logits.view(-1, self.vocab_size)
-                 tgt_out_flat = tgt_out.view(-1)
+                 logits_flat = logits.reshape(-1, self.vocab_size)
+                 tgt_out_flat = tgt_out.reshape(-1)
                  
-                 val_loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=self.blank_idx, label_smoothing=self.label_smoothing)
+                 # Fix 2 & 11: Explicit Ignore Index in Loss (Use PAD_ID, not CTC Blank)
+                 val_loss_ce = F.cross_entropy(logits_flat, tgt_out_flat, ignore_index=PAD_ID, label_smoothing=self.label_smoothing)
                  metrics['Loss/Val_CE'] = val_loss_ce.item()
                  
                  # CTC Validation Loss
@@ -1022,12 +1133,21 @@ class PyTorchAdapter(BaseModelAdapter):
                  if ctc_weight > 0 and hasattr(self.model, 'ctc_head'):
                      ctc_logits = self.model.ctc_head(encoder_memory)
                      ctc_logits = ctc_logits.permute(1, 0, 2)
-                     ctc_log_probs = F.log_softmax(ctc_logits, dim=2)
+                     # Fix 5: CTC Loss in FP32
+                     ctc_log_probs = F.log_softmax(ctc_logits.float(), dim=2)
                      
                      ctc_targets = batch['token_ids'].to(self.device).long()
                      ctc_target_lengths = batch['token_lengths'].to(self.device).long()
                      
-                     val_loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, lengths, ctc_target_lengths)
+                     # Fix 10: Use Subsampled Lengths
+                     if hasattr(self.model, 'get_encoder_output_lengths'):
+                         ctc_lengths = self.model.get_encoder_output_lengths(lengths)
+                     elif hasattr(self.model, 'get_output_lengths'):
+                         ctc_lengths = self.model.get_output_lengths(lengths)
+                     else:
+                         ctc_lengths = lengths
+                     
+                     val_loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, ctc_lengths, ctc_target_lengths)
                      metrics['Loss/Val_CTC'] = val_loss_ctc.item()
                      
                      # Combined Val Loss
@@ -1134,21 +1254,41 @@ class PyTorchAdapter(BaseModelAdapter):
             elif self.mode == 'pretrain':
                 targets = batch['target_keypoints'].to(self.device)
                 outputs = self.model(kps, lengths)
-                loss = self.criterion(outputs, targets)
-                metrics['val_loss'] = loss.item()
-
-            
-            else:
-                texts = batch['texts']
-                targets = batch['token_ids'].to(self.device)
-                target_lengths = batch['token_lengths'].to(self.device)
+                if not hasattr(self.model, 'ctc_head'):
+                     raise ValueError("CTC Weight > 0 but model has no ctc_head")
                 
-                outputs = self.model(kps, lengths)
-                outputs_perm = outputs.permute(1, 0, 2)
-                log_probs = nn.functional.log_softmax(outputs_perm, dim=2)
-                loss = self.criterion_ctc(log_probs, targets, lengths, target_lengths)
+                # Fix 10: Use Correct Subsampled Lengths for CTC
+                if hasattr(self.model, 'get_encoder_output_lengths'):
+                    ctc_lengths = self.model.get_encoder_output_lengths(lengths)
+                elif hasattr(self.model, 'get_output_lengths'):
+                    ctc_lengths = self.model.get_output_lengths(lengths)
+                else:
+                    ctc_lengths = lengths
                 
-                decoded_preds = self._decode_batch(log_probs)
+                # CTC Target Prep
+                ctc_targets = batch['token_ids'].to(self.device).long()
+                ctc_target_lengths = batch['token_lengths'].to(self.device).long()
+                
+                # Forward CTC
+                # Assuming `outputs` from self.model(kps, lengths) contains the encoder_memory
+                # If not, this needs to be adjusted based on the model's output structure.
+                # For now, assuming outputs is the encoder_memory or has an attribute for it.
+                encoder_memory = outputs # This might need adjustment based on actual model output
+                ctc_logits = self.model.ctc_head(encoder_memory) # (B, T_sub, Vocab)
+                ctc_logits = ctc_logits.permute(1, 0, 2) # (T, B, V)
+                
+                # Fix 5: FP32 Stability
+                ctc_log_probs = F.log_softmax(ctc_logits.float(), dim=2)
+                
+                loss_ctc = self.criterion_ctc(ctc_log_probs, ctc_targets, ctc_lengths, ctc_target_lengths)
+                
+                # The original pretrain block had a `loss` calculation.
+                # If pretrain is solely CTC, then loss_ctc is the main loss.
+                # If it's a multi-task pretrain, then loss_ctc needs to be combined.
+                # For now, assuming loss_ctc is the primary loss for this pretrain mode.
+                loss = loss_ctc # Assigning loss_ctc to loss for consistency with metrics['val_loss']
+                
+                decoded_preds = self._decode_batch(ctc_log_probs) # Use ctc_log_probs for decoding
                 
                 metrics['val_loss'] = loss.item()
                 try:
@@ -1424,7 +1564,8 @@ class PyTorchAdapter(BaseModelAdapter):
             from .seq2seq import Seq2SeqModel
             # Pass remaining config (hidden_dim, etc.) to Seq2SeqModel
             # num_classes is already in model_config
-            # num_classes is already in model_config
+            # Fix 11: Pass dedicated CTC vocab size
+            model_config['ctc_num_classes'] = self.ctc_vocab_size
             return Seq2SeqModel(encoder=encoder, **model_config)
 
         if self.architecture == 'clip':

@@ -79,6 +79,8 @@ class ASLDataset(IterableDataset):
             iter_end = min(iter_start + per_worker, len(shards_to_read))
             shards_to_read = shards_to_read[iter_start:iter_end]
             
+        mask_warning_logged = False # Suppress repeated warnings across shards
+        
         for shard_path in shards_to_read:
             try:
                 # --- 1. Load Columns (Dynamic for Tokenized Check) ---
@@ -620,6 +622,9 @@ class ASLDataset(IterableDataset):
                                     
                                 except Exception as e:
                                     # Fallback if shape doesn't match 86*7
+                                    if not mask_warning_logged: 
+                                        logger.warning(f"Independent Masking Failed (Shape Mismatch): {e}. Falling back to Global Masking. (Suppressing further warnings)")
+                                        mask_warning_logged = True
                                     independent = False
                                     
                             if not independent:
@@ -764,7 +769,7 @@ def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[s
     # We need to find max token length in this batch
     token_lengths = [len(x['token_ids']) for x in batch]
     max_token_len = max(token_lengths)
-    padded_tokens = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
+    padded_token_ids = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
     # Wait, BPE might have specific PAD ID. 
     # But for CTC, we usually don't pad targets with 0 if 0 is blank.
     # Actually, PyTorch CTCLoss takes target_lengths, so padding value doesn't matter much as long as we ignore it.
@@ -772,38 +777,65 @@ def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[s
     # However, tokenizer might use 0 for something else.
     # Let's check tokenizer in PyTorchAdapter.
     
-    for i, item in enumerate(batch):
-        kps = item['keypoints']
-        target = item['target_keypoints']
-        mask = item.get('mask')
-        len_i = item['length']
+    for i, x in enumerate(batch):
+        length = x['length']
+        is_tokenized = x.get('is_tokenized', False) # Assuming this flag exists in the item
         
-        # Check if dummy
-        if kps.numel() > 1:
-            padded_kps[i, :len_i, :] = kps
-            padded_targets[i, :len_i, :] = target
-            
-        if mask is not None:
-             padded_masks[i, :len_i] = mask
-
-        # Video Tokens
-        # Video Tokens
-        vid_tokens = item.get('video_tokens', None)
-        if vid_tokens is not None:
-            if isinstance(vid_tokens, dict):
-                # Component Dict
-                for key, v_tensor in vid_tokens.items():
-                    # Check shape
-                    if v_tensor.numel() > 0:
-                        padded_video_tokens[key][i, :len_i] = v_tensor
-            elif vid_tokens.numel() > 1:
-                # Standard Tensor
-                padded_video_tokens[i, :len_i] = vid_tokens
-            
-        texts.append(item['text'])
+        # --- Continuous Keypoints Padding ---
+        # Use Replication Padding (Copy last frame) instead of Zeros
+        # Zeros (Mean) can look like "Return to Neutral" in normalized data
+        if not is_tokenized and x['keypoints'] is not None and x['keypoints'].numel() > 1:
+             # Copy valid data
+             kps_data = x['keypoints']
+             if isinstance(kps_data, np.ndarray):
+                 kps_data = torch.from_numpy(kps_data)
+             
+             padded_kps[i, :length] = kps_data
+             
+             # Replicate last frame for the rest
+             if length < max_len:
+                 last_frame = kps_data[length-1]
+                 padded_kps[i, length:] = last_frame
         
-        tokens = item['token_ids']
-        padded_tokens[i, :len(tokens)] = tokens
+        # --- Token Padding (Discrete) ---
+        else:
+             # For tokens, use generic pad value (usually in x['video_tokens'] or handled below)
+             # Wait, strict logic needed.
+             pass
+        
+        if x.get('target_keypoints') is not None and x['target_keypoints'].numel() > 1:
+             padded_targets[i, :length] = x['target_keypoints'] # target_keypoints is already a tensor
+             # Should we replicate targets too? For MAE, usually we ignore padded loss.
+             # So zeros is fine if masked.
+             
+        # Mask is (T,)
+        mask_ratio = x.get('mask_ratio', 1.0) # If not present, assume full mask (1.0)
+        if x.get('mask') is not None and x['mask'].numel() > 0:
+             padded_masks[i, :length] = x['mask']
+        # The original instruction had `padded_masks[i, :int(length * x.get('mask_ratio', 1.0))] = 1.0`
+        # This implies the mask is generated here, but the dataset already yields a 'mask' tensor.
+        # Sticking to the dataset's 'mask' tensor for consistency.
+        
+        # --- Token Handling ---
+        vt = x.get('video_tokens')
+        if vt is not None:
+            if isinstance(vt, dict):
+                 for key, tensor in vt.items():
+                      # tensor (T, K)
+                      T_curr = tensor.shape[0]
+                      padded_video_tokens[key][i, :T_curr] = tensor
+                      
+            elif isinstance(vt, torch.Tensor):
+                 # tensor (T, K) or (T,)
+                 T_curr = vt.shape[0]
+                 if vt.ndim > 1:
+                      # Multi-K or just (T, 1)
+                      padded_video_tokens[i, :T_curr, :] = vt
+                 else:
+                      padded_video_tokens[i, :T_curr] = vt
+        
+        tokens = x['token_ids']
+        padded_token_ids[i, :len(tokens)] = tokens
         
     return {
         "keypoints": padded_kps,
@@ -811,8 +843,8 @@ def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[s
         "target_keypoints": padded_targets,
         "mask": padded_masks,
         "lengths": lengths,
-        "texts": texts,
-        "token_ids": padded_tokens,
+        "texts": [x['text'] for x in batch],
+        "token_ids": padded_token_ids,
         "token_lengths": torch.tensor(token_lengths, dtype=torch.long)
     }
 
@@ -991,7 +1023,12 @@ class ASLDataProvider(BaseDataProvider):
         from functools import partial
         collate = partial(collate_fn, token_pad_idx=token_pad)
         
-        ds = ASLDataset(self.val_shards, self.config, manifest=self.manifest)
+        import copy
+        val_config = copy.deepcopy(self.config)
+        if 'data' not in val_config: val_config['data'] = {}
+        val_config['data']['masking_ratio'] = 0.0 # Disable masking for validation
+        
+        ds = ASLDataset(self.val_shards, val_config, manifest=self.manifest)
         return DataLoader(
             ds, 
             batch_size=self.batch_size, 

@@ -1,0 +1,147 @@
+sweep:
+  name: "decoder_geometry_s3_24fps_strategies_SCALED_NIGTH2"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+
+
+  # Global Overrides (Stability & User Prefs)
+  global_overrides:
+    - "data.root='data/processed_data_scaled'" # Point to Scaled Data
+    - "data.batch_size=64"        # High Batch Size (Enabled by Fix 10)
+    - "trainer.accumulate_grad_batches=1" 
+    - "training.amp=true"
+    - "data.max_frames=1200"      # Adapted for 24 FPS
+    - "model.num_layers=4"
+    - "model.decoder_layers=2"
+    - "training.dropout=0.2" 
+    - "model.input_dim=1147"      # Will be auto-overridden by manifest, but safe default
+    - "training.zero_infinity=true" # Fix for CTC Inf
+    - "training.scheduler=warmup_plateau"
+    - "training.scheduler_factor=0.7"
+    - "training.scheduler_patience=5"
+    - "training.weight_decay=0.0005"
+
+
+  # 12 Experiments (3 Features x 3 Models + 3 Playground)
+  experiments:
+    
+    # --- GROUP 1: GEOMETRY ONLY (Fastest baseline) ---
+    - name: "S3_NIGTH2_Geo_Base"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    - name: "S3_NIGTH2_Geo_NoCTC"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.0"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    - name: "S3_NIGTH2_Geo_Shallow"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    # --- GROUP 2: LANDMARKS ONLY (Original inputs) ---
+    - name: "S3_NIGTH2_Lmk_Base"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    - name: "S3_NIGTH2_Lmk_NoCTC"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.0"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    - name: "S3_NIGTH2_Lmk_Shallow"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    # --- GROUP 3: BOTH (Fusion) ---
+    - name: "S3_NIGTH2_Both_Base"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    - name: "S3_NIGTH2_Both_NoCTC"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.0"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    - name: "S3_NIGTH2_Both_Shallow"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.num_layers=3"
+        - "model.decoder_layers=2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    # --- GROUP 4: PLAYGROUND (Exploiting Efficiency) ---
+    # 1. High LR (0.001) - Seeing if Convs allow faster learning
+    - name: "S3_NIGTH2_Play_HighLR"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "training.lr=0.001"
+        - "training.ctc_weight=0.2"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=20" # More warmup for high LR
+
+    # 2. Deep Encoder (6 Layers) - Utilizing 4x compression to go deeper
+    - name: "S3_NIGTH2_Play_DeepEnc6"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.num_layers=6"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
+
+    # 3. Aggressive CTC (Weight 0.5) - Can CTC guide convergence faster?
+    - name: "S3_NIGTH2_Play_AggressiveCTC"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.5"
+        - "trainer.epochs=200"
+        - "trainer.patience=20"
+        - "training.warmup_epochs=15"
