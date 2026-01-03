@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universal-ml-v2"
+version = "0.1.0"
+description = "A modular, scalable machine learning framework for sequence modeling (ASL, Stocks, Weather)."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "torch>=2.0.0",
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "omegaconf",
+    "pydantic",
+    "tqdm",
+    "scikit-learn",
+    "tensorboard",
+    "matplotlib",
+    "opencv-python-headless",
+    "tokenizers>=0.13.0"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-mock",
+    "pytest-cov",
+    "black",
+    "isort",
+    "flake8"
+]
+
+[tool.pytest.ini_options]
+minversion = "6.0"
+addopts = "-ra -q"
+testpaths = [
+    "tests",
+]
+pythonpath = [
+    "src"
+]
