@@ -16,16 +16,21 @@ def test_warmup_cosine_decay():
     scheduler = WarmupCosineDecay(optimizer, warmup_steps=10, total_steps=100)
     
     # Step 0 -> LR ~ 0 (or 0.1 if linear start)
+    optimizer.step()
     scheduler.step()
     lr_0 = optimizer.param_groups[0]['lr']
     
     # Step 10 -> LR = 1.0 (End of warmup)
-    for _ in range(9): scheduler.step()
+    for _ in range(9): 
+        optimizer.step()
+        scheduler.step()
     lr_10 = optimizer.param_groups[0]['lr']
     assert lr_10 == pytest.approx(1.0)
     
     # Step 100 -> LR = 0.0 (End of decay)
-    for _ in range(90): scheduler.step()
+    for _ in range(90): 
+        optimizer.step()
+        scheduler.step()
     lr_100 = optimizer.param_groups[0]['lr']
     assert lr_100 == pytest.approx(0.0, abs=1e-5)
 
