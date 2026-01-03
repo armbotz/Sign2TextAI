@@ -1,37 +1,13 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import math
-
-class RelPosEnc(nn.Module):
-    """
-    Relative Positional Encoding (Transformer-XL style / Conformer Style).
-    Adds positional info to the input.
-    """
-    def __init__(self, d_model, max_len=5000):
-        super().__init__()
-        self.d_model = d_model
-        
-        pe = torch.zeros(max_len, d_model)
-        position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
-        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
-        
-        pe[:, 0::2] = torch.sin(position * div_term)
-        pe[:, 1::2] = torch.cos(position * div_term)
-        
-        self.register_buffer('pe', pe)
-
-    def forward(self, x):
-        """
-        x: (Batch, Time, Dim)
-        """
-        length = x.size(1)
-        return x + self.pe[:length, :].unsqueeze(0)
 
 class MultiHeadSelfAttention(nn.Module):
     """
-    Standard MHSA.
+    Standard MHSA with optional Relative Positional Encoding support.
     """
-    def __init__(self, d_model, num_heads, dropout=0.1):
+    def __init__(self, d_model, num_heads, dropout=0.1, use_relative_pe=False, max_len=5000):
         super().__init__()
         self.d_model = d_model
         self.num_heads = num_heads
@@ -46,6 +22,26 @@ class MultiHeadSelfAttention(nn.Module):
         self.out = nn.Linear(d_model, d_model)
         self.dropout = nn.Dropout(dropout)
         self.scale = math.sqrt(self.head_dim)
+        
+        self.use_relative_pe = use_relative_pe
+        if use_relative_pe:
+            # Shaw et al. or Transformer-XL style table
+            # We use a simple learnable Embedding for relative positions
+            # Range: [-max_len, max_len]
+            self.max_len = max_len
+            self.rel_embeddings = nn.Embedding(2 * max_len + 1, self.head_dim)
+
+    def _get_relative_embeddings(self, L):
+        # Create relative index matrix
+        # (L, L)
+        range_vec = torch.arange(L)
+        # distance[i, j] = i - j
+        distance_mat = range_vec.unsqueeze(1) - range_vec.unsqueeze(0) 
+        # Clip to max_len
+        distance_mat_clipped = torch.clamp(distance_mat, -self.max_len, self.max_len)
+        # Shift to [0, 2*max_len]
+        final_mat = distance_mat_clipped + self.max_len
+        return self.rel_embeddings(final_mat.to(self.rel_embeddings.weight.device))
 
     def forward(self, x, mask=None):
         """
@@ -59,21 +55,44 @@ class MultiHeadSelfAttention(nn.Module):
         k = self.key(x).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
         v = self.value(x).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
         
-        # Attention scores: (B, H, T, T)
-        scores = torch.matmul(q, k.transpose(-2, -1)) / self.scale
+        # Content-Content score: (B, H, T, T)
+        content_score = torch.matmul(q, k.transpose(-2, -1))
+        
+        if self.use_relative_pe:
+            # Relative Positional Score
+            # R: (T, T, head_dim)
+            R = self._get_relative_embeddings(T) 
+            # q: (B, H, T, head_dim). R: (T, T, head_dim)
+            # We want Q * R^T logic.
+            # q varies by Batch and Head. R is shared.
+            # (B, H, T, 1, head_dim) * (1, 1, 1, T, head_dim) -> optimized logic?
+            # Standard efficient implementation:
+            # (T, B*H, head_dim) -> Einstein Summation
+            # q_reshaped: (B, H, T, head_dim)
+            # bias: (B, H, T, T) computed from q and R
+            
+            # Simple unoptimized:
+            # (B, H, T, 1, head_dim) * (1, 1, T, T, head_dim) is heavy.
+            # Instead: q * R.transpose(-1, -2)?? No R is (T, T, D).
+            # We calculate "AC" or "BD" term. Here just Q*R_rel.
+            
+            # Let's use `einsum` for clarity: 'b h i d, j i d -> b h i j'
+            # i=target_pos, j=source_pos.
+            # R(i, j) is embedding for dist i-j.
+            # relative_score: (B, H, T, T)
+            relative_score = torch.einsum('b h i d, i j d -> b h i j', q, R)
+            
+            scores = (content_score + relative_score) / self.scale
+        else:
+            scores = content_score / self.scale
         
         if mask is not None:
-             # Apply mask (assume mask is 0 for pad, 1 for keep -> fill huge neg)
-             # Or boolean mask
              scores = scores.masked_fill(mask == 0, -1e9)
              
         attn = torch.softmax(scores, dim=-1)
         attn = self.dropout(attn)
         
-        # Context: (B, H, T, head_dim)
         context = torch.matmul(attn, v)
-        
-        # Combine heads: (B, T, D)
         context = context.transpose(1, 2).contiguous().view(B, T, D)
         
         return self.out(context)

@@ -61,11 +61,27 @@ def build_model(config: DictConfig, dummy_input: Dict[str, torch.Tensor]) -> nn.
                 # If 4 dims (B, C, V, T), assume C is dim 1.
                 
                 input_tensor = layer_inputs[0]
+                input_tensor = layer_inputs[0]
+                
+                # Heuristic for 4D tensors:
+                # (B, T, V, C) -> dim 3 is features
+                # (B, C, V, T) -> dim 1 is features
                 if input_tensor.ndim == 4:
-                    params["in_channels"] = input_tensor.shape[1] # Conv style
-                    del params["input_dim"]
+                    dim1 = input_tensor.shape[1]
+                    dim3 = input_tensor.shape[3]
+                    # Assume Feature Dim is the smaller one usually (e.g. 3 vs 55 frames)
+                    if dim3 < dim1:
+                         params["input_dim"] = dim3
+                    else:
+                         params["input_dim"] = dim1 # Conv style (B, C, V, T)
+                         # Some layers strictly want 'in_channels'
+                         params["in_channels"] = dim1
                 else:
-                    params["input_dim"] = input_tensor.shape[-1] # Linear style
+                    params["input_dim"] = input_tensor.shape[-1] # Linear style (B, T, D)
+                    
+                # Ensure alias is set if needed by generic layers
+                if "in_channels" not in params:
+                    params["in_channels"] = params["input_dim"]
                     
                 print(f"  > Resolved {name}.input_dim = {params.get('input_dim', params.get('in_channels'))}")
 

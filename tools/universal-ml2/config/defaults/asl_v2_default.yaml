@@ -1,0 +1,203 @@
+# =============================================================================
+# Universal ML v2 - Default ASL Configuration
+# =============================================================================
+# This file defines the Schema and Default Values for the entire pipeline.
+# Most augmentations and advanced features are set to 0/False by default.
+
+# -----------------------------------------------------------------------------
+# 1. TASK DEFINITION
+# -----------------------------------------------------------------------------
+task:
+  type: "sequence_translation" # Logic: CrossEntropy + CTC Loss
+  
+  # Schema Mapping: Connects generic Model Inputs to Dataset Columns
+  input_mapping:
+    x: "keypoints"         # (N, 543/86, 3) -> Model(x)
+    lengths: "lengths"     # Model(lengths)
+    
+  target_mapping:
+    targets: "token_ids"   # Loss(targets)
+
+  # Loss Hyperparameters
+  loss_params:
+    label_smoothing: 0.1   # Regularization for CrossEntropy
+    ctc_weight: 0.5        # Weight for CTC Loss (0.0 to 1.0). 1.0 = CTC only.
+  
+  # Inference Decoding
+  decoding:
+    strategy: "ctc_greedy" # Options: "ctc_greedy", "beam_search"
+    beam_width: 10         # Only if strategy="beam_search"
+
+# -----------------------------------------------------------------------------
+# 2. DATA PIPELINE
+# -----------------------------------------------------------------------------
+data:
+  root_dir: "../../data/processed_data" # Location of shards (train_*.parquet)
+  
+  # Dataloader specifics
+  num_workers: 4           # CPU cores for loading (Max 6)
+  prefetch_factor: 2       # Batches per worker
+  pin_memory: true         # Fast transfer to GPU
+  persistent_workers: true # Keep workers alive between epochs
+  
+  # Caching Strategy
+  cache_strategy: "mmap"   # "mmap" (RAM-efficient) or "ram" (Speed, high RAM usage)
+  force_reindex: false     # Rescan Parquet files for length/validity?
+
+# -----------------------------------------------------------------------------
+# 3. PREPROCESSING (Stateful)
+# -----------------------------------------------------------------------------
+preprocessing:
+  # Feature Scaling
+  scaler:
+    type: "standard_scaler" # (x - mean) / std
+    method: "load_from_path"  # Fit on training set vs "load_from_path"
+    
+  # Text Tokenization
+  tokenizer:
+    type: "bpe"             # Byte-Pair Encoding
+    vocab_size: 4000
+    lower_case: true
+    # Special tokens are handled internally ([PAD], [UNK], [BOS], [EOS])
+
+# -----------------------------------------------------------------------------
+# 4. AUGMENTATION (Domain Specific)
+# -----------------------------------------------------------------------------
+augmentation:
+  # Geometric (Spatial) - Disabled by default
+  geometric:
+    rotate_prob: 0.0
+    rotate_range: 10        # Degrees
+    scale_prob: 0.0
+    scale_range: 0.1        # +/- 10%
+    shear_prob: 0.0
+    shear_range: 0.1
+    mirror_prob: 0.0        # Horizontal flip (requires left/right index swapping logic)
+
+  # Signal (Temporal/Noise) - Disabled by default
+  signal:
+    noise_std: 0.0          # Additive Gaussian Noise
+    mask_prob: 0.0          # Randomly zero out frames
+    time_warp_prob: 0.0     # Elastic defamation of time
+    
+  # Text (Target) - Disabled by default
+  text:
+    token_mask_prob: 0.0    # Mask input tokens (BERT style)
+    word_dropout: 0.0       # Drop entire words
+
+# -----------------------------------------------------------------------------
+# 5. MODEL ARCHITECTURE (Graph MetaModel)
+# -----------------------------------------------------------------------------
+model:
+  type: "graph"            # Explicit DAG execution
+  
+  layers:
+    # --- 1. STEM (Input Projection) ---
+    - name: "stem"
+      inputs: ["x"]
+      type: "stgcn_embedding" # Or linear_projection
+      params:
+        input_dim: 3          # Explicitly set to 3 (x,y,z) to avoid auto-resolution ambiguity
+        hidden_dim: 128
+        activation: "relu"
+        
+    # --- 2. ENCODER (ST-GCN + Transformer) ---
+    # Add Positional Encoding before Transformer
+    - name: "pe"
+      inputs: ["stem"]
+      type: "temporal_positional_encoding" # (N, C, V, T)
+      params:
+        d_model: 128
+        max_len: 1000
+
+    # ST-GCN Block (Spatial-Temporal)
+    # MediaPipe86Graph strategy is hardcoded in the block or passed via registry?
+    # STGCN relies on adjacency matrix passed in forward(x, A).
+    # We need a layer that Generates A and passes it? 
+    # Or STGCNBlock instantiates it? 
+    # Current STGCNBlock takes A in forward. 
+    # We need a 'GraphProvider' layer or arguments?
+    # Note: Our GraphMetaModel passes outputs. 
+    # Recommendation: STGCNBlock internalizes the adjacency or we use a wrapper.
+    # For v2 default, let's use a simpler Conformer stack that handles local graph implicitly 
+    # via Conv modules, OR assume STGCNBlock creates its own graph if A is missing?
+    # Let's use CONFORMER for the default as it's more robust to missing graph logic.
+    
+    - name: "pool"
+      inputs: ["pe"]
+      type: "spatial_avg_pool"
+      
+    # [Option A] Conformer Stack
+    - name: "encoder"
+      inputs: ["pool"] # Change input from pe to pool
+      type: "conformer_block"
+      params:
+        d_model: 128
+        num_heads: 4
+        conv_kernel_size: 15
+        dropout: 0.1
+      repeat: 4 # Custom meta-param handled by builder? 
+                # If builder doesn't support 'repeat', we define 4 blocks.
+                # For this default file, we define 1 block for simplicity.
+    
+    - name: "encoder_2"
+      inputs: ["encoder"]
+      type: "conformer_block"
+      params:
+        d_model: 128
+        num_heads: 4
+        conv_kernel_size: 15
+        dropout: 0.1
+
+    # --- 3. DECODER (Project to Vocab) ---
+    # Global Average Pooling (Time) -> Linear? 
+    # Or CTC Projection (Seq -> Seq)
+    # CTC requires (B, T, V).
+    
+    # Flatten Vertex dimension if it exists?
+    # Conformer is (B, T, D). STGCN is (B, C, V, T).
+    # If we used Conformer, we are already (B, T, D).
+    
+    # Output name 'out' is required for the Runner to find the prediction
+    - name: "out"
+      inputs: ["encoder_2"]
+      type: "linear"
+      params:
+        in_dim: 128
+        out_dim: 4000
+      
+# -----------------------------------------------------------------------------
+# 6. TRAINING & OPTIMIZATION
+# -----------------------------------------------------------------------------
+training:
+  seed: 42
+  max_epochs: 100
+  
+  # Batch sizing
+  effective_batch_size: 128
+  max_physical_batch: 32   # VRAM limiter
+  auto_tune_batch_size: true
+  
+  # Optimization
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  gradient_clip_val: 1.0
+  mixed_precision: "fp16"  # BF16 for RTX 4090/4070
+  
+  # Performance
+  compile_backend: "auto"  # torch.compile
+  
+  # Debugging
+  debug: false             # Fast dev run (1 batch)
+
+optimizer:
+  type: "adamw"
+  params:
+    betas: [0.9, 0.999]
+    eps: 1.0e-8
+
+scheduler:
+  type: "cosine"           # Cosine Annealing
+  params:
+    T_max: 100             # Matches max_epochs
+    eta_min: 1.0e-6

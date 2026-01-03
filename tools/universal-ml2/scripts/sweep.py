@@ -1,5 +1,7 @@
 import argparse
-import itertools
+import subprocess
+import os
+import sys
 from omegaconf import OmegaConf
 
 def main():
@@ -7,33 +9,54 @@ def main():
     parser.add_argument("--config", type=str, required=True)
     args = parser.parse_args()
     
-    # Load sweep config
-    # Expecting format:
-    # sweep:
-    #   lr: [1e-3, 1e-4]
-    #   batch_size: [32, 64]
-    
+    # Load config
+    # Supports "experiments" list
     config = OmegaConf.load(args.config)
     
-    if "sweep" not in config:
-        print("No sweep section found in config.")
+    if "experiments" not in config:
+        print("Expected 'experiments' list in config.")
         return
 
-    sweep_params = config.sweep
-    keys = list(sweep_params.keys())
-    values = list(sweep_params.values())
+    base_config_path = config.get("base_config")
     
-    # Cartesian Product
-    combinations = list(itertools.product(*values))
-    
-    print(f"Starting Sweep over {len(combinations)} combinations...")
-    
-    for i, combo in enumerate(combinations):
-        overrides = [f"{k}={v}" for k, v in zip(keys, combo)]
-        print(f"Ref Run {i+1}/{len(combinations)}: {overrides}")
+    for i, exp in enumerate(config.experiments):
+        run_name = exp.name
+        print(f"\n[{i+1}/{len(config.experiments)}] Launching {run_name}...")
         
-        # Here we would call subprocess.run(['python', 'scripts/train.py', ...])
-        # or separate process.
+        # Build command: python scripts/train.py --config base --overrides ...
+        cmd = [sys.executable, "scripts/train.py", "--config", base_config_path]
         
+        # Construct Overrides
+        # We need to pass the base_config PLUS the specific experiment params
+        
+        # 1. Base Parameters (Global in sweep file)
+        overrides = []
+        if "parameters" in config:
+            for k, v in config.parameters.items():
+                overrides.append(f"{k}={v}")
+                
+        # 2. Experiment Specifics
+        # (Assuming exp is a dict of overrides besides 'name')
+        for k, v in exp.items():
+            if k == "name": continue
+            overrides.append(f"{k}={v}")
+            
+        # Add run_dir override
+        overrides.append(f"run_dir=experiments/{run_name}")
+        
+        if overrides:
+            cmd.append("--overrides")
+            cmd.extend(overrides)
+            
+        print(f"Command: {' '.join(cmd)}")
+        
+        # Run
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"Run {run_name} failed with error: {e}")
+            # Continue or break?
+            # break
+            
 if __name__ == "__main__":
     main()

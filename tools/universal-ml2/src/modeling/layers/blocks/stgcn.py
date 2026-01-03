@@ -1,7 +1,9 @@
 import torch
 import torch.nn as nn
 from ..common.graph import GraphConv
+from src.core.registry import register
 
+@register("stgcn_block")
 class STGCNBlock(nn.Module):
     """
     Spatio-Temporal GCN Block.

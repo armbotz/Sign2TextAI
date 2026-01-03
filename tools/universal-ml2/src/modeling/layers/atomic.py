@@ -1,7 +1,18 @@
 import torch
 import torch.nn as nn
 from typing import List, Tuple
+from src.core.registry import register
 
+@register("linear")
+class Linear(nn.Module):
+    def __init__(self, in_dim, out_dim, bias=True):
+        super().__init__()
+        self.net = nn.Linear(in_dim, out_dim, bias=bias)
+        
+    def forward(self, x):
+        return self.net(x)
+
+@register("mlp")
 class MLP(nn.Module):
     """
     Simple Multi-Layer Perceptron with ReLU and Dropout.
@@ -20,6 +31,23 @@ class MLP(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
+
+@register("identity")
+class Identity(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Identity()
+    def forward(self, x):
+        return self.net(x)
+
+@register("dropout")
+class Dropout(nn.Module):
+    def __init__(self, p=0.5):
+        super().__init__()
+        self.net = nn.Dropout(p)
+    def forward(self, x):
+        return self.net(x)
+
 
 # ----------------- Functional Wrappers for Sequential -----------------
 

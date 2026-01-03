@@ -7,7 +7,8 @@ from copy import deepcopy
 class DeepLearningRunner(BaseRunner):
     def __init__(self, model, optimizer, scheduler=None, checkpointer=None, 
                  effective_batch_size=32, max_physical_batch_size=8,
-                 batch_size=8, task_adapter=None, callbacks=None, ema_decay=0.999):
+                 batch_size=8, task_adapter=None, callbacks=None, ema_decay=0.999,
+                 device=None):
         super().__init__(model, optimizer, scheduler, checkpointer, callbacks)
         
         self.effective_batch_size = effective_batch_size
@@ -16,8 +17,13 @@ class DeepLearningRunner(BaseRunner):
         
         self.task_adapter = task_adapter
         self.ema_decay = ema_decay
+        self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        
+        # Move model to device immediately if not already
+        self.model.to(self.device)
+
         # EMA Shadow Model
-        self.model_ema = deepcopy(model)
+        self.model_ema = deepcopy(self.model)
         for p in self.model_ema.parameters():
             p.requires_grad_(False)
 
@@ -63,6 +69,19 @@ class DeepLearningRunner(BaseRunner):
 
     def _run_batch(self, batch, batch_idx):
         """Runs a single step: Forward + Backward."""
+        # Move Batch to Device
+        # Recursive move for dict/list/tensor
+        def to_device(item, device):
+            if isinstance(item, torch.Tensor):
+                return item.to(device)
+            elif isinstance(item, dict):
+                return {k: to_device(v, device) for k, v in item.items()}
+            elif isinstance(item, list):
+                return [to_device(v, device) for v in item]
+            return item
+            
+        batch = to_device(batch, self.device)
+
         # Prepare
         inputs = self.task_adapter.prepare_inputs(batch) if self.task_adapter else batch
         
@@ -83,6 +102,11 @@ class DeepLearningRunner(BaseRunner):
             self._update_ema()
             self.global_step += 1
             
+        # Callbacks
+        for cb in self.callbacks:
+            if hasattr(cb, 'on_batch_end'):
+                cb.on_batch_end(self, loss.item())
+
         return loss.item()
 
     def _run_batch_safe(self, batch, batch_idx=0):
@@ -107,8 +131,13 @@ class DeepLearningRunner(BaseRunner):
         self.optimizer.zero_grad()
         
         # Enumerate
-        for i, batch in enumerate(loader):
-            self._run_batch_safe(batch, i)
+        # Enumerate
+        from tqdm import tqdm
+        pbar = tqdm(enumerate(loader), total=len(loader), desc="Training")
+        for i, batch in pbar:
+            loss = self._run_batch_safe(batch, i)
+            if loss is not None:
+                pbar.set_postfix(loss=loss)
 
     def validate(self, loader):
         pass # Placeholder

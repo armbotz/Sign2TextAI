@@ -22,11 +22,13 @@ def test_gradient_accumulation():
     optimizer = MagicMock()
     
     # Effective BS=4, Physical BS=1 -> Accum=4
+    # Effective BS=4, Physical BS=1 -> Accum=4
     runner = DeepLearningRunner(
         model=model, optimizer=optimizer,
         scheduler=None, checkpointer=None,
         effective_batch_size=4, max_physical_batch_size=4, # batch_size default is 8, so use 1 explicitly
-        batch_size=1
+        batch_size=1,
+        device=torch.device("cpu") # Force CPU for tests
     )
     
     # Simulate 4 batches
@@ -62,7 +64,14 @@ def test_oom_recovery():
     model = MockModel()
     optimizer = MagicMock()
     
-    runner = DeepLearningRunner(model, optimizer, batch_size=8)
+    # OOM Test needs to allow "cuda" attempt if we want to test OOM, but our logic traps OOM.
+    # Logic: _run_batch calls to_device(). If we use CPU, OOM won't happen naturally.
+    # But we Mock side_effect. So device doesn't matter for the ERROR, but matters for tensor compatibility.
+    # Runner will try to move 'batch' to self.device.
+    # If self.device is 'cpu', tensors stay on cpu.
+    # MockAdapter returns CPU tensors.
+    # All good.
+    runner = DeepLearningRunner(model, optimizer, batch_size=8, device=torch.device("cpu"))
     
     # Mock model forward to raise OOM once
     # We need to patch runner.model.forward or the task adapter?

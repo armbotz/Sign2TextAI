@@ -12,13 +12,26 @@ class GraphMetaModel(nn.Module):
         self.layers = layers
         self.layer_configs = layer_configs
 
-    def forward(self, x: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+    def forward(self, x: Dict[str, torch.Tensor] = None, **kwargs) -> Dict[str, torch.Tensor]:
         """
         x: Input dictionary (e.g., {"inputs": tensor, "lengths": tensor})
+        kwargs: Additional arguments (used if inputs are unpacked)
         """
-        # Shallow copy to avoid modifying input dict in place?
-        # Better to keep a clean state for this pass.
-        state = x.copy()
+        # Robust Input Handling
+        # If model is called as model(**inputs), x is passed as first arg 'inputs' or 'x'.
+        # If 'x' is in kwargs, or called with keyword args, we reconstruct the state.
+        
+        if x is None:
+             state = kwargs
+        elif isinstance(x, dict):
+             state = x.copy()
+             state.update(kwargs)
+        else:
+             # x is a Tensor (likely the primary input)
+             # We assume it maps to 'x' or use generic name?
+             # Based on call convention, if unpacked, x corresponds to the first argument name.
+             state = {"x": x}
+             state.update(kwargs)
         
         for layer, config in zip(self.layers, self.layer_configs):
             name = config["name"]

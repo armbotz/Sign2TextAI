@@ -6,7 +6,7 @@ import sys
 # Ensure src in path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../src'))
 from src.modeling.layers.common.graph import GraphConv
-from src.modeling.layers.common.attention import MultiHeadSelfAttention, RelPosEnc
+from src.modeling.layers.common.attention import MultiHeadSelfAttention
 
 def test_graph_conv():
     """Test Spatial Graph Convolution."""
@@ -21,12 +21,13 @@ def test_graph_conv():
     out = gcn(x, A)
     assert out.shape == (2, 128, 25, 100)
 
-def test_rel_pos_enc():
-    """Test Relative Positional Encoding."""
+def test_mhsa_with_relative_pe():
+    """Test Multi-Head Self Attention with Relative PE."""
     # (Batch, Time, Dim)
     x = torch.randn(2, 50, 32)
-    pe = RelPosEnc(d_model=32, max_len=100)
-    out = pe(x)
+    # Check if run without error
+    mhsa = MultiHeadSelfAttention(d_model=32, num_heads=4, use_relative_pe=True, max_len=100)
+    out = mhsa(x)
     assert out.shape == (2, 50, 32)
     
 def test_mhsa():

@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from ..common.attention import MultiHeadSelfAttention
+from src.core.registry import register
 
 class FeedForward(nn.Module):
     def __init__(self, d_model, hidden_dim, dropout=0.1):
@@ -17,6 +18,7 @@ class FeedForward(nn.Module):
     def forward(self, x):
         return self.net(x)
 
+@register("conformer_block")
 class ConformerBlock(nn.Module):
     """
     Simplified Conformer Block.
@@ -27,7 +29,7 @@ class ConformerBlock(nn.Module):
         self.ff1 = FeedForward(d_model, d_model*4, dropout)
         self.norm1 = nn.LayerNorm(d_model)
         
-        self.mhsa = MultiHeadSelfAttention(d_model, num_heads, dropout)
+        self.mhsa = MultiHeadSelfAttention(d_model, num_heads, dropout, use_relative_pe=True)
         self.norm2 = nn.LayerNorm(d_model)
         
         # Conv Module

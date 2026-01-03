@@ -6,7 +6,11 @@ import sys
 from unittest.mock import MagicMock
 
 # Ensure src in path
-sys.path.append(os.path.join(os.path.dirname(__file__), '../../src'))
+# Add project root relative to this file
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../'))
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
+
 from src.engine.task_adapter import TaskAdapter
 
 class MockModel(nn.Module):
@@ -22,11 +26,6 @@ def test_task_adapter_forward():
         "mask": torch.randn(2, 32, 32),
         "label": torch.tensor([0, 1]) # Should be ignored by forward
     }
-    
-    # Adapter should extract args or kwargs for model
-    # Here we assume it returns a dict or tuple? 
-    # The plan says "Extracts specific keys". 
-    # Ideally it prepares `model_inputs` dict.
     
     model_inputs = adapter.prepare_inputs(batch)
     assert "image" in model_inputs
@@ -59,3 +58,27 @@ def test_task_adapter_decode():
     decoded = adapter.decode(logits)
     
     assert decoded.shape == (2,)
+
+def test_task_adapter_compute_loss_ctc():
+    """Test CTC-specific loss routing with kwargs (lengths)."""
+    # Mock Loss Fn
+    def mock_loss(out, targets, target_lens, **kwargs):
+        # CTC Loss needs input lengths, usually passed as kwargs from the runner/adapter flow
+        assert "lengths" in kwargs
+        return torch.tensor(0.5)
+
+    adapter = TaskAdapter(
+        target_keys=["targets", "target_lengths"],
+        loss_fn=mock_loss
+    )
+    
+    # Mock Batch
+    batch = {
+        "targets": torch.tensor([[1, 2]]),
+        "target_lengths": torch.tensor([2]),
+        "lengths": torch.tensor([10])
+    }
+    
+    # Simulate Runner call: compute_loss(out, batch, lengths=...)
+    out = adapter.compute_loss({}, batch, lengths=batch["lengths"])
+    assert out.item() == 0.5
