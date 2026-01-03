@@ -9,12 +9,22 @@ data:
   # Using the global path from user info? Or expect user to provide.
   # For the baseline test, I will trust the user to provide the path or use a placeholder.
   # Placeholder for now, override in CLI.
-  train_pattern: "data/*.parquet" 
-  
+  train_pattern: "data/debug.parquet"
+  val_pattern: "data/debug.parquet" # Mock val
+  num_workers: 4
+
 training:
   batch_size: 2
   max_epochs: 5
   lr: 0.001
+  early_stopping:
+    monitor: "val_wer"
+    patience: 3
+    mode: "min"
+
+metrics:
+  - name: "wer"
+  - name: "accuracy"
 
 model:
   type: sequential

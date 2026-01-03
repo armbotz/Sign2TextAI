@@ -11,6 +11,41 @@ class TaskAdapter:
         self.input_mapping = config.get("input_mapping", {})
         self.target_mapping = config.get("target_mapping", {})
         self.loss_fn = nn.CrossEntropyLoss()
+        
+        # Decoder for Validation (Mock Identity for now)
+        # In Incr 3 this will use the central Tokenizer
+        self.inv_vocab = {i: chr(i) for i in range(128)} # Match IdentityTokenizer
+
+    def decode(self, model_output: Dict[str, torch.Tensor]) -> list[str]:
+        """
+        Decodes logits to strings.
+        Supports CTC Greedy Decoding.
+        """
+        logits = model_output.get("out") # (B, T, V) usually
+        
+        # If logits are (T, B, V) from CTC earlier, we might need to transpose?
+        # Standard model output is (B, T, V). The TaskAdapter permuted it LOCALLY in compute_loss.
+        # So here it is still (B, T, V).
+        
+        # Greedy Decode
+        preds = torch.argmax(logits, dim=-1) # (B, T)
+        
+        decoded_strings = []
+        for i in range(preds.shape[0]):
+            indices = preds[i].tolist()
+            
+            # CTC Deduplication & Blank Removal
+            # Blank is 0
+            chars = []
+            prev = -1
+            for idx in indices:
+                if idx != prev and idx != 0:
+                    chars.append(self.inv_vocab.get(idx, ""))
+                prev = idx
+            
+            decoded_strings.append("".join(chars))
+            
+        return decoded_strings
 
     def batch_to_model_inputs(self, batch: Dict[str, Any]) -> Dict[str, torch.Tensor]:
         """

@@ -20,7 +20,8 @@ dependencies = [
     "tensorboard",
     "matplotlib",
     "opencv-python-headless",
-    "tokenizers>=0.13.0"
+    "tokenizers>=0.13.0",
+    "psutil"
 ]
 
 [project.optional-dependencies]
