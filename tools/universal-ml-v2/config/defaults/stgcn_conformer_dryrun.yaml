@@ -1,0 +1,74 @@
+experiment_name: "incr4_dryrun"
+run_id: "test_01"
+
+data:
+  train_pattern: "data/debug.parquet"
+  val_pattern: "data/debug.parquet"
+  tokenizer_path: "experiments/vocab/tokenizer.json"
+  num_workers: 0
+
+training:
+  max_epochs: 10
+  batch_size: 2
+  lr: 1e-3
+  ema_decay: 0.999
+  sampler: "random"
+
+task:
+  type: "ctc"
+  input_mapping:
+    x: "keypoints"
+
+model:
+  type: "sequential"
+  layers:
+    # 1. Project to GCN dim (Approximating input F=1147 -> ? Let's just project input directly)
+    # If input is (N, T, 1147).
+    - type: "linear"
+      in_features: "auto"
+      out_features: 258 # 86 * 3
+    
+    # 2. View to (N, T, V, C=3)
+    - type: "unflatten"
+      dim: 2
+      unflattened_size: [86, 3]
+
+    # 3. Permute for ST-GCN (N, C, T, V)
+    - type: "permute"
+      dims: [0, 3, 1, 2]
+
+    # 4. ST-GCN Block
+    - type: "stgcn"
+      in_channels: 3
+      out_channels: 64
+      kernel_size: 9
+      graph_layout: "mediapipe86"
+
+    # 5. Permute back to (N, T, V, C)
+    - type: "permute"
+      dims: [0, 2, 3, 1]
+
+    # 6. Flatten V*C -> (N, T, C)
+    - type: "flatten"
+      start_dim: 2
+      
+    # 6.5 Bottleneck (Reduce 5504 -> 256)
+    - type: "linear"
+      in_features: "auto"
+      out_features: 256
+
+    # 7. Conformer Block
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+
+    # 8. Output Projection (CTC)
+    - type: "linear"
+      in_features: "auto"
+      out_features: 512
+
+metrics:
+  - name: "wer"
+    type: "wer"
+  - name: "accuracy"
+    type: "accuracy"

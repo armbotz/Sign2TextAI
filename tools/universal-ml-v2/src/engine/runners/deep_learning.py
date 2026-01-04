@@ -10,10 +10,10 @@ from src.engine.runners.base import AbstractRunner
 from src.core.registry import Registry
 from src.core.io_manager import IOManager
 from src.core.system import set_high_priority, force_gc
-from src.modeling.meta_arch import SequentialMetaModel
+from src.core.system import set_high_priority, force_gc
 from src.data.io import ParquetDataset
 from src.data.loader import PadCollate
-from src.data.preprocessing import SimpleScaler, IdentityTokenizer, TokenizerWrapper
+from src.data.preprocessing import StandardScaler, IdentityTokenizer, TokenizerWrapper
 from src.engine.task_adapter import TaskAdapter
 from src.engine.logger import TensorboardLogger
 from src.engine.checkpointer import Checkpointer
@@ -116,46 +116,61 @@ class SimpleTrainer(AbstractRunner):
              persistent_workers=(num_workers > 0)
         )
         
-        # 3. Setup Model & Task
-        print("Initializing Model...")
-        model = SequentialMetaModel(self.config["model"]["layers"])
+        
+        # 3. Setup Task & Model
+        print("Initializing Task and Model...")
+        task = TaskAdapter(self.config["task"])
+        
+        # Update decoder vocabulary if using BPE (Moved logic here)
+        if hasattr(tokenizer, "tokenizer"):
+             # ... BPE Decode Logic ...
+             def bpe_decode(model_output):
+                 logits = model_output.get("out")
+                 preds = torch.argmax(logits, dim=-1)
+                 decoded = []
+                 for i in range(preds.shape[0]):
+                     ids = preds[i].tolist()
+                     clean_ids = []
+                     prev = -1
+                     for idx in ids:
+                         if idx != prev and idx != 0:
+                             clean_ids.append(idx)
+                         prev = idx
+                     decoded.append(tokenizer.decode(clean_ids))
+                 return decoded
+             task.decode = bpe_decode
+
+        if hasattr(task, "loss_fn"): task.loss_fn = task.loss_fn.to(self.device if hasattr(self, 'device') else torch.device('cpu')) # Device not set yet?
+        self.task = task
+
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device = device
-        self.model = model.to(device)
-        
-        task = TaskAdapter(self.config["task"])
-        # Update decoder vocabulary if using BPE
-        if hasattr(tokenizer, "tokenizer"): # Is BPE Wrapper
-            # Invert vocab not easy directly? 
-            # TokenizerWrapper has decode method. Update TaskAdapter to use it?
-            # Or make TaskAdapter accept external decoder?
-            # Let's MonkeyPatch decode for now
-            task.decode = lambda out: tokenizer.decode(torch.argmax(out.get("out"), dim=-1).tolist()) \
-                                      if isinstance(out.get("out"), torch.Tensor) else []
-            # Wait, decode expects batch...
-            # The TaskAdapter.decode I implemented takes model_output, does argmax, then loop strings.
-            # I should override it here properly.
-            def bpe_decode(model_output):
-                logits = model_output.get("out")
-                preds = torch.argmax(logits, dim=-1)
-                decoded = []
-                for i in range(preds.shape[0]):
-                    # CTC decode logic needed? Or just BPE decode?
-                    # If model is CTC, we need deduplication BEFORE BPE decode.
-                    ids = preds[i].tolist()
-                    # Dedup & Blank(0) removal
-                    clean_ids = []
-                    prev = -1
-                    for idx in ids:
-                        if idx != prev and idx != 0:
-                            clean_ids.append(idx)
-                        prev = idx
-                    decoded.append(tokenizer.decode(clean_ids))
-                return decoded
-            task.decode = bpe_decode
+        if hasattr(self.task, "loss_fn"): self.task.loss_fn = self.task.loss_fn.to(device)
 
-        if hasattr(task, "loss_fn"): task.loss_fn = task.loss_fn.to(device)
-        self.task = task
+        # Builder / Dry Run Logic
+        from src.modeling.builder import build_model
+        dummy_input = None
+        try:
+             print("Fetching dummy batch for Dry Run...")
+             first_batch = next(iter(train_loader))
+             # Don't move to GPU for builder unless needed, but builder assumes CPU default or handle it?
+             # My builder code casts dummy_input to CPU.
+             # Need to use task to extract 'x'
+             # Task requires dict on GPU usually?
+             # Task.batch_to_model_inputs might just extract columns.
+             # Let's try raw batch first.
+             # But batch_to_model_inputs maps keys.
+             
+             # Mock to_gpu for cpu
+             cpu_batch = {k: v for k,v in first_batch.items()}
+             inputs = task.batch_to_model_inputs(cpu_batch) 
+             dummy_input = inputs["x"]
+             print(f"Dry Run Input Shape: {dummy_input.shape}")
+        except Exception as e:
+             print(f"Warning: Could not fetch batch for Dry Run ({e}). Dimensions must be explicit.")
+        
+        model = build_model(self.config["model"], dummy_input)
+        self.model = model.to(device)
         
         optimizer = optim.AdamW(self.model.parameters(), lr=self.config["training"]["lr"])
         
@@ -164,6 +179,15 @@ class SimpleTrainer(AbstractRunner):
         scheduler_cfg = self.config["training"].get("scheduler", {})
         scheduler = LRScheduler(optimizer, scheduler_cfg) if scheduler_cfg else None
         
+        # EMA
+        ema_decay = self.config["training"].get("ema_decay", 0.0)
+        ema_model = None
+        if ema_decay > 0:
+            from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+            print(f"EMA Enabled with decay {ema_decay}")
+            # Ensure model on device before copying?
+            ema_model = AveragedModel(self.model, multi_avg_fn=get_ema_multi_avg_fn(ema_decay), device=device)
+
         # AMP
         use_amp = self.config["training"].get("amp", False)
         # BF16 Check
@@ -199,6 +223,11 @@ class SimpleTrainer(AbstractRunner):
                 total_loss = 0
                 steps = 0
                 
+                # EMA Update
+                if ema_model:
+                     # Update function can be called after optimizer step.
+                     pass
+
                 pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
                 for batch in pbar:
                     # Tokenization (On-fly fallback if no BPE or if needed)
@@ -236,6 +265,9 @@ class SimpleTrainer(AbstractRunner):
                         torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
                         optimizer.step()
                     
+                    if ema_model:
+                        ema_model.update_parameters(self.model)
+
                     if scheduler: scheduler.step() # Step-wise or Epoch-wise? Configurable? Assume step for now.
 
                     # Logging
@@ -252,6 +284,12 @@ class SimpleTrainer(AbstractRunner):
                 # Validation
                 val_metrics = self.validate(val_loader, metric_dispatcher, tokenizer, epoch)
                 val_metrics["train_loss"] = total_loss / steps if steps > 0 else 0
+                
+                # EMA Validation
+                if ema_model:
+                     ema_metrics = self.validate(val_loader, metric_dispatcher, tokenizer, epoch, model_to_eval=ema_model.module)
+                     for k, v in ema_metrics.items():
+                         val_metrics[f"ema_{k}"] = v
                 
                 self.logger.log_metrics(val_metrics, step=global_step)
                 print(f"Ep {epoch+1} Metrics: {val_metrics}")
@@ -281,8 +319,9 @@ class SimpleTrainer(AbstractRunner):
         finally:
             self.logger.close()
 
-    def validate(self, loader, dispatcher, tokenizer, epoch):
-        self.model.eval()
+    def validate(self, loader, dispatcher, tokenizer, epoch, model_to_eval=None):
+        model = model_to_eval if model_to_eval else self.model
+        model.eval()
         dispatcher.reset()
         total_loss = 0
         steps = 0
@@ -304,7 +343,7 @@ class SimpleTrainer(AbstractRunner):
                 
                 gpu_batch = self._to_gpu(batch)
                 inputs = self.task.batch_to_model_inputs(gpu_batch)
-                outputs = self.model(inputs["x"])
+                outputs = model(inputs["x"])
                 
                 loss_dict = self.task.compute_loss(outputs, gpu_batch)
                 total_loss += loss_dict["loss"].item()

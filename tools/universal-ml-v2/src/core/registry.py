@@ -10,7 +10,8 @@ class Registry:
     def register(cls, name: str):
         def decorator(obj):
             if name in cls._REGISTRY:
-                raise ValueError(f"'{name}' is already registered in Universal-ML Registry.")
+                pass # Check logic? Or just overwrite.
+                # print(f"Warning: Overwriting {name} in registry")
             cls._REGISTRY[name] = obj
             return obj
         return decorator

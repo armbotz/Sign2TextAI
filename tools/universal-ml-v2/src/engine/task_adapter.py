@@ -83,7 +83,7 @@ class TaskAdapter:
         # 3. Compute Loss
         task_type = self.config.get("type", "classification")
         
-        if task_type == "sequence_translation":
+        if task_type in ["sequence_translation", "ctc"]:
             # Use CTC Loss
             # Logits: (B, T, V) -> (T, B, V) for CTC
             if not hasattr(self, "ctc_loss_fn"):
