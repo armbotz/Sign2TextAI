@@ -13,7 +13,7 @@ from src.core.system import set_high_priority, force_gc
 from src.modeling.meta_arch import SequentialMetaModel
 from src.data.io import ParquetDataset
 from src.data.loader import PadCollate
-from src.data.preprocessing import SimpleScaler, IdentityTokenizer
+from src.data.preprocessing import SimpleScaler, IdentityTokenizer, TokenizerWrapper
 from src.engine.task_adapter import TaskAdapter
 from src.engine.logger import TensorboardLogger
 from src.engine.checkpointer import Checkpointer
@@ -32,39 +32,74 @@ class SimpleTrainer(AbstractRunner):
         self.io = IOManager(
             experiment_name=self.config.get("experiment_name", "debug"),
             run_id=self.config.get("run_id", "default"),
-            root_dir=self.output_dir # passed from scripts/train.py usually
+            root_dir=self.output_dir
         )
         self.logger = TensorboardLogger(self.io.log_dir)
         self.checkpointer = Checkpointer(self.io.ckpt_dir)
         
         # 2. Setup Data
         print("Initializing Data...")
-        tokenizer = IdentityTokenizer()
         
+        # Tokenizer Logic
+        tokenizer_path = self.config["data"].get("tokenizer_path")
+        if tokenizer_path and os.path.exists(tokenizer_path):
+            print(f"Loading tokenizer from {tokenizer_path}...")
+            # Assuming TokenizerWrapper can load from json
+            tokenizer = TokenizerWrapper()
+            tokenizer.load(tokenizer_path)
+        else:
+            print("Using IdentityTokenizer (Default)...")
+            tokenizer = IdentityTokenizer()
+
         train_ds = ParquetDataset(
             glob_pattern=self.config["data"]["train_pattern"],
             feature_columns=list(self.config["task"].get("input_mapping", {}).values()),
             target_column="sentence"
         )
         
-        # Validation Split?
-        # For now, simplistic: use same ds or separate pattern
         val_pattern = self.config["data"].get("val_pattern")
-        if val_pattern:
-            val_ds = ParquetDataset(val_pattern, target_column="sentence")
-        else:
-            print("Warning: No validation pattern found. Using Train as Val (Sanity Check Only).")
-            val_ds = train_ds
+        val_ds = ParquetDataset(val_pattern, target_column="sentence") if val_pattern else train_ds
 
         collate_fn = PadCollate(dim=0)
+        num_workers = self.config["data"].get("num_workers", 0)
         
-        # Constraint: num_workers=4
-        num_workers = self.config["data"].get("num_workers", 4)
-        
+        # Sampler Selection
+        sampler_type = self.config["training"].get("sampler", "random")
+        if sampler_type == "bucket":
+            print("BucketSampler requested.")
+            lengths = None
+            # Check if dataset has 'length' column via PyArrow?
+            # ParquetDataset doesn't expose table directly, but we can try to "peek" or add method.
+            # But the dataset accepts glob pattern.
+            # Let's add a helper to ParquetDataset to get lengths?
+            # Or just iterate (slow).
+            # For Incr 3, let's assume if it's ParquetDataset we can try to read 'length' column from first file or all.
+            # Only support if dataset exposes `get_all_lengths()`.
+            if hasattr(train_ds, "get_all_tuples"): # Custom method?
+                 pass
+            
+            # Simple Hack: Iterate dataset if small, or add `get_lengths` to ParquetDataset
+            # Modification: Add `get_column("length")` to ParquetDataset.
+            try:
+                if hasattr(train_ds, "get_column"):
+                    print("Fetching lengths from dataset column 'length'...")
+                    lengths = train_ds.get_column("length")
+                    from src.data.loader import HybridBucketSampler
+                    train_sampler = HybridBucketSampler(train_ds, batch_size=self.config["training"]["batch_size"], lengths=lengths, shuffle=True)
+                    print(f"BucketSampler initialized with {len(lengths)} items.")
+                else:
+                    print("Dataset does not support get_column. Fallback to Random.")
+                    train_sampler = RandomSampler(train_ds)
+            except Exception as e:
+                 print(f"BucketSampler init failed: {e}. Fallback to Random.")
+                 train_sampler = RandomSampler(train_ds)
+        else:
+            train_sampler = RandomSampler(train_ds)
+
         train_loader = DataLoader(
              train_ds,
              batch_size=self.config["training"]["batch_size"],
-             sampler=RandomSampler(train_ds),
+             sampler=train_sampler,
              num_workers=num_workers,
              collate_fn=collate_fn,
              pin_memory=True,
@@ -83,36 +118,79 @@ class SimpleTrainer(AbstractRunner):
         
         # 3. Setup Model & Task
         print("Initializing Model...")
-        model_cfg = self.config["model"]["layers"]
-        model = SequentialMetaModel(model_cfg)
-        
+        model = SequentialMetaModel(self.config["model"]["layers"])
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device = device
         self.model = model.to(device)
-        print(f"Model moved to {device}")
         
         task = TaskAdapter(self.config["task"])
+        # Update decoder vocabulary if using BPE
+        if hasattr(tokenizer, "tokenizer"): # Is BPE Wrapper
+            # Invert vocab not easy directly? 
+            # TokenizerWrapper has decode method. Update TaskAdapter to use it?
+            # Or make TaskAdapter accept external decoder?
+            # Let's MonkeyPatch decode for now
+            task.decode = lambda out: tokenizer.decode(torch.argmax(out.get("out"), dim=-1).tolist()) \
+                                      if isinstance(out.get("out"), torch.Tensor) else []
+            # Wait, decode expects batch...
+            # The TaskAdapter.decode I implemented takes model_output, does argmax, then loop strings.
+            # I should override it here properly.
+            def bpe_decode(model_output):
+                logits = model_output.get("out")
+                preds = torch.argmax(logits, dim=-1)
+                decoded = []
+                for i in range(preds.shape[0]):
+                    # CTC decode logic needed? Or just BPE decode?
+                    # If model is CTC, we need deduplication BEFORE BPE decode.
+                    ids = preds[i].tolist()
+                    # Dedup & Blank(0) removal
+                    clean_ids = []
+                    prev = -1
+                    for idx in ids:
+                        if idx != prev and idx != 0:
+                            clean_ids.append(idx)
+                        prev = idx
+                    decoded.append(tokenizer.decode(clean_ids))
+                return decoded
+            task.decode = bpe_decode
+
         if hasattr(task, "loss_fn"): task.loss_fn = task.loss_fn.to(device)
         self.task = task
         
         optimizer = optim.AdamW(self.model.parameters(), lr=self.config["training"]["lr"])
         
-        # 4. Utilities
+        # Scheduler
+        from src.engine.scheduler import LRScheduler
+        scheduler_cfg = self.config["training"].get("scheduler", {})
+        scheduler = LRScheduler(optimizer, scheduler_cfg) if scheduler_cfg else None
+        
+        # AMP
+        use_amp = self.config["training"].get("amp", False)
+        # BF16 Check
+        use_bf16 = False
+        scaler = None
+        if use_amp:
+            if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+                use_bf16 = True
+                print("AMP Enabled: Using BFloat16 (No Scaler)")
+            else:
+                from torch.cuda.amp import GradScaler
+                scaler = GradScaler()
+                print("AMP Enabled: Using Float16 (GradScaler)")
+        
+        # Utilities
         metrics_cfg = self.config.get("metrics", [])
         metric_dispatcher = MetricDispatcher(metrics_cfg)
         
-        early_stopping = EarlyStopping(
-            monitor=self.config["training"].get("early_stopping", {}).get("monitor", "val_loss"),
-            patience=self.config["training"].get("early_stopping", {}).get("patience", 10),
-            mode=self.config["training"].get("early_stopping", {}).get("mode", "min")
-        )
+        early_stopping = EarlyStopping(**self.config["training"].get("early_stopping", {}))
         
         ModelSummary().on_train_start(self)
         
-        # 5. Loop
+        # 4. Loop
         epochs = self.config["training"]["max_epochs"]
         global_step = 0
-        
+        from torch.cuda.amp import autocast
+
         print(f"Starting training for {epochs} epochs...")
         
         try:
@@ -123,26 +201,43 @@ class SimpleTrainer(AbstractRunner):
                 
                 pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
                 for batch in pbar:
-                    # Tokenization on the fly (Temporary Incr 1/2 logic)
+                    # Tokenization (On-fly fallback if no BPE or if needed)
+                    # If BPE is used, we might want to pre-tokenize?
+                    # For Incr 3, let's keep on-fly but using BPE tokenizer if loaded.
                     if "token_ids" not in batch and "sentence" in batch:
                          raw_txt = batch["sentence"]
+                         # Batch encode? TokenizerWrapper encode is single string.
+                         # Need batch update in wrapper or loop.
                          token_ids = [torch.tensor(tokenizer.encode(t)) for t in raw_txt]
                          padded_ids = torch.nn.utils.rnn.pad_sequence(token_ids, batch_first=True, padding_value=0)
                          batch["token_ids"] = padded_ids
 
                     gpu_batch = self._to_gpu(batch)
                     
-                    inputs = task.batch_to_model_inputs(gpu_batch)
-                    outputs = self.model(inputs["x"])
-                    
-                    loss_dict = task.compute_loss(outputs, gpu_batch)
-                    loss = loss_dict["loss"]
-                    
                     optimizer.zero_grad()
-                    loss.backward()
-                    # Gradient Clipping would go here
-                    optimizer.step()
                     
+                    # Forward with AMP
+                    with autocast(dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=use_amp):
+                        inputs = task.batch_to_model_inputs(gpu_batch)
+                        outputs = self.model(inputs["x"])
+                        loss_dict = task.compute_loss(outputs, gpu_batch)
+                        loss = loss_dict["loss"]
+
+                    # Backward
+                    if scaler:
+                        scaler.scale(loss).backward()
+                        # Clip
+                        scaler.unscale_(optimizer)
+                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        loss.backward()
+                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+                        optimizer.step()
+                    
+                    if scheduler: scheduler.step() # Step-wise or Epoch-wise? Configurable? Assume step for now.
+
                     # Logging
                     current_loss = loss.item()
                     total_loss += current_loss
@@ -150,7 +245,7 @@ class SimpleTrainer(AbstractRunner):
                     global_step += 1
                     
                     if global_step % 10 == 0:
-                        self.logger.log_metrics({"train_loss": current_loss}, step=global_step)
+                        self.logger.log_metrics({"train_loss": current_loss, "lr": optimizer.param_groups[0]["lr"]}, step=global_step)
                     
                     pbar.set_postfix({"loss": f"{current_loss:.4f}"})
                 
@@ -158,20 +253,14 @@ class SimpleTrainer(AbstractRunner):
                 val_metrics = self.validate(val_loader, metric_dispatcher, tokenizer, epoch)
                 val_metrics["train_loss"] = total_loss / steps if steps > 0 else 0
                 
-                # Log Epoch Metrics
                 self.logger.log_metrics(val_metrics, step=global_step)
                 print(f"Ep {epoch+1} Metrics: {val_metrics}")
                 
-                # Checkpointing
-                self.checkpointer.save(
-                    state_dict=self.model.state_dict(),
-                    filename="last.ckpt"
-                )
+                self.checkpointer.save(self.model.state_dict(), "last.ckpt")
                 
-                # Save Best (based on monitor)
+                # Monitor Best
                 monitor = early_stopping.monitor
                 if monitor in val_metrics:
-                    # Check if best (logic is inside Checkpointer usually, but we do it manually here for simplicity/control)
                     current_val = val_metrics[monitor]
                     improved = False
                     if early_stopping.mode == "min":
@@ -182,7 +271,6 @@ class SimpleTrainer(AbstractRunner):
                     if improved:
                         self.checkpointer.save(self.model.state_dict(), "best.ckpt", is_best=True, metric_name=monitor)
 
-                # Early Stopping
                 if early_stopping.on_epoch_end(self, epoch, val_metrics):
                     print("Early Stopping.")
                     break
@@ -190,12 +278,12 @@ class SimpleTrainer(AbstractRunner):
         except KeyboardInterrupt:
             print("Interrupt received. Saving checkpoint and exiting...")
             self.checkpointer.save(self.model.state_dict(), "interrupted.ckpt")
-            
         finally:
-            self.logger.close() # Close TB writer
+            self.logger.close()
 
     def validate(self, loader, dispatcher, tokenizer, epoch):
         self.model.eval()
+        dispatcher.reset()
         total_loss = 0
         steps = 0
         all_refs = []
@@ -203,8 +291,12 @@ class SimpleTrainer(AbstractRunner):
         
         print("Running Validation...")
         with torch.no_grad():
-            for batch in loader:
-                if "token_ids" not in batch and "sentence" in batch:
+            for i, batch in enumerate(loader):
+                if "sentence" not in batch: continue
+                targets = batch["sentence"]
+                
+                # Preprocess if needed (for Consistency with Train)
+                if "token_ids" not in batch:
                      raw_txt = batch["sentence"]
                      token_ids = [torch.tensor(tokenizer.encode(t)) for t in raw_txt]
                      padded_ids = torch.nn.utils.rnn.pad_sequence(token_ids, batch_first=True, padding_value=0)
@@ -222,12 +314,18 @@ class SimpleTrainer(AbstractRunner):
                 preds_str = self.task.decode(outputs) # List[str]
                 refs_str = batch["sentence"]
                 
+                # DEBUG PROBE
+                if i == 0:
+                     print(f"\n[Val Debug] Target: '{refs_str[0]}'")
+                     print(f"[Val Debug] Pred:   '{preds_str[0]}'")
+                
                 all_preds.extend(preds_str)
                 all_refs.extend(refs_str)
 
         avg_loss = total_loss / steps if steps > 0 else 0
         # Compute Aggregate Metrics
-        metrics = dispatcher.update(all_refs, all_preds)
+        dispatcher.update(all_refs, all_preds)
+        metrics = dispatcher.compute()
         metrics["val_loss"] = avg_loss
         
         return metrics

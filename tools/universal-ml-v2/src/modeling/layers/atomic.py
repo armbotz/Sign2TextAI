@@ -3,9 +3,6 @@ from src.core.registry import register
 
 @register("linear")
 class LinearAdapter(nn.Linear):
-    """
-    Wraps nn.Linear for the Registry.
-    """
     def __init__(self, in_features, out_features, bias=True):
         super().__init__(in_features, out_features, bias=bias)
 
@@ -21,4 +18,5 @@ class DropoutAdapter(nn.Dropout):
 
 @register("flatten")
 class FlattenAdapter(nn.Flatten):
-    pass
+    def __init__(self, start_dim=1, end_dim=-1):
+        super().__init__(start_dim=start_dim, end_dim=end_dim)

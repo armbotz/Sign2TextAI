@@ -6,5 +6,13 @@ class Metric(ABC):
     Abstract base for metrics.
     """
     @abstractmethod
-    def compute(self, references: List[Any], predictions: List[Any]) -> float:
+    def reset(self):
+        pass
+
+    @abstractmethod
+    def update(self, references: List[Any], predictions: List[Any]):
+        pass
+
+    @abstractmethod
+    def compute(self) -> float:
         pass

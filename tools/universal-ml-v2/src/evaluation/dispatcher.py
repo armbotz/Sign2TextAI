@@ -20,12 +20,16 @@ class MetricDispatcher:
             cls = Registry.get(name)
             self.metrics[name] = cls()
 
-    def update(self, references: List[str], predictions: List[str]) -> Dict[str, float]:
-        """
-        Computes all metrics for the current batch/epoch.
-        returns: {'wer': 0.5, 'acc': 0.4}
-        """
+    def reset(self):
+        for m in self.metrics.values():
+            m.reset()
+
+    def update(self, references: List[str], predictions: List[str]):
+        for metric in self.metrics.values():
+            metric.update(references, predictions)
+
+    def compute(self) -> Dict[str, float]:
         results = {}
         for name, metric in self.metrics.items():
-            results[name] = metric.compute(references, predictions)
+            results[name] = metric.compute()
         return results
