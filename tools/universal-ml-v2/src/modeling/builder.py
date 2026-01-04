@@ -25,6 +25,7 @@ def recursive_import(module_name):
         importlib.import_module(f"{base}.functional")
         importlib.import_module(f"{base}.combiners")
         importlib.import_module(f"{base}.atomic")
+        importlib.import_module(f"{base}.common.embeddings")
     except ImportError as e:
         print(f"Builder Import Warning: {e}")
 
@@ -113,6 +114,11 @@ def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.
                         raise ValueError(f"Cannot infer auto dim for rank {ndim}")
                     
                     resolved_kwargs[k] = dim_val
+                    resolved_kwargs[k] = dim_val
+                elif isinstance(v, (list, tuple)) or hasattr(v, "__iter__") and not isinstance(v, str):
+                    # Robust cast for omegaconf ListConfig -> tuple/list
+                    # nn.Unflatten requires tuple
+                    resolved_kwargs[k] = tuple(v)
                 else:
                     resolved_kwargs[k] = v
             

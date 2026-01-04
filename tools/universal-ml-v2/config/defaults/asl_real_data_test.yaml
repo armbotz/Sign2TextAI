@@ -1,0 +1,102 @@
+experiment_name: "incr4_real_data_test"
+run_id: "test_runtime_01"
+
+data:
+  # REAL DATA PATH
+  train_pattern: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data/train_*.parquet"
+  val_pattern: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data/val_*.parquet" 
+  
+  tokenizer_path: "experiments/vocab/tokenizer.json"
+  num_workers: 4 # Real workers
+  
+  # # Augmentations (Stress Test)
+  # augmentations:
+  #   rotate_prob: 0.5
+  #   scale_prob: 0.5 
+  
+  # text_augmentation:
+  #   token_mask_prob: 0.1
+
+training:
+  max_epochs: 10
+  # batch_size now acts as "Physical Batch Limit" per forward pass
+  batch_size: 2560 
+  logical_batch_size: 256 # Gradient Accumulation Target
+  lr: 0.0001
+  ema_decay: 0.999
+  sampler: "bucket" # Use the bucket sampler
+  max_vram_tokens: 52509 # Reduced from 30000 due to OOM. Will auto-tune.
+  amp: true
+  
+task:
+  type: "ctc"
+  input_mapping:
+    x: "keypoints"
+  target_mapping:
+    targets: "token_ids"
+
+model:
+  type: "sequential"
+  layers:
+    # 1. Project to GCN dim
+    - type: "linear"
+      in_features: "auto"
+      out_features: 258 
+    
+    # 2. View to (N, T, V, C=3)
+    - type: "unflatten"
+      dim: 2
+      unflattened_size: [86, 3]
+
+    # 3. Permute for ST-GCN (N, C, T, V)
+    - type: "permute"
+      dims: [0, 3, 1, 2]
+
+    # 4. ST-GCN Block
+    - type: "stgcn"
+      in_channels: 3
+      out_channels: 64
+      kernel_size: 9
+      graph_layout: "mediapipe86"
+
+    # 5. Permute back to (N, T, V, C)
+    - type: "permute"
+      dims: [0, 2, 3, 1]
+
+    # 6. Flatten V*C -> (N, T, C)
+    - type: "flatten"
+      start_dim: 2
+      
+    # 6.5 Bottleneck (Reduce 5504 -> 256)
+    - type: "linear"
+      in_features: "auto"
+      out_features: 256
+
+    # 6.8 POSITIONAL ENCODING (Explicit)
+    - type: "positional_encoding"
+      d_model: 256
+      max_len: 5000
+
+    # 7. Conformer Block
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+
+    # 8. Output Projection (CTC)
+    - type: "linear"
+      in_features: "auto"
+      out_features: 4200 # Fixed: Matches Tokenizer Vocab 4000 + pad
+
+metrics:
+  - name: "wer"
+    type: "wer"
+  - name: "accuracy"
+    type: "accuracy"
+
+preprocessing:
+  scaler:
+    enabled: false
+  tokenizer:
+    vocab_size: 4000
+    force_fit: false
+

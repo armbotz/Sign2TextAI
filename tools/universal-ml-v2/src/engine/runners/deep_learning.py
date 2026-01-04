@@ -5,6 +5,7 @@ from typing import Dict, Any, Optional
 from tqdm import tqdm
 import os
 import collections
+import time
 
 from src.engine.runners.base import AbstractRunner
 from src.core.registry import Registry
@@ -44,21 +45,48 @@ class SimpleTrainer(AbstractRunner):
         tokenizer_path = self.config["data"].get("tokenizer_path")
         if tokenizer_path and os.path.exists(tokenizer_path):
             print(f"Loading tokenizer from {tokenizer_path}...")
-            # Assuming TokenizerWrapper can load from json
             tokenizer = TokenizerWrapper()
             tokenizer.load(tokenizer_path)
+        # 1. Load Tokenizer
+        tokenizer_cfg = self.config.get("preprocessing", {}).get("tokenizer", {})
+        vocab_size = tokenizer_cfg.get("vocab_size", 4000)
+        force_fit = tokenizer_cfg.get("force_fit", False)
+        
+        tokenizer_path = self.config["data"]["tokenizer_path"]
+        tokenizer = TokenizerWrapper(vocab_size=vocab_size)
+        
+        if os.path.exists(tokenizer_path) and not force_fit:
+             print(f"Loading tokenizer from {tokenizer_path}...")
+             tokenizer.load(tokenizer_path)
         else:
-            print("Using IdentityTokenizer (Default)...")
-            tokenizer = IdentityTokenizer()
+             print(f"Training tokenizer (Force Fit: {force_fit})...")
+             # Collect all text
+             import glob
+             files = glob.glob(self.config["data"]["train_pattern"])
+             if not files:
+                 print("Error: No files to train tokenizer.")
+                 tokenizer = IdentityTokenizer()
+             else:
+                 # Pass list of files to read_table via Preprocessing?
+                 # Preprocessing `fit_on_parquet` calls `pq.read_table(parquet_path)`.
+                 # If we pass a list, read_table works.
+                 tokenizer.fit_on_parquet(files, vocab_size=vocab_size) 
+                 
+                 # Save
+                 if tokenizer_path:
+                     os.makedirs(os.path.dirname(tokenizer_path), exist_ok=True)
+                     tokenizer.save(tokenizer_path)
+                     print(f"Tokenizer saved to {tokenizer_path}")
 
         train_ds = ParquetDataset(
             glob_pattern=self.config["data"]["train_pattern"],
             feature_columns=list(self.config["task"].get("input_mapping", {}).values()),
-            target_column="sentence"
+            target_column="sentence",
+            split="train"
         )
         
         val_pattern = self.config["data"].get("val_pattern")
-        val_ds = ParquetDataset(val_pattern, target_column="sentence") if val_pattern else train_ds
+        val_ds = ParquetDataset(val_pattern, target_column="sentence", split="val") if val_pattern else train_ds
 
         collate_fn = PadCollate(dim=0)
         num_workers = self.config["data"].get("num_workers", 0)
@@ -84,62 +112,136 @@ class SimpleTrainer(AbstractRunner):
                 if hasattr(train_ds, "get_column"):
                     print("Fetching lengths from dataset column 'length'...")
                     lengths = train_ds.get_column("length")
+                    if not lengths:
+                         raise ValueError("Column 'length' not found in dataset. Cannot use BucketSampler.")
                     from src.data.loader import HybridBucketSampler
-                    train_sampler = HybridBucketSampler(train_ds, batch_size=self.config["training"]["batch_size"], lengths=lengths, shuffle=True)
-                    print(f"BucketSampler initialized with {len(lengths)} items.")
+                    
+                    # Pass Dynamic Batching Config
+                    max_vram = self.config["training"].get("max_vram_tokens", None)
+                    if max_vram == "Auto": max_vram = None # Handle default string
+                    
+                    train_sampler = HybridBucketSampler(
+                        train_ds, 
+                        batch_size=self.config["training"]["batch_size"], 
+                        lengths=lengths, 
+                        shuffle=True,
+                        max_vram_tokens=max_vram
+                    )
+                    print(f"BucketSampler initialized with {len(lengths)} items. Max VRAM Tokens: {max_vram}")
                 else:
-                    print("Dataset does not support get_column. Fallback to Random.")
-                    train_sampler = RandomSampler(train_ds)
+                    raise ValueError("Dataset does not support get_column. Cannot use BucketSampler.")
             except Exception as e:
-                 print(f"BucketSampler init failed: {e}. Fallback to Random.")
-                 train_sampler = RandomSampler(train_ds)
+                 print(f"BucketSampler init failed: {e}. Strict mode enabled: Exiting.")
+                 raise e
         else:
             train_sampler = RandomSampler(train_ds)
 
-        train_loader = DataLoader(
-             train_ds,
-             batch_size=self.config["training"]["batch_size"],
-             sampler=train_sampler,
-             num_workers=num_workers,
-             collate_fn=collate_fn,
-             pin_memory=True,
-             persistent_workers=(num_workers > 0)
-        )
+        if sampler_type == "bucket":
+            # ... (Sampler Init Code Logic kept same in previous block, just changing usage)
+            
+            # Using Batch Sampler
+            train_loader = DataLoader(
+                 train_ds,
+                 batch_sampler=train_sampler, # Dynamic Batches
+                 num_workers=num_workers,
+                 collate_fn=collate_fn,
+                 pin_memory=True,
+                 persistent_workers=(num_workers > 0)
+            )
+        else:
+            # Standard Random Sampler
+            train_sampler = RandomSampler(train_ds)
+            train_loader = DataLoader(
+                 train_ds,
+                 batch_size=self.config["training"]["batch_size"],
+                 sampler=train_sampler,
+                 num_workers=num_workers,
+                 collate_fn=collate_fn,
+                 pin_memory=True,
+                 persistent_workers=(num_workers > 0)
+            )
         
-        val_loader = DataLoader(
-             val_ds,
-             batch_size=self.config["training"]["batch_size"], 
-             shuffle=False,
-             num_workers=num_workers,
-             collate_fn=collate_fn,
-             pin_memory=True,
-             persistent_workers=(num_workers > 0)
-        )
+        # Validation Sampler (Strict Dynamic Batching)
+        if sampler_type == "bucket":
+             print("Initializing Validation BucketSampler...")
+             from src.data.loader import HybridBucketSampler
+             
+             # Metric: Ensure we get lengths
+             if hasattr(val_ds, "get_column"):
+                 val_lengths = val_ds.get_column("length")
+             else:
+                 print("Warning: Val Dataset has no get_column. Iterating for lengths...")
+                 val_lengths = [len(x["keypoints"]) for x in val_ds]
+
+             val_max_vram = self.config["training"].get("max_vram_tokens", None)
+             
+             val_sampler = HybridBucketSampler(
+                val_ds,
+                batch_size=self.config["training"]["batch_size"],
+                lengths=val_lengths,
+                shuffle=False, 
+                max_vram_tokens=val_max_vram
+             )
+             
+             # Use Batch Sampler
+             val_loader = DataLoader(
+                val_ds,
+                batch_sampler=val_sampler,
+                num_workers=num_workers, # Lower workers for val to save overhead? No, keep same.
+                collate_fn=collate_fn,
+                pin_memory=True,
+                persistent_workers=(num_workers > 0)
+             )
+        else:
+             print("Validation: Using Static Batch Size (Risk of OOM if sequences vary).")
+             val_loader = DataLoader(
+                  val_ds,
+                  batch_size=self.config["training"]["batch_size"], 
+                  shuffle=False,
+                  num_workers=num_workers,
+                  collate_fn=collate_fn,
+                  pin_memory=True,
+                  persistent_workers=(num_workers > 0)
+             )
         
         
+        
+        # Scaler Logic
+        
+        # Scaler Logic
+        scaler_state_path = os.path.join(self.io.artifact_dir, "scaler.joblib")
+        
+        feature_scaler = StandardScaler()
+        if os.path.exists(scaler_state_path):
+            print(f">>> SCALER STATUS: CACHED. Loading from {scaler_state_path}...")
+            feature_scaler.load(scaler_state_path)
+        else:
+            print(f">>> SCALER STATUS: MISSING. Calculating new Scaler on {self.config.get('data', {}).get('train_pattern')}...")
+            # Get list of files from pattern
+            import glob
+            files = glob.glob(self.config["data"]["train_pattern"])
+            if not files: 
+                 print("Warning: No train files found for Scaler fit.")
+            else:
+                 feature_scaler.fit(files, feature_column="keypoints")
+                 feature_scaler.save(scaler_state_path)
+                 print(f">>> SCALER SAVED to {scaler_state_path}")
+        
+        # We need to inject this scaler into the data loader or transform batches?
+        # Currently PadCollate or ParquetDataset doesn't use it. 
+        # Runner loop doesn't use it. 
+        # Master Plan: "everything that transforms data before GPU... PreprocessorManager"
+        # We missed injecting the scaler into the pipeline!
+        # Quick Fix: Add transform to training loop `gpu_batch = self._to_gpu(batch)` or `inputs = ...`?
+        # Ideally, Dataset or Collate should do it?
+        # Or Runner does it explicitly.
+        # Let's do it in Runner loop for now to be explicit.
+        self.feature_scaler = feature_scaler
+
         # 3. Setup Task & Model
         print("Initializing Task and Model...")
         task = TaskAdapter(self.config["task"])
         
-        # Update decoder vocabulary if using BPE (Moved logic here)
-        if hasattr(tokenizer, "tokenizer"):
-             # ... BPE Decode Logic ...
-             def bpe_decode(model_output):
-                 logits = model_output.get("out")
-                 preds = torch.argmax(logits, dim=-1)
-                 decoded = []
-                 for i in range(preds.shape[0]):
-                     ids = preds[i].tolist()
-                     clean_ids = []
-                     prev = -1
-                     for idx in ids:
-                         if idx != prev and idx != 0:
-                             clean_ids.append(idx)
-                         prev = idx
-                     decoded.append(tokenizer.decode(clean_ids))
-                 return decoded
-             task.decode = bpe_decode
-
         if hasattr(task, "loss_fn"): task.loss_fn = task.loss_fn.to(self.device if hasattr(self, 'device') else torch.device('cpu')) # Device not set yet?
         self.task = task
 
@@ -196,7 +298,7 @@ class SimpleTrainer(AbstractRunner):
         if use_amp:
             if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
                 use_bf16 = True
-                print("AMP Enabled: Using BFloat16 (No Scaler)")
+                print("AMP Enabled: Using BFloat16 (Native, No GradScaler required)")
             else:
                 from torch.cuda.amp import GradScaler
                 scaler = GradScaler()
@@ -248,35 +350,157 @@ class SimpleTrainer(AbstractRunner):
                     # Forward with AMP
                     with autocast(dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=use_amp):
                         inputs = task.batch_to_model_inputs(gpu_batch)
+                        
+                        # Apply Scaler (CPU vs GPU? Sklearn is CPU. GPU batch is on GPU)
+                        # Sklearn scaler on GPU tensor? No.
+                        # Need to partial_fit on CPU, transform on CPU?
+                        # Or reimplement transform in Torch?
+                        # (x - mean) / std.
+                        # SimpleScaler/StandardScaler in preprocessing.py uses sklearn.
+                        # Sklearn transform expects numpy.
+                        # If we wait until here (gpu_batch), it's too late for sklearn.
+                        # MUST BE DONE IN DATASET or CPU Loop.
+                        # But Dataset is parallel workers. Passing scaler to workers is pickled.
+                        
+                        # For now, let's do it on CPU batch before to_gpu?
+                        # batch["keypoints"] is List[Tensor] or Tensor?
+                        # PadCollate returns Tensor (B, T, C).
+                        # We can convert to numpy, scale, back to tensor? SLOW.
+                        
+                        # Apply Scaler
+                        # Check config first in case user disabled it
+                        scaler_cfg = self.config.get("preprocessing", {}).get("scaler", {})
+                        use_scaler = scaler_cfg.get("enabled", True)
+
+                        if use_scaler and self.feature_scaler.fitted:
+                             # Convert sklearn params to torch
+                             if not hasattr(self, "scaler_mean"):
+                                 # SAFETY: Handle cases where std is 0 or very small
+                                 self.scaler_mean = torch.tensor(self.feature_scaler.scaler.mean_, dtype=torch.float32, device=self.device)
+                                 # Add epsilon to stored scaler_std as well to be safe
+                                 std_np = self.feature_scaler.scaler.scale_
+                                 self.scaler_std = torch.tensor(std_np, dtype=torch.float32, device=self.device)
+                             
+                             # inputs["x"] is (B, T, C)
+                             # Apply Normalization: (x - mean) / (std + eps)
+                             # eps=1e-5 to prevent NaN if feature is constant 0
+                             inputs["x"] = (inputs["x"] - self.scaler_mean) / (self.scaler_std + 1e-5)
+
                         outputs = self.model(inputs["x"])
                         loss_dict = task.compute_loss(outputs, gpu_batch)
                         loss = loss_dict["loss"]
-
-                    # Backward
-                    if scaler:
-                        scaler.scale(loss).backward()
-                        # Clip
-                        scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
-                        scaler.step(optimizer)
-                        scaler.update()
-                    else:
-                        loss.backward()
-                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
-                        optimizer.step()
+                        
+                        # Gradient Accumulation Scaling
+                        # accumulate_grad_batches = logical / physical (approx)
+                        # Actually we can just accumulate until we hit N samples or dynamic steps?
+                        # Simpler: Config `logical_batch_size`
+                        logical_bs = self.config["training"].get("logical_batch_size", self.config["training"]["batch_size"])
+                        physical_bs = inputs["x"].shape[0] # Actual batch size
+                        
+                        # We want to emulate `logical_bs`.
+                        # Since physical_bs is dynamic, standard "every N steps" is inaccurate.
+                        # Robust way: Accumulate until `items_seen >= logical_bs`.
+                        
+                    # Backward (Scaled)
+                    # Note: We must scale loss by (physical / logical) or 1/accum_steps?
+                    # If we sum gradients over K steps to reach LogicalBS, then we should divide by K?
+                    # But K varies.
+                    # Standard practice for dynamic batching:
+                    # Normalize by Total Tokens in Logical Batch? Or just simplistic "Accumulate N Steps"?
+                    # Let's do simple "Accumulate N Steps" assuming average batch size? 
+                    # No, user wants Robust.
                     
-                    if ema_model:
-                        ema_model.update_parameters(self.model)
-
-                    if scheduler: scheduler.step() # Step-wise or Epoch-wise? Configurable? Assume step for now.
-
-                    # Logging
-                    current_loss = loss.item()
+                    # Method: Track `current_logical_accum`.
+                    # But backward() must be called immediately for graph freeing.
+                    # We need to know the scaling factor *before* backward?
+                    # Or we just sum gradients and then scale optimizer step? Adam doesn't care about scale if lr is adjusted? 
+                    # No, gradients must be averaged.
+                    
+                    # Approximated Accumulation:
+                    # Target Accumulation Steps = logical_bs / items_in_batch 
+                    # If logical=256, current=64, we need ~4 steps.
+                    # Scale loss by 1/4?
+                    # If we don't know the NEXT batch size, we can't perfectly normalize.
+                    # Standard approach: Accumulate gradients sum, then divide by N_accum at step().
+                    # WRONG. PyTorch `backward()` adds to .grad.
+                    # So we just compute `loss.backward()`? 
+                    # If we do `loss = Mean(Batch)`, and we sum 4 batches -> Sum(Means).
+                    # We want Mean(All 4 Batches) = Sum(Sums) / TotalSamples.
+                    # = Sum(Mean * BatchSize) / TotalSamples.
+                    
+                    # Let's stick to "Fixed Step Accumulation" for simplicity and stability first?
+                    # Assuming Avg Batch ~ 32. Logical = 256. Accum = 8 steps.
+                    # This is brittle with Dynamic Batching.
+                    
+                    # Better Plan: Update weights if `samples_since_update >= logical_bs`.
+                    # Scaling:
+                    # Loss is unscaled (Mean reduction default).
+                    # We want to contribute `BatchSize` weight to the accumulation.
+                    # weighted_loss = loss * physical_bs
+                    # weighted_loss.backward() -> Gradients are Sum of LogLikelihoods.
+                    # At Checkpoint:
+                    # Final Grad = Sum(Grads) / Total_Samples_Accumulated.
+                    # So: for p in model.parameters(): p.grad /= total_samples
+                    # optimizer.step()
+                    
+                    # Let's implement this "Weighted Accumulation" for mathematical correctness.
+                    
+                    if not hasattr(self, "samples_accumulated"): self.samples_accumulated = 0
+                    
+                    # Scale loss up to Sum, so .grad accumulates Sums
+                    # Default loss is Mean.
+                    # loss (Mean) * BatchSize = Sum.
+                    loss_sum = loss * physical_bs
+                    
+                    if scaler:
+                         scaler.scale(loss_sum).backward()
+                    else:
+                         loss_sum.backward()
+                    
+                    self.samples_accumulated += physical_bs
+                    
+                    # Step Condition
+                    if self.samples_accumulated >= logical_bs:
+                        
+                        # Normalize Gradients by Total Samples
+                        # Unscale first if AMP
+                        if scaler:
+                            scaler.unscale_(optimizer)
+                        
+                        # Manual Div
+                        for p in self.model.parameters():
+                            if p.grad is not None:
+                                p.grad /= self.samples_accumulated
+                        
+                        # Clip
+                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+                        
+                        if scaler:
+                            scaler.step(optimizer)
+                            scaler.update()
+                        else:
+                            optimizer.step()
+                            
+                        optimizer.zero_grad()
+                        self.samples_accumulated = 0
+                        
+                        if ema_model:
+                             ema_model.update_parameters(self.model)
+                        
+                        if scheduler: scheduler.step() # Step per logical batch
+                    
+                    # Logging (Smoothed)
+                    # Log the *step* loss? 
+                    current_loss = loss.item() # This is Local Mean Batch Loss
                     total_loss += current_loss
                     steps += 1
+                    # global_step counts forward passes or updates? Usually updates.
+                    # Let's count forward passes for logging frequency?
                     global_step += 1
                     
                     if global_step % 10 == 0:
+                        lps = 1.0 / (time.time() - getattr(self, "last_log_time", time.time()) + 1e-6) * 10 
+                        self.last_log_time = time.time()
                         self.logger.log_metrics({"train_loss": current_loss, "lr": optimizer.param_groups[0]["lr"]}, step=global_step)
                     
                     pbar.set_postfix({"loss": f"{current_loss:.4f}"})
@@ -329,8 +553,9 @@ class SimpleTrainer(AbstractRunner):
         all_preds = []
         
         print("Running Validation...")
+        from tqdm import tqdm
         with torch.no_grad():
-            for i, batch in enumerate(loader):
+            for i, batch in enumerate(tqdm(loader, desc="Validation")):
                 if "sentence" not in batch: continue
                 targets = batch["sentence"]
                 
@@ -350,7 +575,7 @@ class SimpleTrainer(AbstractRunner):
                 steps += 1
                 
                 # Decoding for Metrics
-                preds_str = self.task.decode(outputs) # List[str]
+                preds_str = self.task.decode(outputs, tokenizer) # List[str]
                 refs_str = batch["sentence"]
                 
                 # DEBUG PROBE

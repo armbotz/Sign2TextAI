@@ -16,16 +16,12 @@ class TaskAdapter:
         # In Incr 3 this will use the central Tokenizer
         self.inv_vocab = {i: chr(i) for i in range(128)} # Match IdentityTokenizer
 
-    def decode(self, model_output: Dict[str, torch.Tensor]) -> list[str]:
+    def decode(self, model_output: Dict[str, torch.Tensor], tokenizer=None) -> list[str]:
         """
         Decodes logits to strings.
         Supports CTC Greedy Decoding.
         """
         logits = model_output.get("out") # (B, T, V) usually
-        
-        # If logits are (T, B, V) from CTC earlier, we might need to transpose?
-        # Standard model output is (B, T, V). The TaskAdapter permuted it LOCALLY in compute_loss.
-        # So here it is still (B, T, V).
         
         # Greedy Decode
         preds = torch.argmax(logits, dim=-1) # (B, T)
@@ -36,14 +32,20 @@ class TaskAdapter:
             
             # CTC Deduplication & Blank Removal
             # Blank is 0
-            chars = []
+            clean_ids = []
             prev = -1
             for idx in indices:
                 if idx != prev and idx != 0:
-                    chars.append(self.inv_vocab.get(idx, ""))
+                    clean_ids.append(idx)
                 prev = idx
             
-            decoded_strings.append("".join(chars))
+            if tokenizer:
+                # Use real tokenizer
+                decoded_strings.append(tokenizer.decode(clean_ids))
+            else:
+                # Fallback to internal ASCII map (Legacy/Debug)
+                chars = [self.inv_vocab.get(idx, "") for idx in clean_ids]
+                decoded_strings.append("".join(chars))
             
         return decoded_strings
 

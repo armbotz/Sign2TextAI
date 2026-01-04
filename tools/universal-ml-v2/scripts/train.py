@@ -1,6 +1,10 @@
-import sys
-import os
 import argparse
+import os
+import sys
+
+# Critical for Fragmentation on Consumer GPUs
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
