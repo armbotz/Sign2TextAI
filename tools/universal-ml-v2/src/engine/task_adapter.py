@@ -12,6 +12,9 @@ class TaskAdapter:
         self.target_mapping = config.get("target_mapping", {})
         self.loss_fn = nn.CrossEntropyLoss()
         
+        # Decoder Masking State
+        self.decoder_mask_prob = 0.0
+        
         # Decoder for Validation (Mock Identity for now)
         # In Incr 3 this will use the central Tokenizer
         self.inv_vocab = {i: chr(i) for i in range(128)} # Match IdentityTokenizer
@@ -21,7 +24,20 @@ class TaskAdapter:
         Decodes logits to strings.
         Supports CTC Greedy Decoding.
         """
-        logits = model_output.get("out") # (B, T, V) usually
+        # MAE / Reconstruction: No decoding to text
+        if self.config.get("type", "classification") == "masked_reconstruction":
+             # Return empty strings for the batch
+             # Need batch size
+             if isinstance(model_output, dict):
+                 logits = model_output.get("out") if "out" in model_output else next(iter(model_output.values()))
+             else:
+                 logits = model_output
+             return [""] * logits.shape[0]
+
+        if isinstance(model_output, dict):
+            logits = model_output.get("out")
+        else:
+            logits = model_output
         
         # Greedy Decode
         preds = torch.argmax(logits, dim=-1) # (B, T)
@@ -64,6 +80,56 @@ class TaskAdapter:
         for model_key, batch_key in self.input_mapping.items():
             if batch_key in batch:
                 inputs[model_key] = batch[batch_key]
+        
+        # SPECIAL: Autoregressive Decoder Input
+        # If model expects 'tgt' (decoder input), we must shift targets right
+        # and prepend SOS token (0? or from config?).
+        # For now, we assume 0 is BLANK/PAD/SOS for simplicity in this increment.
+        # But we need "tgt" in inputs if config says so.
+        # Check if `tgt` is mapped or if task type implies it.
+        task_type = self.config.get("type", "classification")
+        if task_type == "sequence_translation":
+            # Autoregressive: Input to decoder is targets shifted right
+            # Target: [A, B, C, EOS]
+            # Input:  [SOS, A, B, C]
+            target_key = self.target_mapping.get("targets", "token_ids")
+            if target_key in batch:
+                targets = batch[target_key]
+                # Shift
+                # Assume 0 is SOS.
+                sos_token = torch.zeros((targets.shape[0], 1), dtype=targets.dtype, device=targets.device)
+                decoder_input = torch.cat([sos_token, targets[:, :-1]], dim=1)
+                
+                # Apply Decoder Input Masking (Scheduled)
+                # We mask indices > 0 to preserve SOS (index 0). 
+                # Wait, SOS is 0. If we mask with 0, it's fine.
+                # But we typically want to mask *content*.
+                if self.decoder_mask_prob > 0.0 and self.config.get("type") == "sequence_translation":
+                    # Create mask: True = Masked
+                    # Don't mask SOS (first token)
+                    B, T = decoder_input.shape
+                    
+                    # Generate random float matrix
+                    rand_matrix = torch.rand((B, T), device=decoder_input.device)
+                    
+                    # Create mask. 
+                    # 1. Mask where rand < prob
+                    mask = rand_matrix < self.decoder_mask_prob
+                    
+                    # 2. Force first token (SOS) to NOT be masked? 
+                    # Actually SOS is 0. If we replace with 0, no change.
+                    # But real tokens are >0.
+                    # Let's ensure we don't mask Padding either (though padding is 0).
+                    # So: Mask where (rand < prob) AND (decoder_input != 0)
+                    mask = mask & (decoder_input != 0)
+                    
+                    # Apply mask (Set to 0)
+                    decoder_input = decoder_input.masked_fill(mask, 0)
+                    
+                    # Debug print occasionally? No, heavy.
+                
+                inputs["tgt"] = decoder_input
+                
         return inputs
 
     def compute_loss(self, model_output: Dict[str, torch.Tensor], batch: Dict[str, Any]) -> Dict[str, torch.Tensor]:
@@ -71,7 +137,10 @@ class TaskAdapter:
         Computes loss.
         """
         # 1. Get Logits
-        logits = model_output.get("out")
+        if isinstance(model_output, dict):
+            logits = model_output.get("out")
+        else:
+            logits = model_output
         
         # 2. Get Targets
         # Map generic 'targets' key to whatever is in the batch (e.g. 'token_ids')
@@ -81,11 +150,10 @@ class TaskAdapter:
             
         targets = batch[target_key]
         
-
         # 3. Compute Loss
         task_type = self.config.get("type", "classification")
         
-        if task_type in ["sequence_translation", "ctc"]:
+        if task_type == "ctc":
             # Use CTC Loss
             # Logits: (B, T, V) -> (T, B, V) for CTC
             if not hasattr(self, "ctc_loss_fn"):
@@ -95,34 +163,52 @@ class TaskAdapter:
             logits = logits.permute(1, 0, 2) # (T, B, V)
             logits = nn.functional.log_softmax(logits, dim=2)
             
-            targets = batch["token_ids"] # (B, S) padded
-            
             # Input Lengths (Features)
-            # Do we have input lengths?
-            # Model inputs {"x": ...} didn't pass lengths explicitly to model forward?
-            # PadCollate in loader puts "lengths" in batch.
             input_lengths = batch.get("lengths")
             if input_lengths is None:
-                 # Infer from shape (B, T) -> assume full length if not provided
                  B, T, _ = logits.shape
                  input_lengths = torch.full((B,), T, dtype=torch.long, device=logits.device)
             
             # Target Lengths
             target_lengths = batch.get("target_lengths")
             if target_lengths is None:
-                 # Infer (count non-zeros? or assume full)
-                 # We populated it in PadCollate
                  B, S = targets.shape
                  target_lengths = torch.full((B,), S, dtype=torch.long, device=logits.device)
             
             loss = self.ctc_loss_fn(logits, targets, input_lengths, target_lengths)
             return {"loss": loss}
 
+        elif task_type == "sequence_translation":
+            # Cross Entropy on (B, T, V) vs (B, T)
+            # targets should be "token_ids" (indices)
+            
+            # Logits: (B, T, V)
+            # Targets: (B, T)
+            if logits.dim() == 3:
+                B, T, V = logits.shape
+                logits_flat = logits.reshape(-1, V)
+                targets_flat = targets.reshape(-1)
+                
+                loss = self.loss_fn(logits_flat, targets_flat)
+                return {"loss": loss}
+            else:
+                raise ValueError(f"Sequence Translation expects 3D logits, got {logits.shape}")
+
+        elif task_type == "masked_reconstruction":
+            # MSE Loss on (B, T, C) vs (B, T, C)
+            # Logits: (B, T, C)
+            # Targets: (B, T, C) - Should be Clean Scaled Keypoints
+            
+            if not hasattr(self, "mse_loss"):
+                self.mse_loss = nn.MSELoss()
+                
+            loss = self.mse_loss(logits, targets)
+            return {"loss": loss}
+
         else:
-            # Fallback to CrossEntropy (Classification)
+            # Fallback to standard CE
             if logits.dim() == 3:
                  B, T, V = logits.shape
-                 # Flatten
                  logits = logits.reshape(B*T, V)
                  targets = targets.reshape(-1)
             

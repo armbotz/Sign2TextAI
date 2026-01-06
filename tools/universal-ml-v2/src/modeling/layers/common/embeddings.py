@@ -10,9 +10,10 @@ class PositionalEncoding(nn.Module):
     Injects information about the relative or absolute position of the tokens in the sequence.
     The positional encodings have the same dimension as the embeddings, so that the two can be summed.
     """
-    def __init__(self, d_model: int, max_len: int = 5000, dropout: float = 0.1):
+    def __init__(self, d_model: int, max_len: int = 5000, dropout: float = 0.1, scale: bool = True):
         super().__init__()
         self.dropout = nn.Dropout(p=dropout)
+        self.scale_factor = math.sqrt(d_model) if scale else 1.0
 
         # Compute the positional encodings once in log space.
         pe = torch.zeros(max_len, d_model)
@@ -31,6 +32,7 @@ class PositionalEncoding(nn.Module):
         """
         x: (B, T, C)
         """
+        x = x * self.scale_factor
         # x.size(1) is T (Sequence Length)
         # Slice pe to the current sequence length
         T = x.size(1)

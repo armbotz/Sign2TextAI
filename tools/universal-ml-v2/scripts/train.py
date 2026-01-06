@@ -12,6 +12,7 @@ from src.core.config_parser import ConfigParser
 from src.engine.runners.deep_learning import SimpleTrainer
 # Import all modules to trigger registration
 import src.modeling.layers.atomic 
+import src.modeling.layers.blocks # Register Blocks
 import src.modeling.meta_arch
 
 def main():

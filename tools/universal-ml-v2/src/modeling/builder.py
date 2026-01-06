@@ -37,52 +37,50 @@ class SequentialMetaModel(nn.Module):
     def forward(self, x, **kwargs):
         out = x
         for layer in self.layers:
-            # Handle layers that accept kwargs (like Conformer mask)?
-            # For now, simplistic forward
-            if isinstance(out, tuple): # Some layers like GCN return (x, A)
+            if isinstance(out, tuple): 
                 out = out[0]
-                
-            # If layer supports kwargs?
-            # We assume most layers take just 'x' or handle ignores.
-            # But GCNConv signature is (x, A=None).
-            # Conformer is (x, mask=None).
-            # We catch TypeError if needed, or inspect signature.
-            # For speed, we just call layer(out).
             try:
                 out = layer(out)
             except TypeError:
-                out = layer(out) # Retry? No.
-                # If layer expects more args, this crashes.
-                # We assume correct pipeline design.
-                raise
+                # Some blocks might expect mask in kwargs?
+                # But our Atomic/Blocks mostly don't.
+                # If they do, we need to pass kwargs.
+                # ConformerBlock.forward(x, mask=None).
+                out = layer(out, **kwargs)
                 
-        # Contract: Dict output
         if isinstance(out, tuple):
             out = out[0]
+        return out # Return Raw Tensor, not dict, so it can be composed
+
+class EncoderDecoderMetaModel(nn.Module):
+    def __init__(self, encoder: nn.Module, decoder: nn.Module):
+        super().__init__()
+        self.encoder = encoder
+        self.decoder = decoder
+        
+    def forward(self, x: torch.Tensor, tgt: torch.Tensor = None, **kwargs):
+        """
+        x: Source
+        tgt: Target (shifted) for Decoder
+        """
+        # Encoder
+        memory = self.encoder(x, **kwargs)
+        
+        # Decoder
+        if tgt is None:
+            raise ValueError("EncoderDecoderModel requires 'tgt' argument.")
+            
+        out = self.decoder(tgt, memory=memory, **kwargs)
+        
         return {"out": out}
 
-def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.Module:
+def build_sequential_layers(layers_cfg: List[Dict[str, Any]], current_input: torch.Tensor, prefix="Layer") -> (List[nn.Module], torch.Tensor):
     """
-    Constructs model with Dry Run initialization.
-    config: {'type': 'sequential', 'layers': [...]}
-    dummy_input: (1, C, T, V) or similar.
+    Helper to build a list of layers sequentially with dry run.
     """
-    recursive_import("src.modeling")
-    
-    model_type = config.get("type", "sequential")
-    if model_type != "sequential":
-        raise ValueError("Only 'sequential' model type supported in this Builder version.")
-        
-    layers_cfg = config.get("layers", [])
-    
-    # Context
-    device = torch.device('cpu')
-    if dummy_input is None:
-        raise ValueError("Dummy input required for Dry Run.")
-    
-    current_input = dummy_input.to(device)
-    
     modules = []
+    device = torch.device('cpu')
+    current_input = current_input.to(device)
     
     with torch.no_grad():
         for i, cfg in enumerate(layers_cfg):
@@ -90,19 +88,9 @@ def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.
             kwargs = {k: v for k, v in cfg.items() if k != "type"}
             
             # Auto-Dim Resolution
-            # Check kwarg values for "auto"
             resolved_kwargs = {}
             for k, v in kwargs.items():
                 if v == "auto":
-                    # Infer dim
-                    # Usually 'in_channels' or 'd_model' or 'in_features'
-                    # We assume dimension C is at index 1 for (N, C, T, V)
-                    # or index 2 for (N, T, C).
-                    # This is tricky.
-                    # Heuristic:
-                    # If rank=4 (N, C, T, V) -> C=1
-                    # If rank=3 (N, T, C) -> C=2
-                    # If rank=2 (N, C) -> C=1
                     ndim = current_input.ndim
                     if ndim == 4:
                         dim_val = current_input.shape[1]
@@ -114,10 +102,7 @@ def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.
                         raise ValueError(f"Cannot infer auto dim for rank {ndim}")
                     
                     resolved_kwargs[k] = dim_val
-                    resolved_kwargs[k] = dim_val
                 elif isinstance(v, (list, tuple)) or hasattr(v, "__iter__") and not isinstance(v, str):
-                    # Robust cast for omegaconf ListConfig -> tuple/list
-                    # nn.Unflatten requires tuple
                     resolved_kwargs[k] = tuple(v)
                 else:
                     resolved_kwargs[k] = v
@@ -127,14 +112,104 @@ def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.
             layer = cls(**resolved_kwargs)
             
             # Dry Run Forward
-            # GCNConv returns (x, A). Handle tuples.
-            out = layer(current_input)
+            # WARNING: Decoder Blocks need 'memory' if they are TransformerDecoderBlock.
+            # But here we are building SEQUENTIAL lists.
+            # If we are building the DECODER list, and one layer is 'transformer_decoder',
+            # it will fail if we just call layer(current_input).
+            # We need to handle special layers or ensure 'transformer_decoder' is treated specially?
+            # Or we assume 'transformer_decoder' is the ONLY layer in the decoder sequence?
+             
+            # Special Handling for DecoderBlock in Dry Run
+            if "TransformerDecoderBlock" in cls.__name__:
+                # We need a dummy memory.
+                # We don't have it here easily unless passed.
+                # But wait, this helper is generic.
+                # For now, we hack it: Create dummy memory matching d_model
+                d_model = layer.d_model
+                # Memory: (B, T_src, C)
+                dummy_memory = torch.randn(current_input.shape[0], 50, d_model) # 50 is arbitrary T_src
+                out = layer(current_input, memory=dummy_memory)
+            else:
+                out = layer(current_input)
+                
             if isinstance(out, tuple):
                 current_input = out[0] 
             else:
                 current_input = out
                 
             modules.append(layer)
-            print(f"[Builder] Layer {i} ({l_type}): Output Shape {current_input.shape}")
+            print(f"[Builder] {prefix} {i} ({l_type}): Output Shape {current_input.shape}")
             
-    return SequentialMetaModel(modules)
+    return modules, current_input
+
+def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.Module:
+    """
+    Constructs model with Dry Run initialization.
+    """
+    recursive_import("src.modeling")
+    
+    model_type = config.get("type", "sequential")
+    
+    if dummy_input is None:
+        raise ValueError("Dummy input required for Dry Run.")
+        
+    if model_type == "sequential":
+        layers_cfg = config.get("layers", [])
+        modules, _ = build_sequential_layers(layers_cfg, dummy_input)
+        return SequentialMetaModel(modules)
+        
+    elif model_type == "encoder_decoder":
+        print("[Builder] Building Encoder...")
+        encoder_cfg = config.get("encoder", [])
+        encoder_modules, encoder_out = build_sequential_layers(encoder_cfg, dummy_input, prefix="Encoder")
+        encoder = SequentialMetaModel(encoder_modules)
+        
+        print("[Builder] Building Decoder...")
+        decoder_cfg = config.get("decoder", [])
+        
+        # Decoder Input (Dry Run)
+        # We need to simulate 'tgt'.
+        # Usually (B, T_tgt). But input to first layer might be embedding?
+        # If first layer is Linear, it expects (B, T, V) or (B, T, C)?
+        # Our config starts with "linear" mapping "token_ids" (indices)? No, TaskAdapter maps inputs.
+        # If TaskAdapter maps "tgt" -> tensor, what is the shape?
+        # If "tgt" is indices (B, T), and first layer is Linear? No, Linear expects float.
+        # Typically we need an MEMBEDDING layer first.
+        # THE CURRENT CONFIG HAS 'linear' IN DECODER?
+        # Let's check config. It has NO Embedding layer in decoder start?
+        # "Linear" in decoder... wait. "tgt" are indices.
+        # We need nn.Embedding.
+        # OR "tgt" is one-hot?
+        # User config:
+        # Decoder:
+        # - type: embedding ... (Missing in config!)
+        
+        # Assuming we sort that out in Config.
+        # Here we need dummy tgt.
+        # If Embedding layer: dummy tgt is (B, T) Long.
+        # If Linear layer: dummy tgt is (B, T, C) Float.
+        # TaskAdapter for 'sequence_translation' creates 'tgt' as Indices?
+        # Yes: "inputs['tgt'] = decoder_input" (Indices).
+        # So first layer MUST be Embedding.
+        
+        # Let's create dummy input for decoder.
+        # If first layer is Embedding, we pass LongTensor.
+        # If Linear, we pass Float.
+        # We'll peek at first decoder layer type.
+        first_dec_type = decoder_cfg[0]["type"]
+        if first_dec_type == "embedding":
+             dummy_tgt = torch.randint(0, 100, (dummy_input.shape[0], 50)) # (B, 50)
+        else:
+             # Assume it's already projected or one-hot?
+             # For now, let's assume Float for safety if Linear
+             # But if it really requires indices, this will crash.
+             # Let's assume (B, 50, 256) float if user forgot embedding
+             dummy_tgt = torch.randn(dummy_input.shape[0], 50, encoder_out.shape[-1])
+
+        decoder_modules, _ = build_sequential_layers(decoder_cfg, dummy_tgt, prefix="Decoder")
+        decoder = SequentialMetaModel(decoder_modules)
+        
+        return EncoderDecoderMetaModel(encoder, decoder)
+
+    else:
+        raise ValueError(f"Unknown model type: {model_type}")

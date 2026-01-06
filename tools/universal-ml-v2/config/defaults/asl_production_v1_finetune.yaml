@@ -1,0 +1,206 @@
+experiment_name: "production_v1_finetune"
+run_id: "experiment16"
+
+data:
+  # REAL DATA PATH
+  train_pattern: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data/train_*.parquet"
+  val_pattern: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data/val_*.parquet" 
+  
+  tokenizer_path: "experiments/vocab/tokenizer.json"
+  num_workers: 4 # Real workers
+  
+  # Augmentations
+  augmentations:
+    noise_sigma: 0.1
+    masking_prob: 0.2
+    scale_range: [0.9, 1.1]
+  
+training:
+  max_epochs: 100
+  gradient_clip_val: 0.5 # Prevent Exploding Gradients (NaN Loss)
+  # Reduce physical batch size because model is deeper
+  batch_size: 128 
+  logical_batch_size: 64 # Gradient Accumulation Target
+  lr: 0.0001
+  
+  scheduler:
+    type: "sequential"
+    schedulers:
+      - type: "linear_warmup"
+        warmup_steps: 2500 # Adjusted for LogBS=512 (~3.5 Epochs)
+        start_lr: 0.00001
+        target_lr: 0.0001
+      - type: "cosine"
+        T_max: 100 # Matches max_epochs (Auto-converted to steps)
+        eta_min: 0.00001 # 1e-6
+  ema_decay: 0.999
+  sampler: "bucket"
+  max_vram_tokens: 6000 # Tuned for In-Place Augmentations
+  amp: false
+  
+  pretrained_encoder_path: "G:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v2/experiments/debug_run/mae_pretrain/experiment17/checkpoints/last.ckpt"
+  freeze_encoder_epochs: 10
+  
+  # decoder_masking:
+  #   initial_prob: 0.9
+  #   schedule:
+  #     - epoch: 10
+  #       prob: 0.5
+  #     - epoch: 20
+  #       prob: 0.25
+  #     - epoch: 30
+  #       prob: 0.1
+  
+task:
+  type: "sequence_translation" # Enables Seq2Seq Loss + Decoder input logic
+  input_mapping:
+    x: "keypoints"
+  target_mapping:
+    targets: "token_ids"
+
+
+model:
+  type: "encoder_decoder" 
+  
+  encoder:
+    # 1. Slice Features: First 860 are (86 nodes * 10 channels)
+    # X, Y, Z, + 7 others (Velocity, Accel, Conf, etc.)
+    - type: "slice"
+      start_idx: 0
+      end_idx: 860
+    
+    # 2. Reshape to (N, T, V, C=10)
+    - type: "unflatten"
+      dim: 2
+      unflattened_size: [86, 10]
+
+    # 3. Permute for ST-GCN (N, C, T, V)
+    - type: "permute"
+      dims: [0, 3, 1, 2] # (N, 10, T, V)
+
+    # 3.5 Feature Stem (10 -> 16)
+    - type: "conv2d"
+      in_channels: 10
+      out_channels: 16
+      kernel_size: 1
+
+    # 4. ST-GCN Block 1
+    - type: "stgcn"
+      in_channels: 16 # Expanded Features
+      out_channels: 64
+      kernel_size: 9
+      graph_layout: "mediapipe86"
+      dropout: 0.2
+
+    # 4.1 Permute for Pooling -> (N, C*V, T)
+    - type: "permute"
+      dims: [0, 1, 3, 2] # (N, C, V, T)
+    
+    - type: "flatten"
+      start_dim: 1
+      end_dim: 2 
+      
+    # 4.3 Pooling 1 (Reduce Time / 2)
+    - type: "max_pool1d"
+      kernel_size: 2
+      stride: 2
+      
+    # 4.4 Unflatten back to GCN shape (N, C, V, T/2)
+    - type: "unflatten"
+      dim: 1
+      unflattened_size: [64, 86]
+      
+    # 4.5 Permute back to GCN format (N, C, T/2, V)
+    - type: "permute"
+      dims: [0, 1, 3, 2]
+
+    # 5. ST-GCN Block 2 (Channels 128)
+    - type: "stgcn"
+      in_channels: 64
+      out_channels: 128
+      kernel_size: 9
+      graph_layout: "mediapipe86"
+      dropout: 0.2
+      
+    # 6. Pooling 2 (Reduce Time / 4 Total)
+    - type: "permute"
+      dims: [0, 1, 3, 2]
+    
+    - type: "flatten"
+      start_dim: 1
+      end_dim: 2
+      
+    - type: "max_pool1d"
+      kernel_size: 2
+      stride: 2
+      
+    # 7. Project to Conformer Dim
+    - type: "permute"
+      dims: [0, 2, 1] # (N, T/4, Feat)
+      
+    - type: "linear"
+      in_features: "auto"
+      out_features: 256 # Embedding Dim
+      
+    - type: "positional_encoding"
+      d_model: 256
+      max_len: 2000 
+      
+    # 8. Conformer Encoder Stack (High Dropout)
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+      
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+      
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+      
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+
+  decoder:
+    # 1. Embedding
+    - type: "embedding"
+      num_embeddings: 8200
+      embedding_dim: 256
+      padding_idx: 0
+      
+    - type: "positional_encoding"
+      d_model: 256
+      max_len: 2000
+      
+    # 2. Transformer Decoder (High Dropout)
+    - type: "transformer_decoder"
+      d_model: 256
+      num_heads: 4
+      num_layers: 4
+      dropout: 0.3
+      
+    # 3. Output Projection
+    - type: "linear"
+      in_features: "auto"
+      out_features: 8200 
+
+metrics:
+  - name: "wer"
+    type: "wer"
+  - name: "accuracy"
+    type: "accuracy"
+
+
+
+preprocessing:
+  scaler:
+    enabled: true
+  tokenizer:
+    vocab_size: 8000
+    force_fit: false

@@ -42,17 +42,26 @@ class SimpleTrainer(AbstractRunner):
         print("Initializing Data...")
         
         # Tokenizer Logic
-        tokenizer_path = self.config["data"].get("tokenizer_path")
-        if tokenizer_path and os.path.exists(tokenizer_path):
-            print(f"Loading tokenizer from {tokenizer_path}...")
-            tokenizer = TokenizerWrapper()
-            tokenizer.load(tokenizer_path)
-        # 1. Load Tokenizer
+        # 1. Determine Persistent Path (Data Dir)
+        import glob
+        pattern = self.config["data"]["train_pattern"]
+        if "*" in pattern:
+            # Assuming pattern like "dir/train_*.parquet"
+            data_dir = os.path.dirname(os.path.abspath(pattern.replace("\\", "/"))) 
+            # replace slash for win safety before dirname? os.path handles it usually.
+            # safe: os.path.dirname(pattern) works if pattern is path-like string
+            data_dir = os.path.dirname(pattern)
+        else:
+             data_dir = os.path.dirname(pattern) if os.path.isfile(pattern) else pattern
+             
+        # Override tokenizer path to be in data dir
+        tokenizer_path = os.path.join(data_dir, "tokenizer.json")
+        self.config["data"]["tokenizer_path"] = tokenizer_path # Update config for reference
+        
         tokenizer_cfg = self.config.get("preprocessing", {}).get("tokenizer", {})
         vocab_size = tokenizer_cfg.get("vocab_size", 4000)
         force_fit = tokenizer_cfg.get("force_fit", False)
-        
-        tokenizer_path = self.config["data"]["tokenizer_path"]
+
         tokenizer = TokenizerWrapper(vocab_size=vocab_size)
         
         if os.path.exists(tokenizer_path) and not force_fit:
@@ -88,7 +97,7 @@ class SimpleTrainer(AbstractRunner):
         val_pattern = self.config["data"].get("val_pattern")
         val_ds = ParquetDataset(val_pattern, target_column="sentence", split="val") if val_pattern else train_ds
 
-        collate_fn = PadCollate(dim=0)
+        collate_fn = PadCollate(dim=0, divisor=4) # Ensure div-by-4 for pooling safety
         num_workers = self.config["data"].get("num_workers", 0)
         
         # Sampler Selection
@@ -120,12 +129,17 @@ class SimpleTrainer(AbstractRunner):
                     max_vram = self.config["training"].get("max_vram_tokens", None)
                     if max_vram == "Auto": max_vram = None # Handle default string
                     
+                    max_len = self.config["data"].get("max_seq_len", None)
+                    min_len = self.config["data"].get("min_seq_len", None)
+                    
                     train_sampler = HybridBucketSampler(
                         train_ds, 
                         batch_size=self.config["training"]["batch_size"], 
                         lengths=lengths, 
                         shuffle=True,
-                        max_vram_tokens=max_vram
+                        max_vram_tokens=max_vram,
+                        max_len=max_len,
+                        min_len=min_len
                     )
                     print(f"BucketSampler initialized with {len(lengths)} items. Max VRAM Tokens: {max_vram}")
                 else:
@@ -209,14 +223,29 @@ class SimpleTrainer(AbstractRunner):
         # Scaler Logic
         
         # Scaler Logic
-        scaler_state_path = os.path.join(self.io.artifact_dir, "scaler.joblib")
+        # Scaler Logic
+        # Use data_dir derived earlier (need to ensure scope or re-derive)
+        # Re-deriving for safety as local var 'data_dir' from Init might not persist to here if lines separated?
+        # Actually in same __init__, so local var `data_dir` should exist? 
+        # Wait, I inserted `data_dir` variable in previous edit block. 
+        # Python variables in function scope persist.
+        # But to be safe and robust against code moves, I'll re-derive or use artifact dir fallback? 
+        # User explicitly requested data dir.
+        
+        pattern = self.config["data"]["train_pattern"]
+        data_dir = os.path.dirname(pattern) # Repetition safe
+        
+        scaler_state_path = os.path.join(data_dir, "scaler.joblib")
         
         feature_scaler = StandardScaler()
-        if os.path.exists(scaler_state_path):
+        scaler_cfg = self.config.get("preprocessing", {}).get("scaler", {})
+        force_fit_scaler = scaler_cfg.get("force_fit", False)
+        
+        if os.path.exists(scaler_state_path) and not force_fit_scaler:
             print(f">>> SCALER STATUS: CACHED. Loading from {scaler_state_path}...")
             feature_scaler.load(scaler_state_path)
         else:
-            print(f">>> SCALER STATUS: MISSING. Calculating new Scaler on {self.config.get('data', {}).get('train_pattern')}...")
+            print(f">>> SCALER STATUS: MISSING/FORCE (Force: {force_fit_scaler}). Calculating on {self.config.get('data', {}).get('train_pattern')}...")
             # Get list of files from pattern
             import glob
             files = glob.glob(self.config["data"]["train_pattern"])
@@ -237,6 +266,16 @@ class SimpleTrainer(AbstractRunner):
         # Or Runner does it explicitly.
         # Let's do it in Runner loop for now to be explicit.
         self.feature_scaler = feature_scaler
+
+        # 2.5 Augmentation Logging
+        aug_cfg_log = self.config.get("data", {}).get("augmentations", {})
+        if aug_cfg_log:
+            print("\n--- Augmentation Enabled (GPU) ---")
+            for k, v in aug_cfg_log.items():
+                print(f"  {k}: {v}")
+            print("----------------------------------\n")
+        else:
+            print("\n--- Augmentation Disabled ---\n")
 
         # 3. Setup Task & Model
         print("Initializing Task and Model...")
@@ -274,11 +313,80 @@ class SimpleTrainer(AbstractRunner):
         model = build_model(self.config["model"], dummy_input)
         self.model = model.to(device)
         
+        # 3.1 Partial Loading (Fine-tuning)
+        pretrained_path = self.config["training"].get("pretrained_encoder_path", None)
+        if pretrained_path:
+             if os.path.exists(pretrained_path):
+                 print(f"Loading Pretrained Encoder from {pretrained_path}...")
+                 checkpoint = torch.load(pretrained_path, map_location=device)
+                 state_dict = checkpoint['state_dict'] if 'state_dict' in checkpoint else checkpoint
+                 
+                 # Logic: Map 'layers.i' from checkpoint (MAE Sequential) to 'encoder.layers.i' (EncDec)
+                 # Only load if the target key exists in current model.
+                 new_state_dict = {}
+                 current_model_dict = self.model.state_dict()
+                 
+                 debug_mapped = []
+                 
+                 for k, v in state_dict.items():
+                     # Case 1: Checkpoint is flat 'layers.0...' and Model is 'encoder.layers.0...'
+                     if k.startswith("layers."):
+                         new_key = "encoder." + k
+                         if new_key in current_model_dict:
+                             # Verify shape match?
+                             if current_model_dict[new_key].shape == v.shape:
+                                 new_state_dict[new_key] = v
+                                 debug_mapped.append(f"{k} -> {new_key}")
+                         
+                     # Case 2: Checkpoint already has 'encoder.' (unlikely based on inspection)
+                     elif k.startswith("encoder."):
+                         if k in current_model_dict:
+                             new_state_dict[k] = v
+                 
+                 if new_state_dict:
+                     missing, unexpected = self.model.load_state_dict(new_state_dict, strict=False)
+                     print(f"Pretrained Weights Loaded. Mapped {len(new_state_dict)} layers.")
+                     # print(f"Sample Mappings: {debug_mapped[:3]}")
+                 else:
+                     print("Warning: No matching keys found. Checkpoint format might differ from Model.")
+                     print(f"Checkpoint Keys (First 5): {list(state_dict.keys())[:5]}")
+                     print(f"Model Keys (First 5): {list(current_model_dict.keys())[:5]}")
+             else:
+                 print(f"Warning: Pretrained path {pretrained_path} does not exist.")
+        
         optimizer = optim.AdamW(self.model.parameters(), lr=self.config["training"]["lr"])
         
         # Scheduler
         from src.engine.scheduler import LRScheduler
         scheduler_cfg = self.config["training"].get("scheduler", {})
+        
+        # Adjust T_max from Epochs to Steps
+        if scheduler_cfg:
+             logical_bs = self.config["training"].get("logical_batch_size", self.config["training"]["batch_size"])
+             # Be careful, train_ds might be lazy or shards.
+             # bucket sampler knows length.
+             if isinstance(train_ds, (list, tuple)): d_len = len(train_ds)
+             elif hasattr(train_ds, "__len__"): d_len = len(train_ds)
+             else: d_len = 31084 # Hardcode fallback or warn?
+             
+             steps_per_epoch = d_len // logical_bs
+             print(f"Scheduler: Detected {steps_per_epoch} steps per epoch (Dataset: {d_len}, LogicalBS: {logical_bs}).")
+             
+             # Sequential support
+             if scheduler_cfg.get("type") == "sequential":
+                  warmup_steps = 0
+                  for s in scheduler_cfg.get("schedulers", []):
+                       if s["type"] == "linear_warmup":
+                            warmup_steps = s.get("warmup_steps", 1000)
+                       elif s["type"] == "cosine":
+                            # Convert Epochs to Steps, subtracting warmup
+                            t_max_epochs = s.get("T_max", 100)
+                            # Assume if < 1000 it is epochs?
+                            if t_max_epochs < 1000:
+                                 total_steps = t_max_epochs * steps_per_epoch
+                                 s["T_max"] = total_steps - warmup_steps
+                                 print(f"Scheduler: Converted T_max {t_max_epochs} epochs -> {s['T_max']} steps (minus {warmup_steps} warmup).")
+
         scheduler = LRScheduler(optimizer, scheduler_cfg) if scheduler_cfg else None
         
         # EMA
@@ -321,6 +429,34 @@ class SimpleTrainer(AbstractRunner):
         
         try:
             for epoch in range(epochs):
+                # Encoder Freezing Logic
+                freeze_epochs = self.config["training"].get("freeze_encoder_epochs", 0)
+                if hasattr(self.model, "encoder"):
+                    should_freeze = epoch < freeze_epochs
+                    for param in self.model.encoder.parameters():
+                        param.requires_grad = not should_freeze
+                    status = "FROZEN" if should_freeze else "UNFROZEN"
+                    print(f"Epoch {epoch+1}: Encoder is {status}")
+                
+                # Decoder Masking Schedule
+                dec_mask_cfg = self.config["training"].get("decoder_masking", {})
+                if dec_mask_cfg:
+                     current_prob = dec_mask_cfg.get("initial_prob", 0.0)
+                     schedule = dec_mask_cfg.get("schedule", [])
+                     # Find latest applicable probability
+                     for item in schedule:
+                         if epoch >= item["epoch"]:
+                             current_prob = item["prob"]
+                     
+                     # Update Task Logic
+                     # task is self.task (assigned in line 285)
+                     if hasattr(self, "task"):
+                         self.task.decoder_mask_prob = current_prob
+                         if epoch % 5 == 0: # Log occasionally
+                             print(f"Decoder Mask Prob: {current_prob}")
+                     else:
+                         print("Warning: self.task not found for decoder masking.")
+                     
                 self.model.train()
                 total_loss = 0
                 steps = 0
@@ -331,134 +467,67 @@ class SimpleTrainer(AbstractRunner):
                      pass
 
                 pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
-                for batch in pbar:
-                    # Tokenization (On-fly fallback if no BPE or if needed)
-                    # If BPE is used, we might want to pre-tokenize?
-                    # For Incr 3, let's keep on-fly but using BPE tokenizer if loaded.
-                    if "token_ids" not in batch and "sentence" in batch:
-                         raw_txt = batch["sentence"]
-                         # Batch encode? TokenizerWrapper encode is single string.
-                         # Need batch update in wrapper or loop.
-                         token_ids = [torch.tensor(tokenizer.encode(t)) for t in raw_txt]
-                         padded_ids = torch.nn.utils.rnn.pad_sequence(token_ids, batch_first=True, padding_value=0)
-                         batch["token_ids"] = padded_ids
+                for i, batch in enumerate(pbar):
+                    try:
+                        # Tokenization (On-fly fallback if no BPE or if needed)
+                        if "token_ids" not in batch and "sentence" in batch:
+                            raw_txt = batch["sentence"]
+                            token_ids = [torch.tensor(tokenizer.encode(t)) for t in raw_txt]
+                            padded_ids = torch.nn.utils.rnn.pad_sequence(token_ids, batch_first=True, padding_value=0)
+                            batch["token_ids"] = padded_ids
 
-                    gpu_batch = self._to_gpu(batch)
-                    
-                    optimizer.zero_grad()
-                    
-                    # Forward with AMP
-                    with autocast(dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=use_amp):
-                        inputs = task.batch_to_model_inputs(gpu_batch)
+                        # 1. To GPU
+                        gpu_batch = self._to_gpu(batch)
                         
-                        # Apply Scaler (CPU vs GPU? Sklearn is CPU. GPU batch is on GPU)
-                        # Sklearn scaler on GPU tensor? No.
-                        # Need to partial_fit on CPU, transform on CPU?
-                        # Or reimplement transform in Torch?
-                        # (x - mean) / std.
-                        # SimpleScaler/StandardScaler in preprocessing.py uses sklearn.
-                        # Sklearn transform expects numpy.
-                        # If we wait until here (gpu_batch), it's too late for sklearn.
-                        # MUST BE DONE IN DATASET or CPU Loop.
-                        # But Dataset is parallel workers. Passing scaler to workers is pickled.
+                        optimizer.zero_grad()
                         
-                        # For now, let's do it on CPU batch before to_gpu?
-                        # batch["keypoints"] is List[Tensor] or Tensor?
-                        # PadCollate returns Tensor (B, T, C).
-                        # We can convert to numpy, scale, back to tensor? SLOW.
-                        
-                        # Apply Scaler
-                        # Check config first in case user disabled it
-                        scaler_cfg = self.config.get("preprocessing", {}).get("scaler", {})
-                        use_scaler = scaler_cfg.get("enabled", True)
+                        # Forward with AMP
+                        with autocast(dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=use_amp):
+                            inputs = task.batch_to_model_inputs(gpu_batch)
+                            
+                            # Preprocess (Scale + Augment)
+                            self._preprocess_inputs(inputs, gpu_batch, training=True)
+                            
+                            # NaN Check Input
+                            if torch.isnan(inputs["x"]).any():
+                                print(f"Warning: NaN detected in INPUT batch. Skipping.")
+                                continue
 
-                        if use_scaler and self.feature_scaler.fitted:
-                             # Convert sklearn params to torch
-                             if not hasattr(self, "scaler_mean"):
-                                 # SAFETY: Handle cases where std is 0 or very small
-                                 self.scaler_mean = torch.tensor(self.feature_scaler.scaler.mean_, dtype=torch.float32, device=self.device)
-                                 # Add epsilon to stored scaler_std as well to be safe
-                                 std_np = self.feature_scaler.scaler.scale_
-                                 self.scaler_std = torch.tensor(std_np, dtype=torch.float32, device=self.device)
-                             
-                             # inputs["x"] is (B, T, C)
-                             # Apply Normalization: (x - mean) / (std + eps)
-                             # eps=1e-5 to prevent NaN if feature is constant 0
-                             inputs["x"] = (inputs["x"] - self.scaler_mean) / (self.scaler_std + 1e-5)
-
-                        outputs = self.model(inputs["x"])
-                        loss_dict = task.compute_loss(outputs, gpu_batch)
-                        loss = loss_dict["loss"]
+                            outputs = self.model(**inputs)
+                            loss_dict = task.compute_loss(outputs, gpu_batch)
+                            loss = loss_dict["loss"]
+                            
+                            if torch.isnan(loss):
+                                print(f"Warning: NaN detected in LOSS batch. Skipping.")
+                                continue
+                            
+                            # Gradient Accumulation Scaling
+                            logical_bs = self.config["training"].get("logical_batch_size", self.config["training"]["batch_size"])
+                            physical_bs = inputs["x"].shape[0] # Actual batch size
+                            
+                            # We implement "Weighted Accumulation"
+                            if not hasattr(self, "samples_accumulated"): self.samples_accumulated = 0
+                            
+                            # Scale loss up to Sum
+                            loss_sum = loss * physical_bs
+                            
+                            if scaler:
+                                 scaler.scale(loss_sum).backward()
+                            else:
+                                 loss_sum.backward()
+                            
+                            self.samples_accumulated += physical_bs
+                    except RuntimeError as e:
+                        if "out of memory" in str(e):
+                            print("WARNING: OOM in training step. Skipping batch.")
+                            torch.cuda.empty_cache()
+                            continue
+                        else:
+                            raise e
+                    except Exception as e:
+                        print(f"Error in training step {i}: {e}. Skipping batch.")
+                        continue
                         
-                        # Gradient Accumulation Scaling
-                        # accumulate_grad_batches = logical / physical (approx)
-                        # Actually we can just accumulate until we hit N samples or dynamic steps?
-                        # Simpler: Config `logical_batch_size`
-                        logical_bs = self.config["training"].get("logical_batch_size", self.config["training"]["batch_size"])
-                        physical_bs = inputs["x"].shape[0] # Actual batch size
-                        
-                        # We want to emulate `logical_bs`.
-                        # Since physical_bs is dynamic, standard "every N steps" is inaccurate.
-                        # Robust way: Accumulate until `items_seen >= logical_bs`.
-                        
-                    # Backward (Scaled)
-                    # Note: We must scale loss by (physical / logical) or 1/accum_steps?
-                    # If we sum gradients over K steps to reach LogicalBS, then we should divide by K?
-                    # But K varies.
-                    # Standard practice for dynamic batching:
-                    # Normalize by Total Tokens in Logical Batch? Or just simplistic "Accumulate N Steps"?
-                    # Let's do simple "Accumulate N Steps" assuming average batch size? 
-                    # No, user wants Robust.
-                    
-                    # Method: Track `current_logical_accum`.
-                    # But backward() must be called immediately for graph freeing.
-                    # We need to know the scaling factor *before* backward?
-                    # Or we just sum gradients and then scale optimizer step? Adam doesn't care about scale if lr is adjusted? 
-                    # No, gradients must be averaged.
-                    
-                    # Approximated Accumulation:
-                    # Target Accumulation Steps = logical_bs / items_in_batch 
-                    # If logical=256, current=64, we need ~4 steps.
-                    # Scale loss by 1/4?
-                    # If we don't know the NEXT batch size, we can't perfectly normalize.
-                    # Standard approach: Accumulate gradients sum, then divide by N_accum at step().
-                    # WRONG. PyTorch `backward()` adds to .grad.
-                    # So we just compute `loss.backward()`? 
-                    # If we do `loss = Mean(Batch)`, and we sum 4 batches -> Sum(Means).
-                    # We want Mean(All 4 Batches) = Sum(Sums) / TotalSamples.
-                    # = Sum(Mean * BatchSize) / TotalSamples.
-                    
-                    # Let's stick to "Fixed Step Accumulation" for simplicity and stability first?
-                    # Assuming Avg Batch ~ 32. Logical = 256. Accum = 8 steps.
-                    # This is brittle with Dynamic Batching.
-                    
-                    # Better Plan: Update weights if `samples_since_update >= logical_bs`.
-                    # Scaling:
-                    # Loss is unscaled (Mean reduction default).
-                    # We want to contribute `BatchSize` weight to the accumulation.
-                    # weighted_loss = loss * physical_bs
-                    # weighted_loss.backward() -> Gradients are Sum of LogLikelihoods.
-                    # At Checkpoint:
-                    # Final Grad = Sum(Grads) / Total_Samples_Accumulated.
-                    # So: for p in model.parameters(): p.grad /= total_samples
-                    # optimizer.step()
-                    
-                    # Let's implement this "Weighted Accumulation" for mathematical correctness.
-                    
-                    if not hasattr(self, "samples_accumulated"): self.samples_accumulated = 0
-                    
-                    # Scale loss up to Sum, so .grad accumulates Sums
-                    # Default loss is Mean.
-                    # loss (Mean) * BatchSize = Sum.
-                    loss_sum = loss * physical_bs
-                    
-                    if scaler:
-                         scaler.scale(loss_sum).backward()
-                    else:
-                         loss_sum.backward()
-                    
-                    self.samples_accumulated += physical_bs
-                    
                     # Step Condition
                     if self.samples_accumulated >= logical_bs:
                         
@@ -472,8 +541,10 @@ class SimpleTrainer(AbstractRunner):
                             if p.grad is not None:
                                 p.grad /= self.samples_accumulated
                         
-                        # Clip
-                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+                        # Gradient Clipping
+                        grad_clip = self.config["training"].get("gradient_clip_val", 0.0)
+                        if grad_clip > 0:
+                            torch.nn.utils.clip_grad_norm_(self.model.parameters(), grad_clip)
                         
                         if scaler:
                             scaler.step(optimizer)
@@ -506,6 +577,9 @@ class SimpleTrainer(AbstractRunner):
                     pbar.set_postfix({"loss": f"{current_loss:.4f}"})
                 
                 # Validation
+                # Clear cache before validation to reduce fragmentation impact
+                torch.cuda.empty_cache()
+                
                 val_metrics = self.validate(val_loader, metric_dispatcher, tokenizer, epoch)
                 val_metrics["train_loss"] = total_loss / steps if steps > 0 else 0
                 
@@ -514,6 +588,9 @@ class SimpleTrainer(AbstractRunner):
                      ema_metrics = self.validate(val_loader, metric_dispatcher, tokenizer, epoch, model_to_eval=ema_model.module)
                      for k, v in ema_metrics.items():
                          val_metrics[f"ema_{k}"] = v
+                
+                # Clear cache after validation before resuming training
+                torch.cuda.empty_cache()
                 
                 self.logger.log_metrics(val_metrics, step=global_step)
                 print(f"Ep {epoch+1} Metrics: {val_metrics}")
@@ -568,7 +645,11 @@ class SimpleTrainer(AbstractRunner):
                 
                 gpu_batch = self._to_gpu(batch)
                 inputs = self.task.batch_to_model_inputs(gpu_batch)
-                outputs = model(inputs["x"])
+                
+                # Apply Scaler (No Augmentation)
+                self._preprocess_inputs(inputs, gpu_batch, training=False)
+                
+                outputs = model(**inputs)
                 
                 loss_dict = self.task.compute_loss(outputs, gpu_batch)
                 total_loss += loss_dict["loss"].item()
@@ -602,3 +683,72 @@ class SimpleTrainer(AbstractRunner):
             else:
                 gpu_batch[k] = v
         return gpu_batch
+
+    def _preprocess_inputs(self, inputs, batch, training=True):
+        """
+        Applies StandardScaler and Augmentations (if training).
+        Also stores clean targets for MAE if needed.
+        """
+        # 1. StandardScaler
+        scaler_cfg = self.config.get("preprocessing", {}).get("scaler", {})
+        use_scaler = scaler_cfg.get("enabled", True)
+
+        if use_scaler and self.feature_scaler.fitted:
+             if not hasattr(self, "scaler_mean"):
+                 self.scaler_mean = torch.tensor(self.feature_scaler.scaler.mean_, dtype=torch.float32, device=self.device)
+                 std_np = self.feature_scaler.scaler.scale_
+                 self.scaler_std = torch.tensor(std_np, dtype=torch.float32, device=self.device)
+             
+             # Apply
+             if "x" in inputs:
+                inputs["x"] = (inputs["x"] - self.scaler_mean) / (self.scaler_std + 1e-4)
+
+        # 2. MAE Target Capture (Post-Scale, Pre-Aug)
+        task_type = self.config["task"].get("type", "classification")
+        if task_type == "masked_reconstruction" and "x" in inputs:
+            # Save Clean Scaled Keypoints as Target
+            # TRANSFORM: 1147 -> 860 -> (86, 10) -> (86, 4) -> 344
+            clean_x = inputs["x"].clone()
+            
+            # 1. Slice useful features (0-860)
+            if clean_x.shape[-1] >= 860:
+                clean_x = clean_x[..., :860]
+                
+                # 2. Reshape (B, T, 86, 10)
+                B, T, _ = clean_x.shape
+                clean_x = clean_x.view(B, T, 86, 10)
+                
+                # 3. Select Indices [0, 1, 2, 9] (X, Y, Z, Conf)
+                indices = [0, 1, 2, 9]
+                clean_x = clean_x[..., indices] # (B, T, 86, 4)
+                
+                # 4. Flatten (B, T, 344)
+                clean_x = clean_x.view(B, T, -1)
+                
+            batch["clean_keypoints"] = clean_x
+
+        # 3. Augmentation (Train Only)
+        if training:
+            aug_cfg = self.config.get("data", {}).get("augmentations", {})
+            if aug_cfg and "x" in inputs:
+                # Noise
+                sigma = aug_cfg.get("noise_sigma", 0.0)
+                if sigma > 0:
+                    from src.data.augmentation.signal import GaussianNoise
+                    noise_aug = GaussianNoise(sigma)
+                    inputs["x"] = noise_aug(inputs["x"])
+                
+                # Scale
+                scale_range = aug_cfg.get("scale_range", None)
+                if scale_range and isinstance(scale_range, (list, tuple)):
+                    from src.data.augmentation.geometric import RandomScale
+                    scaler_aug = RandomScale(scale_range)
+                    inputs["x"] = scaler_aug(inputs["x"])
+
+                # Masking
+                mask_prob = aug_cfg.get("masking_prob", 0.0)
+                num_masks = aug_cfg.get("masking_num_masks", 2)
+                if mask_prob > 0:
+                    from src.data.augmentation.signal import TimeMask
+                    masker = TimeMask(max_mask_ratio=mask_prob, num_masks=num_masks)
+                    inputs["x"] = masker(inputs["x"])

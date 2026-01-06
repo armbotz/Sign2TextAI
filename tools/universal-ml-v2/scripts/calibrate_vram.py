@@ -15,6 +15,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 from src.core.config_parser import ConfigParser
 from src.modeling.builder import build_model
 from src.engine.task_adapter import TaskAdapter
+import src.modeling.layers.blocks # Register Blocks
 
 def get_total_vram_mb():
     if not torch.cuda.is_available():
@@ -124,7 +125,27 @@ def estimate_max_tokens(config_path, max_seq_len=1000, start_tokens=5000, step_t
             with autocast(dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=use_amp):
                  # Task Input
                  model_inputs = {"x": inputs}
-                 outputs = model(inputs)
+                 # If model is EncoderDecoder, we need 'tgt'.
+                 # Mock 'tgt' for calibration
+                 target_len = max(1, max_seq_len // 4)
+                 
+                 # Check if model accepts 'tgt'
+                 # But model is dynamic.
+                 # Task Adapter constructs inputs? 
+                 # We are bypassing task input construction here and manually feeding 'inputs'.
+                 # Let's fix this: Use TaskAdapter to build inputs from mock batch.
+                 
+                 batch_mock = {"token_ids": targets, "lengths": torch.full((batch_size,), max_seq_len), "target_lengths": torch.full((batch_size,), target_len)}
+                 # We need to put 'inputs' (x) into batch_mock?
+                 # No, task.batch_to_model_inputs extracts FROM batch.
+                 # So we put 'keypoints' (x) into batch_mock.
+                 batch_mock["keypoints"] = inputs
+                 
+                 # Now use task to get model_inputs
+                 model_inputs = task.batch_to_model_inputs(batch_mock)
+                 
+                 # Forward (Unpack dict)
+                 outputs = model(**model_inputs)
                  
                  # Loss
                  # Mock batch for task
@@ -185,8 +206,8 @@ def update_config(config_path, new_tokens):
         content = f.read()
     
     # Regex to find max_vram_tokens: ...
-    # Be careful not to replace comments incorrectly.
-    pattern = r"(max_vram_tokens:\s*)(\d+)"
+    # Match digits OR "Auto" OR quoted strings
+    pattern = r"(max_vram_tokens:\s*)([\"']?\w+[\"']?)"
     
     # Check if exists
     if re.search(pattern, content):
