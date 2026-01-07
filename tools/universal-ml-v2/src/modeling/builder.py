@@ -211,5 +211,56 @@ def build_model(config: Dict[str, Any], dummy_input: torch.Tensor = None) -> nn.
         
         return EncoderDecoderMetaModel(encoder, decoder)
 
+    elif model_type == "dual_encoder":
+        from src.modeling.models.dual_encoder import SignCLIP, SimpleTextEncoder, BertTextEncoder
+        
+        print("[Builder] Building Video Tower (Encoder)...")
+        # Video Encoder (Shared Architecture)
+        # Assuming config["video_encoder"] is list of layers
+        video_modules, video_out = build_sequential_layers(config["video_encoder"], dummy_input, prefix="VideoTower")
+        video_encoder = SequentialMetaModel(video_modules)
+        
+        print("[Builder] Building Text Tower...")
+        # Text Encoder
+        text_cfg = config.get("text_encoder", {})
+        enc_type = text_cfg.get("type", "simple")
+        
+        if enc_type == "bert":
+             # Remove 'type' from kwargs if passing **text_cfg
+             kwargs = {k:v for k,v in text_cfg.items() if k != "type"}
+             text_encoder = BertTextEncoder(**kwargs)
+        else:
+             text_encoder = SimpleTextEncoder(**text_cfg)
+        
+        # Determine Embedding Dim
+        # Assuming last layer of video tower projects to D OR we have linear heads.
+        # SignCLIP wrapper adds projection heads.
+        # We need to know expected output dim.
+        embed_dim = config.get("embed_dim", 256)
+        
+        model = SignCLIP(video_encoder, text_encoder, embed_dim=embed_dim, temperature_init=config.get("temperature_init", 0.07))
+        
+        # Dry Run to Initialize LazyLinear (Video & Text Projections)
+        print("[Builder] Initializing SignCLIP Lazy Layers...")
+        
+        if enc_type == "bert":
+             dummy_text = ["Dummy text for initialization."] * dummy_input.shape[0] # List[str]
+             # Batch size 1 usually
+             if len(dummy_text) > 1: dummy_text = dummy_text[:1]
+        else:
+             # Dummy Text: (1, 10) Long
+             dummy_text = torch.zeros((1, 10), dtype=torch.long)
+             
+        # Dummy Video: (1, ...) matches dummy_input batch 1
+        dummy_vid = dummy_input[:1]
+        
+        try:
+            with torch.no_grad():
+                model(dummy_vid, dummy_text)
+        except Exception as e:
+            print(f"Warning: SignCLIP Dry Run failed ({e}). Lazy layers might not be initialized.")
+            
+        return model
+
     else:
         raise ValueError(f"Unknown model type: {model_type}")

@@ -304,6 +304,14 @@ class SimpleTrainer(AbstractRunner):
              
              # Mock to_gpu for cpu
              cpu_batch = {k: v for k,v in first_batch.items()}
+             
+             # Tokenization for Dry Run
+             if "token_ids" not in cpu_batch and "sentence" in cpu_batch:
+                 raw_txt = cpu_batch["sentence"]
+                 token_ids = [torch.tensor(tokenizer.encode(t)) for t in raw_txt]
+                 padded_ids = torch.nn.utils.rnn.pad_sequence(token_ids, batch_first=True, padding_value=0)
+                 cpu_batch["token_ids"] = padded_ids
+                 
              inputs = task.batch_to_model_inputs(cpu_batch) 
              dummy_input = inputs["x"]
              print(f"Dry Run Input Shape: {dummy_input.shape}")
@@ -329,14 +337,23 @@ class SimpleTrainer(AbstractRunner):
                  debug_mapped = []
                  
                  for k, v in state_dict.items():
-                     # Case 1: Checkpoint is flat 'layers.0...' and Model is 'encoder.layers.0...'
+                     # Case 1: Checkpoint is flat 'layers.0...'
                      if k.startswith("layers."):
-                         new_key = "encoder." + k
-                         if new_key in current_model_dict:
-                             # Verify shape match?
-                             if current_model_dict[new_key].shape == v.shape:
-                                 new_state_dict[new_key] = v
-                                 debug_mapped.append(f"{k} -> {new_key}")
+                         # Try 'encoder.' (Standard) or 'video_encoder.' (Dual)
+                         prefixes = ["encoder.", "video_encoder."]
+                         mapped = False
+                         for p in prefixes:
+                             new_key = p + k
+                             if new_key in current_model_dict:
+                                 # Verify shape match?
+                                 if current_model_dict[new_key].shape == v.shape:
+                                     new_state_dict[new_key] = v
+                                     debug_mapped.append(f"{k} -> {new_key}")
+                                     mapped = True
+                                     break
+                         
+                         if not mapped:
+                             pass # No match found
                          
                      # Case 2: Checkpoint already has 'encoder.' (unlikely based on inspection)
                      elif k.startswith("encoder."):

@@ -25,11 +25,19 @@ class TaskAdapter:
         Supports CTC Greedy Decoding.
         """
         # MAE / Reconstruction: No decoding to text
-        if self.config.get("type", "classification") == "masked_reconstruction":
+        if self.config.get("type", "classification") in ["masked_reconstruction", "contrastive"]:
              # Return empty strings for the batch
              # Need batch size
              if isinstance(model_output, dict):
-                 logits = model_output.get("out") if "out" in model_output else next(iter(model_output.values()))
+                 # Try to find a tensor to get batch size
+                 keys = ["out", "video_features", "x_reconstructed"]
+                 val = None
+                 for k in keys:
+                     if k in model_output:
+                         val = model_output[k]
+                         break
+                 if val is None: val = next(iter(model_output.values()))
+                 logits = val
              else:
                  logits = model_output
              return [""] * logits.shape[0]
@@ -129,6 +137,19 @@ class TaskAdapter:
                     # Debug print occasionally? No, heavy.
                 
                 inputs["tgt"] = decoder_input
+
+        # SPECIAL: Contrastive Learning (SignCLIP)
+        if task_type == "contrastive":
+             # Looking for 'text' input. 
+             # If mapping explictly set:
+             if "text" in self.input_mapping and self.input_mapping["text"] in batch:
+                  inputs["text"] = batch[self.input_mapping["text"]]
+             # Fallback if no mapping or mapping failed but token_ids exists
+             elif "token_ids" in batch:
+                  inputs["text"] = batch["token_ids"]
+             
+             if "text" not in inputs:
+                  raise ValueError(f"Contrastive Task requires 'text' input. Batch Keys: {list(batch.keys())}")
                 
         return inputs
 
@@ -204,6 +225,32 @@ class TaskAdapter:
                 
             loss = self.mse_loss(logits, targets)
             return {"loss": loss}
+
+        elif task_type == "contrastive":
+            # InfoNCE Loss (Symmetric)
+            # Model Output: {video_features, text_features, logit_scale}
+            video_features = model_output["video_features"]
+            text_features = model_output["text_features"]
+            logit_scale = model_output["logit_scale"]
+            
+            # Normalize (Safety)
+            # F is torch.nn.functional imported as F (Line 3? Check imports)
+            import torch.nn.functional as F
+            video_features = F.normalize(video_features, p=2, dim=1)
+            text_features = F.normalize(text_features, p=2, dim=1)
+            
+            # Cosine Sim
+            logits_per_video = logit_scale * video_features @ text_features.t()
+            logits_per_text = logits_per_video.t()
+            
+            batch_size = video_features.shape[0]
+            ground_truth = torch.arange(batch_size, dtype=torch.long, device=video_features.device)
+            
+            loss_v = self.loss_fn(logits_per_video, ground_truth)
+            loss_t = self.loss_fn(logits_per_text, ground_truth)
+            
+            total_loss = (loss_v + loss_t) / 2
+            return {"loss": total_loss, "logit_scale": logit_scale.mean()}
 
         else:
             # Fallback to standard CE
