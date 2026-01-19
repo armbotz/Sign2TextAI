@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universal-ml-v3"
+version = "0.1.0"
+description = "Universal Machine Learning Pipeline v3 - Advanced Agentic Architecture"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+    {name = "Sign2TextAI Team"}
+]
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "pydantic",
+    "omegaconf",
+    "hydra-core",
+    "rich",
+    "tqdm",
+    "matplotlib",
+    "opencv-python",
+    "imageio",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "black",
+    "isort",
+    "flake8"
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+namespaces = false

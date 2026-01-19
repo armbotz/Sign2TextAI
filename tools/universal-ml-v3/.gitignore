@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Environments
+.venv/
+env/
+venv/
+ENV/
+
+# Data & Artifacts
+data/
+experiments/
+runs/
+*.arrow
+# Allow keeping the folder structure but ignoring content
+!data/.gitkeep
+!experiments/.gitkeep
+
+# IDEs
+.vscode/
+.idea/
+*.swp
