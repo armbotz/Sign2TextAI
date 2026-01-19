@@ -14,13 +14,14 @@ venv/
 ENV/
 
 # Data & Artifacts
-data/
-experiments/
-runs/
+# Add leading slash to anchor these to the root only
+/data/
+/experiments/
+/runs/
 *.arrow
 # Allow keeping the folder structure but ignoring content
-!data/.gitkeep
-!experiments/.gitkeep
+!/data/.gitkeep
+!/experiments/.gitkeep
 
 # IDEs
 .vscode/

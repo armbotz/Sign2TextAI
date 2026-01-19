@@ -24,6 +24,7 @@ dependencies = [
     "matplotlib",
     "opencv-python",
     "imageio",
+    "mediapipe",
 ]
 
 [project.optional-dependencies]
