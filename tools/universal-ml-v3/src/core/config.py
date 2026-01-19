@@ -18,6 +18,7 @@ class TrainingConfig(BaseModel):
 class ProcessorConfig(BaseModel):
     raw_path: str
     keypoints_export_path: str
+    mediapipe_workers: int = 4
     rerun_extraction: bool = False
     rerun_conversion: bool = False
     merge_splits: List[str] = Field(default_factory=lambda: ["train"])

@@ -23,6 +23,7 @@ data:
 processor:
   raw_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen"
   keypoints_export_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_keypoints"
+  mediapipe_workers: 4
   rerun_extraction: false
   rerun_conversion: false
   merge_splits: ["train", "test"] # Train + Test merged for pretraining
