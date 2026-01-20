@@ -37,14 +37,19 @@ def main():
     try:
         processor = ASLCitizenProcessor(config.processor)
         
-        # Stage 1: Extraction
+        # Stage 1: Extraction (Long Running)
         if not config.processor.rerun_extraction:
             console.print("Checking for existing keypoints (Lazy Mode)...")
         processor.extract_keypoints()
         
-        # Stage 2: Conversion
-        arrow_path = processor.process()
-        console.print(f"[bold green]Data processed successfully:[/] {arrow_path}")
+        # Stage 2: Conversion (Split Outputs)
+        console.print("[bold]Creating Training Dataset (Train + Test)...[/]")
+        train_arrow = processor.process(splits=["train", "test"], output_filename="asl_citizen_train.arrow")
+        
+        console.print("[bold]Creating Validation Dataset (Val)...[/]")
+        val_arrow = processor.process(splits=["val"], output_filename="asl_citizen_val.arrow")
+        
+        console.print(f"[bold green]Datasets created successfully:[/] \nTrain: {train_arrow}\nVal: {val_arrow}")
         
     except Exception as e:
         console.print(f"[bold red]Processing Failed:[/]")
@@ -55,7 +60,8 @@ def main():
     console.rule("[bold blue]Step 3: Scalar Fitting & Verification[/]")
     try:
         stats_path = Path(config.data.stats_path) if config.data.stats_path else Path("stats.json")
-        job = ScanJob(Path(arrow_path), stats_path)
+        # Ensure we scan ONLY the training data to calculate means/std
+        job = ScanJob(Path(train_arrow), stats_path)
         
         # Pass the model name from config
         job.run(pretrained_model_name=config.data.pretrained_tokenizer_model)

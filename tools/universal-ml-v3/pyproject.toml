@@ -24,7 +24,7 @@ dependencies = [
     "matplotlib",
     "opencv-python",
     "imageio",
-    "mediapipe",
+    "mediapipe==0.10.21",
     "tokenizers",
     "transformers",
 ]

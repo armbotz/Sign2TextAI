@@ -95,9 +95,46 @@ def test_asl_merge_logic(temp_dir):
     pd.DataFrame({"Video file": ["vid3"], "Gloss": ["Foo"]}).to_csv(splits_dir / "test.csv", index=False)
     
     # Fake Parquets (vid1, vid3 exist, vid2 missing)
-    # Shape: 10 frames, 258 feats
-    df_fake = pd.DataFrame(np.random.rand(10, 258), columns=[f"f{i}" for i in range(258)])
-    table = pa.Table.from_pandas(df_fake)
+    # New Schema: Structured (pose, face, left_hand, right_hand)
+    # We need to construct a PyArrow Table with this schema.
+    
+    # Define Struct Types matching asl.py
+    landmark_struct = pa.struct([('x', pa.float16()), ('y', pa.float16()), ('z', pa.float16())])
+    pose_struct = pa.struct([('x', pa.float16()), ('y', pa.float16()), ('z', pa.float16()), ('visibility', pa.float16())])
+    
+    schema = pa.schema([
+        ('frame_index', pa.uint32()),
+        ('timestamp', pa.float32()),
+        ('pose', pa.list_(pose_struct)),
+        ('face', pa.list_(landmark_struct)),
+        ('left_hand', pa.list_(landmark_struct)),
+        ('right_hand', pa.list_(landmark_struct)),
+    ])
+    
+    def create_fake_structured_data(num_frames=10):
+        rows = []
+        for i in range(num_frames):
+            # Create minimal valid data
+            def make_lm(n, is_pose=False):
+                lms = []
+                for _ in range(n):
+                    d = {'x': 0.1, 'y': 0.2, 'z': 0.3}
+                    if is_pose: d['visibility'] = 1.0
+                    lms.append(d)
+                return lms
+
+            rows.append({
+                'frame_index': i,
+                'timestamp': i * 0.033,
+                'pose': make_lm(33, True),
+                'face': make_lm(468),
+                'left_hand': make_lm(21),
+                'right_hand': make_lm(21)
+            })
+        return rows
+
+    rows = create_fake_structured_data()
+    table = pa.Table.from_pylist(rows, schema=schema)
     
     import pyarrow.parquet as pq
     pq.write_table(table, kp_dir / "vid1.parquet")
@@ -113,7 +150,7 @@ def test_asl_merge_logic(temp_dir):
     
     processor = ASLCitizenProcessor(conf)
     # Skip extraction, test conversion
-    out_path = processor.process("merged.arrow")
+    out_path = processor.process(output_filename="merged.arrow")
     
     assert out_path.exists()
     
