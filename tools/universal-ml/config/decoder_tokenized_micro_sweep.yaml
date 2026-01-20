@@ -1,0 +1,203 @@
+sweep:
+  name: "decoder_tokenized_micro_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+
+  global_overrides:
+    # --- DATA & TOKENIZATION ---
+    - "data.use_features=['landmarks','geometry']"
+    - "data.root=data/processed_data_clustered_tokens"
+    - "data.max_frames=1200" 
+    - "data.masking_ratio=0.0" # No masking for tokens
+    
+    # --- MODEL GLOBAL ---
+    - "model.type=conformer"    # Explicitly use Conformer (Encoder-Only)
+    - "model.input_type=tokens"
+    - "model.input_dim=256"     # Embedding Dimension (matches model hidden dim)
+    
+    # --- TRAINING ---
+    - "trainer.accumulate_grad_batches=1" 
+    - "training.ctc_weight=0.0" # Frame-Level CrossEntropy? Or ignored if TCN?
+    - "training.label_smoothing=0.1"
+    - "data.batch_size=64"      
+    - "trainer.epochs=13"
+    - "trainer.patience=10"
+    - "training.scheduler_patience=8"
+    - "model.pretrained_run_id=null"
+    - "training.freeze_encoder_epochs=0"
+    - "training.amp=false"      
+    - "trainer.repeat_train_loader=3" 
+
+
+  experiments:
+  
+    # # ==========================================
+    # # K=128 SERIES
+    # # ==========================================
+
+    # # --- Micro (Dim 32) ---
+    # - name: "K128_Micro_D32_L1"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=1" # Conformer uses num_layers
+    #     - "model.nhead=2"
+
+    # - name: "K128_Micro_D32_L2"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=2"
+        
+    # - name: "K128_Micro_D32_L3"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=2"
+
+    # # --- Tiny (Dim 64) ---
+    # - name: "K128_Tiny_D64_L1"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+
+    # - name: "K128_Tiny_D64_L2"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    # - name: "K128_Tiny_D64_L3"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=4"
+
+    # # --- Small (Dim 128) ---
+    # - name: "K128_Small_D128_L1"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+        
+    # - name: "K128_Small_D128_L2"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    # - name: "K128_Small_D128_L3"
+    #   overrides:
+    #     - "model.kmeans_k=128"
+    #     - "model.vocab_size=129"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=4"
+        
+        
+    # # ==========================================
+    # # K=256 SERIES
+    # # ==========================================
+
+    # # --- Micro (Dim 32) ---
+    # - name: "K256_Micro_D32_L1"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=2"
+
+    # - name: "K256_Micro_D32_L2"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=2"
+        
+    # - name: "K256_Micro_D32_L3"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=32"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=2"
+
+
+    # # --- Tiny (Dim 64) ---
+    # - name: "K256_Tiny_D64_L1"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+
+    # - name: "K256_Tiny_D64_L2"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    # - name: "K256_Tiny_D64_L3"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=64"
+    #     - "model.num_layers=3"
+    #     - "model.nhead=4"
+        
+    # # --- Small (Dim 128) ---
+    # - name: "K256_Small_D128_L1"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=1"
+    #     - "model.nhead=4"
+        
+    # - name: "K256_Small_D128_L2"
+    #   overrides:
+    #     - "model.kmeans_k=256"
+    #     - "model.vocab_size=257"
+    #     - "model.hidden_dim=128"
+    #     - "model.num_layers=2"
+    #     - "model.nhead=4"
+        
+    - name: "K256_Small_D128_L3"
+      overrides:
+        - "model.kmeans_k=256"
+        - "model.vocab_size=257"
+        - "model.hidden_dim=128"
+        - "model.num_layers=3"
+        - "model.nhead=4"
+        - "trainer.epochs=400"
+        - "trainer.patience=70"    
+        - "training.scheduler=warmup_plateau"
+        - "training.lr=0.0005"
+        - "training.warmup_epochs=3"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=3"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+        - "training.amp=false"      
+        - "trainer.repeat_train_loader=3" 
+        

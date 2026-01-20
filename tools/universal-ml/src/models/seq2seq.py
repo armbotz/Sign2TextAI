@@ -10,7 +10,7 @@ class Seq2SeqModel(nn.Module):
     - Aux Head: Counter (Context -> Word Count)
     """
     def __init__(self, encoder: nn.Module, num_classes: int, hidden_dim: int = 256, 
-                 decoder_layers: int = 2, decoder_heads: int = 4, dropout: float = 0.1, **kwargs):
+                 decoder_layers: int = 2, decoder_heads: int = 4, dropout: float = 0.1, ctc_num_classes: int = None, **kwargs):
         super().__init__()
         
         self.encoder = encoder
@@ -28,7 +28,9 @@ class Seq2SeqModel(nn.Module):
         
         # CTC Head [NEW]
         # Maps Encoder Features (hidden_dim) -> Vocab (num_classes)
-        self.ctc_head = nn.Linear(hidden_dim, num_classes)
+        # Fix 11: Dedicated CTC Blank Token
+        ctc_dim = ctc_num_classes if ctc_num_classes is not None else num_classes
+        self.ctc_head = nn.Linear(hidden_dim, ctc_dim)
         
         # Embedding for Text Tokens (Target)
         self.tgt_embedding = nn.Sequential(
@@ -55,10 +57,29 @@ class Seq2SeqModel(nn.Module):
             decoder_logits = self._forward_autoregressive(tgt, memory, src_lengths, teacher_forcing_ratio)
             
         return decoder_logits, memory
+
+    def get_encoder_output_lengths(self, lengths):
+        """
+        Delegates to Encoder to get subsampled lengths.
+        """
+        if hasattr(self.encoder, 'get_output_lengths'):
+            return self.encoder.get_output_lengths(lengths)
+        return lengths
             
     def _forward_parallel(self, tgt, memory, src_lengths, tgt_mask, tgt_pad_mask):
-        tgt_emb = self.tgt_embedding(tgt) # (B, L, H)
+        tgt_emb = self.tgt_embedding(tgt) * math.sqrt(self.hidden_dim) # (B, L, H)
         tgt_emb = self.pos_encoder(tgt_emb)
+        
+        # --- ENFORCE CAUSAL MASK ---
+        # Ensure the decoder cannot see future tokens.
+        # We generate a fresh square subsequent mask.
+        seq_len = tgt.size(1)
+        causal_mask = nn.Transformer.generate_square_subsequent_mask(seq_len, device=tgt.device)
+        
+        # If the user provided a mask (e.g. combined with pad mask), better to just use this
+        # or combine it. But typically for training parallel, we just need causal.
+        # Overwrite to be safe.
+        tgt_mask = causal_mask
         
         src_key_pad_mask = None
         if src_lengths is not None:
@@ -98,7 +119,7 @@ class Seq2SeqModel(nn.Module):
             if t > 1 and current_input.size(1) > L: break
 
             # Embed
-            tgt_emb = self.tgt_embedding(current_input)
+            tgt_emb = self.tgt_embedding(current_input) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder (Pass full history)
@@ -144,12 +165,17 @@ class Seq2SeqModel(nn.Module):
         
         for k in range(max_len):
             # Embed current sequence
-            tgt_emb = self.tgt_embedding(generated)
+            tgt_emb = self.tgt_embedding(generated) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder (No causal mask needed if we pass whole sequence? 
             # Yes, but usually we cache. For greedy without cache, just pass it all.)
             # Or simplified: The Transformer sees all history.
+            
+            # Forward Decoder
+            # Create Causal Mask (technically redundant for greedy if history extends, but safe)
+            L_gen = generated.size(1)
+            tgt_mask = nn.Transformer.generate_square_subsequent_mask(L_gen, device=device)
             
             src_key_pad_mask = None
             if src_lengths is not None:
@@ -157,6 +183,7 @@ class Seq2SeqModel(nn.Module):
                  src_key_pad_mask = torch.arange(T_mem, device=memory.device).expand(B_mem, T_mem) >= src_lengths.unsqueeze(1)
             
             output = self.decoder(tgt=tgt_emb, memory=memory, 
+                                  tgt_mask=tgt_mask,
                                   memory_key_padding_mask=src_key_pad_mask)
                                   
             # Get last token logits
@@ -220,7 +247,7 @@ class Seq2SeqModel(nn.Module):
         
         for k in range(max_len):
             # Embed current sequences
-            tgt_emb = self.tgt_embedding(generated)
+            tgt_emb = self.tgt_embedding(generated) * math.sqrt(self.hidden_dim)
             tgt_emb = self.pos_encoder(tgt_emb)
             
             # Forward Decoder
@@ -303,8 +330,12 @@ class PositionalEncoding(nn.Module):
         div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
+        # Batch First Buffer (1, MaxLen, D)
         pe = pe.unsqueeze(0)
         self.register_buffer('pe', pe)
 
     def forward(self, x):
-        return self.dropout(x + self.pe[:, :x.size(1)])
+        # x: (Batch, Time, Dim)
+        # Slice based on Time (dim 1)
+        x = x + self.pe[:, :x.size(1), :]
+        return self.dropout(x)

@@ -20,7 +20,7 @@ processing:
   num_workers: 8
   
   # Target FPS for resampling (null to keep original)
-  target_fps: 10
+  target_fps: 24
   
   # Limit number of sentences to process (null for all)
   limit: null
@@ -29,11 +29,11 @@ pipeline:
   - name: "imputation"
     params: { method: "linear" }
   - name: "resampling"
-    params: { target_fps: 10 }
+    params: { target_fps: 24 }
   - name: "selection"
     params: { }
   - name: "normalization"
-    params: { method: "rotation_agnostic" }
+    params: { method: "simple_3d" }
   - name: "kinematics"
     params: { compute_acceleration: true }
   - name: "geometry"

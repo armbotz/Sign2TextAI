@@ -1,0 +1,55 @@
+sweep:
+  name: "gloss_decoder_s3_strategies"
+  base_config: "tools/universal-ml/config/decoder_scratch_base.yaml"
+  
+  # Global Overrides (Stability & User Prefs + GLOSS)
+  global_overrides:
+    - "data.batch_size=32"
+    - "trainer.accumulate_grad_batches=2"
+    - "training.amp=true"
+    # Gloss Support
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_tokenizer.json"
+    
+  experiments:
+    # Set 1: S3_Patient (Standard CTC + Scheduler)
+    # The user asked for "S3 but with glosses CTC". S3_Patient uses CTC weight 0.2.
+    # This means the encoder is trained with a Gloss-CTC loss, and the decoder with a Gloss-CE loss.
+    
+    - name: "Gloss_S3_Patient_Geometry_804"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+ 
+    - name: "Gloss_S3_Patient_Geometry_Only"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "trainer.epochs=200"
+        - "trainer.patience=10"
+        - "training.scheduler=warmup_plateau"
+        - "training.warmup_epochs=15"
+        - "training.scheduler_factor=0.8"
+        - "training.scheduler_patience=5"
+        - "training.lr=0.0005"
+        - "training.ctc_weight=0.2"
+        - "model.pretrained_run_id=null"
+        - "training.freeze_encoder_epochs=0"
+
+    # Set 2: S3_Blind_NoCTC (Forced Alignment via Masking)
+    # User asked for "S3". This includes the NoCTC variants too. 
+    # BUT user said "I want to try it out, maybe it will help? I want to keep same settings as decoder_geometry_s3_sweep, but now we make a new sweep with the S3 but with glosses CTC"
+    # The NoCTC ones EXPLICITLY disable CTC.
+    # If the user's goal is to see if Gloss CTC helps, I should probably prioritize the ones *with* CTC.
+    # However, to keep it "exact same config", I will include these, but note they don't use CTC.
+    # Actually, the user said "ignore the encoder'decoder inside that has no CTC".
+    # This might mean "ignore the NoCTC experiments".
+    # I will limit to the "Patient" set (which has CTC).

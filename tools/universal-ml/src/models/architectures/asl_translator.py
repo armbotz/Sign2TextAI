@@ -1,7 +1,9 @@
 import torch
 import torch.nn as nn
+import math
 from .shift_gcn import ShiftGCN, get_adjacency_matrix, get_dual_adjacency_matrices
 from .squeezeformer import SqueezeFormerBlock
+from .transformer import PositionalEncoding
 
 class ASLTranslator(nn.Module):
     """
@@ -52,6 +54,10 @@ class ASLTranslator(nn.Module):
             # --- Stream 1: Body (0-43, 44 nodes) ---
             self.proj_body = nn.Linear(self.num_channels, SUB_DIM)
             self.gcn_body = nn.ModuleList([ShiftGCN(SUB_DIM, SUB_DIM, A_body) for _ in range(2)])
+            
+            # PE for Body Stream
+            self.pos_encoder_body = PositionalEncoding(SUB_DIM, max_len=5005, dropout=dropout)
+            
             self.temporal_body = nn.ModuleList([
                 SqueezeFormerBlock(SUB_DIM, SUB_DIM, dropout=dropout) for _ in range(SUB_LAYERS)
             ])
@@ -59,6 +65,10 @@ class ASLTranslator(nn.Module):
             # --- Stream 2: Hands (44-85, 42 nodes) ---
             self.proj_hands = nn.Linear(self.num_channels, SUB_DIM)
             self.gcn_hands = nn.ModuleList([ShiftGCN(SUB_DIM, SUB_DIM, A_hands) for _ in range(2)])
+            
+            # PE for Hands Stream
+            self.pos_encoder_hands = PositionalEncoding(SUB_DIM, max_len=5005, dropout=dropout)
+            
             self.temporal_hands = nn.ModuleList([
                 SqueezeFormerBlock(SUB_DIM, SUB_DIM, dropout=dropout) for _ in range(SUB_LAYERS)
             ])
@@ -84,6 +94,9 @@ class ASLTranslator(nn.Module):
                 ShiftGCN(hidden_dim, hidden_dim, self.adj)
                 for _ in range(2) 
             ])
+            
+            # PE for Single Stream
+            self.pos_encoder = PositionalEncoding(hidden_dim, max_len=5005, dropout=dropout)
             
             # 3. Temporal Encoder (SqueezeFormer)
             self.temporal_layers = nn.ModuleList([
@@ -135,6 +148,10 @@ class ASLTranslator(nn.Module):
             # Permute to (B, T, C) for SqueezeFormer
             h_body = h_body.permute(0, 2, 1)
             
+            # Add PE + Scale (SUB_DIM=128)
+            h_body = h_body * math.sqrt(128.0)
+            h_body = self.pos_encoder_body(h_body)
+            
             # Masking
             mask = None
             if lengths is not None:
@@ -156,6 +173,10 @@ class ASLTranslator(nn.Module):
             h_hands = torch.mean(h_hands, dim=3)
             # Permute back
             h_hands = h_hands.permute(0, 2, 1)
+            
+            # Add PE + Scale
+            h_hands = h_hands * math.sqrt(128.0)
+            h_hands = self.pos_encoder_hands(h_hands)
             
             for layer in self.temporal_hands:
                 h_hands = layer(h_hands, key_padding_mask=mask)
@@ -182,6 +203,10 @@ class ASLTranslator(nn.Module):
             
             # Permute back to (B, T, C)
             x = x.permute(0, 2, 1)
+            
+            # Add PE + Scale
+            x = x * math.sqrt(self.hidden_dim)
+            x = self.pos_encoder(x)
             
             mask = None
             if lengths is not None:

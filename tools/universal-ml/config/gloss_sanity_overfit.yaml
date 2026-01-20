@@ -1,0 +1,38 @@
+sweep:
+  name: "gloss_sanity_overfit"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Sanity Check)
+  global_overrides:
+  global_overrides:
+    - "trainer.epochs=2000"           # Run long enough to hit 0 loss
+    - "trainer.check_val_every_n_epoch=50" # Don't validate often
+    - "trainer.overfit_batch=true"    # CRITICAL: Use correct engine flag!
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=4"             # Tiny batch for easy memorization
+    
+    # --- Gloss Setup ---
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    - "data.whitelist=tools/universal-ml/src/data/whitelist_top100.json"
+    
+    # --- No Reg / Anti-Blank ---
+    - "data.augment=false"
+    - "training.label_smoothing=0.0"
+    - "data.masking_ratio=0.0"
+    - "training.weight_decay=0.0"
+    - "training.dropout=0.0"
+    - "model.dropout=0.0"
+    - "training.anti_blank_weight=0.0" # Disable for pure memorization test
+    
+    - "training.lr=0.001" # Higher LR for fast memorization
+  
+  experiments:
+    # Test just the Conformer
+    - name: "Sanity_Overfit_Conformer"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "model.hidden_dim=256"
+        - "model.num_layers=2" # Smaller model = easier to overfit?
+        - "model.nhead=4"

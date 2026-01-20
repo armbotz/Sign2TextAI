@@ -1,0 +1,50 @@
+task:
+  type: "sequence_translation"
+  input_mapping:
+    x: "keypoints"
+  target_mapping:
+    targets: "token_ids"
+
+data:
+  # Using the global path from user info? Or expect user to provide.
+  # For the baseline test, I will trust the user to provide the path or use a placeholder.
+  # Placeholder for now, override in CLI.
+  train_pattern: "data/debug.parquet"
+  val_pattern: "data/debug.parquet"
+  tokenizer_path: "experiments/vocab/tokenizer.json"
+  num_workers: 4
+
+training:
+  batch_size: 2
+  max_epochs: 20
+  lr: 0.001
+  amp: true
+  sampler: "bucket"
+  
+  scheduler:
+    type: "step"
+    step_size: 20
+    gamma: 0.1
+    
+  early_stopping:
+    monitor: "val_wer"
+    patience: 3
+    mode: "min"
+
+metrics:
+  - name: "wer"
+  - name: "accuracy"
+
+model:
+  type: sequential
+  layers:
+    # Input is (B, T, 1147)
+    # We want to project to (B, T, 128)
+    - type: "linear"
+      in_features: 1147
+      out_features: 512
+    - type: "relu"
+    # Project to Vocab Size (128 for identity tokenizer)
+    - type: "linear"
+      in_features: 512
+      out_features: 512 

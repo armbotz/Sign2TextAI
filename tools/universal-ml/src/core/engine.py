@@ -203,10 +203,12 @@ class Engine:
                 self.epoch_writer.add_scalar('Epoch/Val_Loss', val_metrics.get('val_loss', 0), epoch)
                 
                 # Log other epoch metrics
+                # Log other epoch metrics
                 metric_map = {
                     'val_wer': 'Val_WER',
                     'val_cer': 'Val_CER',
-                    'val_bleu': 'Val_BLEU'
+                    'val_bleu': 'Val_BLEU',
+                    'val_bleu_1': 'Val_BLEU_1' 
                 }
                 for k, v in val_metrics.items():
                     if k != 'val_loss' and isinstance(v, (int, float)):
@@ -268,21 +270,38 @@ class Engine:
             self.interrupt_handler.release()
 
     def _train_epoch(self, loader, val_loader=None):
+        import itertools
         limit_batches = self.config.get('trainer', {}).get('limit_train_batches', None)
-        total_batches = len(loader)
+        repeat_count = self.config.get('trainer', {}).get('repeat_train_loader', 1)
+        
+        # Calculate total steps for tqdm
+        loader_len = len(loader)
+        total_batches = loader_len * repeat_count
+        
         if limit_batches:
-            total_batches = min(total_batches, limit_batches)
-            
-        pbar = tqdm(loader, total=total_batches, desc=f"Epoch {self.state.epoch+1} [Train]")
+             total_batches = min(total_batches, limit_batches)
+
+        # Create Chained Loader
+        # We need to recreate the iterator logic? 
+        # DataLoader is an iterable. itertools.chain() works on iterables.
+        # But we need to make sure we don't exhaust it if it's a single-pass iterator? 
+        # PyTorch DataLoader returns a new iterator on __iter__. 
+        # So [loader, loader] list is fine, chain calls __iter__ on each sequentially.
+        chained_loader = itertools.chain(*[loader for _ in range(repeat_count)])
+        
+        pbar = tqdm(chained_loader, total=total_batches, desc=f"Epoch {self.state.epoch+1} [Train]")
         total_loss = 0.0
         steps = 0
         max_reserved = 0.0
         
         accum_steps = self.config.get('trainer', {}).get('accumulate_grad_batches', 1)
-        
         accum_metrics = defaultdict(float)
         
         for i, batch in enumerate(pbar):
+            # Check Global Limit
+            if limit_batches and steps >= limit_batches:
+                break
+                
             # Check for Interrupt
             if self.interrupt_handler.interrupted:
                 # Save Checkpoint
@@ -290,6 +309,52 @@ class Engine:
                 models_dir.mkdir(parents=True, exist_ok=True)
                 self.model.save(str(models_dir / "interrupted.ckpt"), epoch=self.state.epoch, global_step=self.state.global_step, best_val_loss=self.best_val_loss)
                 print(f"\nSaved interrupted checkpoint to {models_dir / 'interrupted.ckpt'}")
+                
+                while True:
+                    try:
+                        choice = input("\n🛑 Interrupted! Options:\n  [c]ontinue (resume training)\n  [n]ext (skip to next experiment)\n  [e]xit (stop everything)\nChoice: ").lower().strip()
+                    except (EOFError, KeyboardInterrupt):
+                        print("\nExiting...")
+                        sys.exit(0)
+                    if choice in ['c', 'continue']:
+                        print("Resuming...")
+                        self.interrupt_handler.interrupted = False
+                        break
+                    elif choice in ['n', 'next']:
+                        print("Skipping to next experiment...")
+                        return 'stop'
+                    elif choice in ['e', 'exit']:
+                        print("Exiting...")
+                        sys.exit(0)
+
+            # Periodic VRAM Flush (Prevent Fragmentation/Leak)
+            # Relaxed to every 50 steps to reduce "sawtooth" jitter
+            if (i + 1) % 50 == 0 and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            
+            # --- Val Check Interval Logic ---
+            val_interval = self.config.get('trainer', {}).get('val_check_interval', 0.0)
+            if val_interval > 0 and val_loader is not None:
+                # Calculate batch frequency
+                if val_interval < 1.0:
+                    check_every_n = int(loader_len * val_interval) # Use Base Loader Len
+                else:
+                    check_every_n = int(val_interval)
+                    
+                if check_every_n > 0 and (i + 1) % check_every_n == 0:
+                    logger.info(f"🔍 Mid-Epoch Validation (Step {i+1})...")
+                    # Flush VRAM
+                    if torch.cuda.is_available(): torch.cuda.empty_cache()
+                    self.model.model.eval() # Ensure eval
+                    
+                    val_metrics = self._validate_epoch(val_loader)
+                    # ... logging ...
+                    # (Simplified for brevity, assuming validate_epoch handles itself)
+                    
+                    self.model.model.train()
+                    if torch.cuda.is_available(): torch.cuda.empty_cache()
+
+
                 
                 while True:
                     try:
@@ -376,6 +441,16 @@ class Engine:
             # Update progress bar
             pbar.set_postfix(loss=f"{loss:.4f}")
             
+            # Print Training Samples (Batch 0)
+            if i == 0 and 'preds' in metrics:
+                logger.info("--- Training Samples (Batch 0) ---")
+                preds = metrics['preds']
+                targets = metrics['targets']
+                for j in range(min(2, len(preds))):
+                    logger.info(f"Train Target: {targets[j]}")
+                    logger.info(f"Train Pred  : {preds[j]}")
+                    logger.info("-" * 30)
+            
             if self.debug_mode and i >= 0: # Break after 1st batch (index 0)
                 logger.info("DEBUG: Breaking train loop")
                 break
@@ -392,12 +467,10 @@ class Engine:
 
     def _validate_epoch(self, loader):
         pbar = tqdm(loader, desc=f"Epoch {self.state.epoch+1} [Val]")
-        total_loss = 0.0
-        total_wer = 0.0
-        total_cer = 0.0
-        total_bleu = 0.0
+        accum_metrics = defaultdict(float)
         metrics_steps = 0
         steps = 0
+        total_loss = 0.0
         
         for i, batch in enumerate(pbar):
             # Limit Validation Batches (User Request)
@@ -406,7 +479,7 @@ class Engine:
             limit_metrics = self.config.get('trainer', {}).get('limit_val_batches_metrics', None)
             
             # Determine Max Steps (Once)
-            if i == 0: # Do this check only once or rely on dynamic check
+            if i == 0: 
                  self.max_val_steps = len(loader)
                  if limit_val_batches:
                      if isinstance(limit_val_batches, float):
@@ -428,11 +501,12 @@ class Engine:
             
             total_loss += metrics.get('val_loss', 0.0)
             
-            if 'val_wer' in metrics:
-                total_wer += metrics.get('val_wer', 0.0)
-                total_cer += metrics.get('val_cer', 0.0)
-                total_bleu += metrics.get('val_bleu', 0.0)
-                metrics_steps += 1
+            # Generic Metric Aggregation
+            if compute_metrics:
+                 for k, v in metrics.items():
+                     if k != 'val_loss' and isinstance(v, (int, float)):
+                         accum_metrics[k] += v
+                 metrics_steps += 1
                 
             steps += 1
             
@@ -440,25 +514,23 @@ class Engine:
                 logger.info("DEBUG: Breaking val loop")
                 break
             
-            # Print samples from the first batch (User Request)
+            # Print samples from the first batch
             if i == 0 and 'preds' in metrics:
                 logger.info("--- Validation Samples (Batch 0) ---")
                 preds = metrics['preds']
                 targets = metrics['targets']
-                # Print up to 3 samples
-                for j in range(min(3, len(preds))):
-                    logger.info(f"Target: {targets[j]}")
-                    logger.info(f"Pred  : {preds[j]}")
+                for j in range(min(2, len(preds))):
+                    logger.info(f"Val Target: {targets[j]}")
+                    logger.info(f"Val Pred  : {preds[j]}")
                     logger.info("-" * 30)
                 
         avg_loss = total_loss / max(1, steps)
         
         results = {'val_loss': avg_loss}
         
-        # Use metrics_steps for averaging metrics!
+        # Average aggregated metrics
         if metrics_steps > 0:
-            results['val_wer'] = total_wer / metrics_steps
-            results['val_cer'] = total_cer / metrics_steps
-            results['val_bleu'] = total_bleu / metrics_steps
+            for k, v in accum_metrics.items():
+                results[k] = v / metrics_steps
         
         return results

@@ -1,0 +1,197 @@
+experiment_name: "mae_pretrain"
+run_id: "experiment11"
+
+data:
+  # REAL DATA PATH
+  train_pattern: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data/train_*.parquet"
+  val_pattern: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data/val_*.parquet" 
+  
+  tokenizer_path: "experiments/vocab/tokenizer.json"
+  num_workers: 4
+  max_seq_len: 1200 
+  min_seq_len: 32 # Reverted to 32 for stability
+  
+  # Augmentations (MAE relies on Masking)
+  augmentations:
+    noise_sigma: 0.0
+    masking_prob: 0.2 # Standard BERT-like masking ratio
+    masking_num_masks: 2 # how many contiguous masks to apply, at random lenght, total mask is masking_prob
+    scale_range: [0.9, 1.1]
+
+training:
+  max_epochs: 50
+  gradient_clip_val: 1.0 # Prevent Exploding Gradients (NaN Loss)
+  batch_size: 128 
+  logical_batch_size: 64
+  lr: 0.00001
+  
+  scheduler:
+    type: "sequential"
+    schedulers:
+      - type: "linear_warmup"
+        warmup_steps: 200 # Adjusted for LogBS=512 (~3.5 Epochs)
+        start_lr: 0.000001
+        target_lr: 0.00001
+      - type: "cosine"
+        T_max: 50 # Matches max_epochs (Auto-converted to steps)
+        eta_min: 0.000001 # 1e-6
+  ema_decay: 0.999
+  sampler: "bucket"
+  max_vram_tokens: 6000 # Reduced from 28000 to prevent OOM/Instability
+  amp: false
+  
+task:
+  type: "masked_reconstruction" # MSE Loss against clean input
+  input_mapping:
+    x: "keypoints"
+  target_mapping:
+    targets: "clean_keypoints" # From Runner (Pre-Augmentation)
+
+model:
+  type: "sequential" # Encoder Only + Head
+  
+  layers:
+    # 1. Safety Slice to 860
+    - type: "slice"
+      start_idx: 0
+      end_idx: 860
+
+    # 2. Unflatten to Nodes (N, T, 86, 10)
+    - type: "unflatten"
+      dim: 2
+      unflattened_size: [86, 10]
+      
+    # 3. Select Channels [0,1,2,9] (X,Y,Z,Conf) -> (N, T, 86, 4)
+    - type: "slice"
+      indices: [0, 1, 2, 9]
+
+    # 4. Permute for Stem (N, 4, T, 86)
+    - type: "permute"
+      dims: [0, 3, 1, 2] 
+
+    # 5. Stem (4 -> 16)
+    - type: "conv2d"
+      in_channels: 4
+      out_channels: 16
+      kernel_size: 1
+
+    # 6. ST-GCN Block 1
+    - type: "stgcn"
+      in_channels: 16
+      out_channels: 64
+      kernel_size: 9
+      graph_layout: "mediapipe86"
+      dropout: 0.2
+      
+    # Pooling 1 (Reduce T/2)
+    - type: "permute"
+      dims: [0, 1, 3, 2] # (N, C, V, T)
+    - type: "flatten"
+      start_dim: 1
+      end_dim: 2 
+    - type: "max_pool1d"
+      kernel_size: 2
+      stride: 2
+    - type: "unflatten"
+      dim: 1
+      unflattened_size: [64, 86]
+    - type: "permute"
+      dims: [0, 1, 3, 2]
+
+    # 7. ST-GCN Block 2
+    - type: "stgcn"
+      in_channels: 64
+      out_channels: 128
+      kernel_size: 9
+      graph_layout: "mediapipe86"
+      dropout: 0.2
+      
+    # Pooling 2 (Reduce T/4)
+    - type: "permute"
+      dims: [0, 1, 3, 2]
+    - type: "flatten"
+      start_dim: 1
+      end_dim: 2
+    - type: "max_pool1d"
+      kernel_size: 2
+      stride: 2
+      
+    # 8. Project to Conformer Dim (N, T/4, C*V)
+    # Input: (N, 11008, T/4)
+    # Output: (N, T/4, 11008)
+    - type: "permute"
+      dims: [0, 2, 1] 
+    
+    # Already flat, removed flatten
+      
+    - type: "linear"
+      in_features: 11008
+      out_features: 256
+      
+    - type: "positional_encoding"
+      d_model: 256
+      max_len: 2000 
+      
+    # 9. Conformer Stack
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+    - type: "conformer"
+      d_model: "auto"
+      num_heads: 4
+      dropout: 0.3
+
+    # 10. MAE Reconstruction Head (Learnable Upsampling)
+    # Input: (N, T/4, 256)
+    
+    # Permute to (N, C, T/4) for Conv
+    - type: "permute"
+      dims: [0, 2, 1]
+      
+    # Upsample Stage 1 (T/4 -> T/2)
+    - type: "conv_transpose1d"
+      in_channels: 256
+      out_channels: 256
+      kernel_size: 4
+      stride: 2
+      padding: 1
+    
+    - type: "relu"
+    
+    # Upsample Stage 2 (T/2 -> T)
+    - type: "conv_transpose1d"
+      in_channels: 256
+      out_channels: 256 
+      kernel_size: 4
+      stride: 2
+      padding: 1
+      
+    - type: "relu"
+
+    # Final Projection to Keypoints (N, 256, T) -> (N, 344, T)
+    - type: "conv1d"
+      in_channels: 256
+      out_channels: 344 # 86 nodes * 4 channels (x,y,z,c)
+      kernel_size: 1
+      
+    # Permute back to (N, T, C)
+    - type: "permute"
+      dims: [0, 2, 1]
+
+metrics: []
+
+preprocessing:
+  scaler:
+    enabled: true
+  tokenizer:
+    vocab_size: 8000
+    force_fit: false

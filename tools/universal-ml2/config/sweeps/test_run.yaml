@@ -1,0 +1,26 @@
+# =============================================================================
+# Test Run - One Epoch Sanity Check
+# =============================================================================
+# Inherits from default, overrides to run fast and exit.
+
+base_config: "config/defaults/asl_v2_default.yaml"
+
+parameters:
+  # Single run (No lists)
+  training.max_epochs: 1
+  training.debug: false # Set true to run ONLY 1 batch. False to run full epoch.
+                        # User asked for "1 epoch", so debug=False is safer.
+  
+  # Reduce batch size to ensure it runs even on small GPU/CPU
+  training.effective_batch_size: 32
+  training.max_physical_batch: 16
+  
+  # Disable expensive Auto-Tune for quick check
+  training.auto_tune_batch_size: false
+  
+  # Enable a bit of masking to test that logic too (optional)
+  augmentation.signal.mask_prob: 0.1
+
+experiments:
+  - name: "test_run_001"
+    # Can override specific keys here too if needed

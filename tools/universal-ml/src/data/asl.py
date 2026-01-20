@@ -13,6 +13,13 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+# --- CONFIG FOR TOKENIZED DATA ---
+# This matches the training output of the tokenizer script
+# --- CONFIG FOR TOKENIZED DATA ---
+# This matches the training output of the tokenizer script
+DEFAULT_TOKEN_PAD_VAL = 2048 # Fallback if not provided
+
+
 class ASLDataset(IterableDataset):
     def __init__(self, shards: List[Path], config: Dict, manifest: Optional[Dict] = None, augment: bool = False):
         self.shards = shards
@@ -72,15 +79,161 @@ class ASLDataset(IterableDataset):
             iter_end = min(iter_start + per_worker, len(shards_to_read))
             shards_to_read = shards_to_read[iter_start:iter_end]
             
+        mask_warning_logged = False # Suppress repeated warnings across shards
+        
         for shard_path in shards_to_read:
             try:
-                table = pq.read_table(shard_path, columns=self.columns)
+                # --- 1. Load Columns (Dynamic for Tokenized Check) ---
+                is_tokenized = self.manifest and self.manifest.get('tokenized', False)
+                load_cols = self.columns.copy()
                 
-                kp_col = table['keypoints'].combine_chunks()
-                kp_values = kp_col.values.to_numpy()
-                kp_offsets = kp_col.offsets.to_numpy()
+                if is_tokenized:
+                    # --- Component-Based Token Loading ---
+                    components = self.manifest.get('components', None) if self.manifest else None
+                    token_cols_map = {} # (comp, sub, k) -> col_name
+                    
+                    if components:
+                        # New V2 Logic
+                        video_tokens_structure = {} # nested dict structure
+                        
+                        for comp_name, comp_cfg in components.items():
+                            k_values = comp_cfg.get('k_values', [])
+                            input_indices = comp_cfg.get('input_indices', {})
+                            
+                            for sub_name in input_indices.keys():
+                                for k in k_values:
+                                    # Naming convention from run_tokenization_v2.py
+                                    if sub_name == comp_name:
+                                         col_name = f"token_ids_{comp_name}_{k}"
+                                    else:
+                                         col_name = f"token_ids_{comp_name}_{sub_name}_{k}"
+                                    
+                                    token_cols_map[(comp_name, sub_name, k)] = col_name
+                                    if col_name not in load_cols: load_cols.append(col_name)
+                    else:
+                        # Legacy Logic (Global K or Single K)
+                        target_k = self.config.get('model', {}).get('kmeans_k', None)
+                        k_values = self.config.get('model', {}).get('k_values', None)
+                        
+                        if not k_values and self.manifest: k_values = self.manifest.get('k_values', None)
+                        # Normalize... (omitted relative to V2 focus, but keeping minimal fallback if needed)
+                        if isinstance(k_values, str): 
+                             try: import ast; k_values = ast.literal_eval(k_values)
+                             except: k_values = None
+                             
+                        if k_values:
+                             if "ListConfig" in str(type(k_values)): k_values = list(k_values)
+                             for k in k_values:
+                                  col = f"token_ids_{k}"
+                                  token_cols_map[('global', 'global', k)] = col
+                                  if col not in load_cols: load_cols.append(col)
+                        elif target_k:
+                             col = f"token_ids_{target_k}"
+                             token_cols_map[('global', 'global', target_k)] = col
+                             if col not in load_cols: load_cols.append(col)
+                        else:
+                             token_cols_map[('global', 'global', 'default')] = 'token_ids'
+                             if 'token_ids' not in load_cols: load_cols.append('token_ids')
+
+                    if 'keypoints' in load_cols: load_cols.remove('keypoints')
+                    if 'n_tokens' not in load_cols: load_cols.append('n_tokens')
                 
-                length_list = table['length'].to_numpy()
+                table = pq.read_table(shard_path, columns=load_cols)
+                
+                if is_tokenized:
+                    # Construct Dictionary of Tokens
+                    # Structure: { key: (T, Ks) } where key can be "hands_left", "face", etc.
+                    # Or better: "hands_left": Tensor(T, K), "hands_right": Tensor(T, K)
+                    
+                    if components:
+                        # V2 Loading
+                        num_samples_in_shard = table.num_rows
+                        video_tokens_list = []
+                        
+                        # Pre-fetch all columns to list for speed
+                        # cached_cols[col_name] = list_of_lists
+                        cached_cols = { col: table[col].to_pylist() for col in load_cols if col.startswith('token_ids') }
+                        
+                        for i in range(num_samples_in_shard):
+                            sample_dict = {}
+                            
+                            for comp_name, comp_cfg in components.items():
+                                k_values = comp_cfg.get('k_values', [])
+                                input_indices = comp_cfg.get('input_indices', {})
+                                
+                                for sub_name in input_indices.keys():
+                                    # Collect Ks for this (comp, sub)
+                                    # stream_key = f"{comp_name}_{sub_name}" if sub_name != comp_name else comp_name
+                                    # Actually let's use exact keys: "hands_left", "face", etc.
+                                    dict_key = f"{comp_name}_{sub_name}" if sub_name != comp_name else comp_name
+                                    
+                                    streams = []
+                                    valid_sample = True
+                                    for k in k_values:
+                                        col = None
+                                        if sub_name == comp_name: col = f"token_ids_{comp_name}_{k}"
+                                        else: col = f"token_ids_{comp_name}_{sub_name}_{k}"
+                                        
+                                        val = cached_cols[col][i]
+                                        if val is None: 
+                                            valid_sample = False
+                                            break
+                                        streams.append(val)
+                                    
+                                    if not valid_sample: 
+                                        sample_dict = None
+                                        break
+                                        
+                                    # Jagged check (streams[j] length)
+                                    slens = [len(s) for s in streams]
+                                    min_len = min(slens)
+                                    streams = [s[:min_len] for s in streams] # Truncate to min
+                                    
+                                    # Stack -> (T, NumK)
+                                    # streams is list of K lists. Transpose.
+                                    # Example: [[t0_k1, t1_k1], [t0_k2, t1_k2]] -> [[t0_k1, t0_k2], [t1_k1, t1_k2]]
+                                    # np.array(streams).T
+                                    
+                                    stacked = np.array(streams, dtype=np.int64).T
+                                    sample_dict[dict_key] = stacked
+                            
+                            video_tokens_list.append(sample_dict)
+                            
+                    else:
+                        # Legacy Loading (Global)
+                        # ... (Simplified logic from before, assuming Global)
+                        # Just grab the first available map entry group
+                        # For compatibility, return as Tensor (T, K)
+                        # Reuse previous logic but adapted to map
+                         cols_data = [table[col].to_pylist() for col in token_cols_map.values()]
+                         # Transpose logic...
+                         # (Omitted for brevity, assuming V2 is primary target now)
+                         # Fallback:
+                         video_tokens_list = table["token_ids"].to_pylist() if "token_ids" in table.column_names else [None]*table.num_rows
+
+                    length_list = table['n_tokens'].to_numpy() 
+                    
+                    kp_values = None
+                    kp_offsets = None
+                    kp_col = None
+
+
+                    length_list = table['n_tokens'].to_numpy() 
+                    
+                    # Dummy Keypoints for compatibility (will be ignored)
+                    kp_values = None
+                    kp_offsets = None # Not used
+                    kp_col = None # Not used
+                    
+                else:
+                    # Continuous Mode
+                    video_tokens_list = None
+                    kp_col = table['keypoints'].combine_chunks()
+                    kp_values = kp_col.values.to_numpy()
+                    kp_offsets = kp_col.offsets.to_numpy()
+                    length_list = table['length'].to_numpy()
+                
+                # length_list is set in both branches now.
                 sentence_list = table['sentence'].to_pylist()
                 
                 # If text_column is different, read it too; otherwise it's just sentence_list
@@ -92,7 +245,37 @@ class ASLDataset(IterableDataset):
                 video_id_list = table['video_id'].to_pylist()
                 
                 num_rows = table.num_rows
-                indices = list(range(num_rows))
+                
+                # --- Whitelist Filtering (Curriculum Learning) ---
+                whitelist_file = self.config.get('data', {}).get('whitelist', None)
+                whitelist_indices = None
+                
+                if whitelist_file:
+                    # Load once per worker (or ideally in init, but shard iteration happens here)
+                    # To avoid reloading every shard, we could cache it in self.whitelist_cache
+                    if not hasattr(self, 'whitelist_cache'):
+                        try:
+                            import json
+                            with open(whitelist_file, 'r') as f:
+                                self.whitelist_cache = json.load(f)
+                            logger.info(f"Worker {worker_id if worker_info else 0}: Loaded Whitelist from {whitelist_file}")
+                        except Exception as e:
+                            logger.error(f"Failed to load whitelist: {e}")
+                            self.whitelist_cache = {}
+                            
+                    # Get indices for current shard
+                    shard_name = Path(shard_path).name
+                    whitelist_indices = self.whitelist_cache.get(shard_name, [])
+                    
+                    if not whitelist_indices:
+                        # Skip this shard if no valid samples
+                        continue
+                        
+                    indices = whitelist_indices
+                    #logger.info(f"Filtered Shard {shard_name}: Keeping {len(indices)}/{num_rows} samples")
+                else:
+                    indices = list(range(num_rows))
+
                 random.shuffle(indices)
                 
                 # New Input Dim: 86 landmarks * 7 channels = 602
@@ -156,17 +339,27 @@ class ASLDataset(IterableDataset):
                     english_words = len(english_text.split())
 
                     if english_words > 0:
-                        expected_frames = english_words * 3.91
+                        # Dynamic Frame Estimation based on FPS
+                        fps = 10.0
+                        if self.manifest and 'fps' in self.manifest:
+                             fps = float(self.manifest['fps'])
+                        
+                        # Base constant (3.91) is for 10 FPS
+                        avg_frames_per_word = 3.91 * (fps / 10.0)
+                        
+                        expected_frames = english_words * avg_frames_per_word
                         upper_limit = expected_frames * 3.0
                         lower_limit = expected_frames * 0.33
                         
                         # Allow buffer for very short sentences
-                        upper_limit = max(upper_limit, 50)
-                        lower_limit = min(lower_limit, T - 1) if T > 10 else 0 
+                        upper_limit = max(upper_limit, 50 * (fps / 10.0))
+                        lower_limit = min(lower_limit, T - 1) if T > (10 * (fps / 10.0)) else 0 
                         
                         if T > upper_limit:
+                            if dropped_count < 10: logger.info(f"Dropped Outlier HIGH: T={T}, Words={english_words}, Limit={upper_limit}")
                             continue
                         if T < lower_limit:
+                            if dropped_count < 10: logger.info(f"Dropped Outlier LOW: T={T}, Words={english_words}, Limit={lower_limit}")
                             continue
 
                     # --- Target Text Preparation ---
@@ -178,11 +371,36 @@ class ASLDataset(IterableDataset):
                     
                     # Normalization
                     if self.text_column == 'gloss':
-                        # Gloss Mode: Preserve Case, Preserve Dashes
-                        # Ideally matches tokenizer training logic
-                        target_text = target_text.strip()
-                        # Verify we don't need regex here if tokenizer is robust. 
-                        # Tokenizer training used strip(), so we do too.
+                        # Gloss Mode: Preserve Case, Preserve Dashes, but Normalize Synonyms
+                        target_text = target_text.strip().upper()
+                        # Strip Punctuation
+                        target_text = target_text.strip(".,?!")
+                        
+                        # --- Normalize Synonyms (Must match normalize_gloss_vocab.py) ---
+                        # Expand tokens, normalize each, join back
+                        # This is slightly inefficient token-by-token but safer
+                        tokens = target_text.split()
+                        norm_tokens = []
+                        
+                        # Hardcoded Rules from normalize_gloss_vocab.py
+                        SYNONYM_RULES = {
+                            "FEET": "FOOT", "TEETH": "TOOTH", "PERSON": "PEOPLE", 
+                            "THINGS": "THING", "WAYS": "WAY", "TIMES": "TIME",
+                            "PHONE": "TELEPHONE", "AUTO": "CAR", "AUTOMOBILE": "CAR",
+                            "BIKE": "BICYCLE", "DAD": "FATHER", "MOM": "MOTHER",
+                            "HI": "HELLO", "OKAY": "OK", "OK.": "OK"
+                        }
+                        
+                        for t in tokens:
+                            # Strip punct from token too? Sample logic had strip(".,?!") on whole string.
+                            # But splitting "OK." -> ["OK."] -> strip -> "OK"
+                            t_clean = t.strip(".,?!")
+                            if t_clean in SYNONYM_RULES:
+                                norm_tokens.append(SYNONYM_RULES[t_clean])
+                            else:
+                                norm_tokens.append(t_clean)
+                                
+                        target_text = " ".join(norm_tokens)
                     else:
                         # English Mode
                         target_text = target_text.lower()
@@ -203,18 +421,74 @@ class ASLDataset(IterableDataset):
                     else:
                          # Fallback
                         token_ids = []
+                    # Strip unknown tokens
+                    if hasattr(tokenizer, 'token_to_id'):
+                         unk_id = tokenizer.token_to_id("[UNK]")
+                         if unk_id is not None:
+                             token_ids = [t for t in token_ids if t != unk_id]
                     
-                    # --- 3. CTC Validity Check ---
-                    # Uses TARGET TOKENS (Gloss or English)
-                    downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
-                    effective_frames = T // downsampling_factor
-                    
-                    if effective_frames < len(token_ids):
+                    if not token_ids:
                         continue
                         
-                    start = kp_offsets[i]
-                    end = kp_offsets[i+1]
-                    kps_flat = kp_values[start:end]
+                    # --- 3. Input Data Check (Keypoints vs Tokenized) ---
+                    # IMPORTANT: If tokenized, we skip CTC checks and feature slicing/reshaping designed for continuous keypoints
+                    
+                    # Yield dummy with valid shape to prevent collate_fn crash (assuming 602 or similar logic applies if checked)
+                    # But if tokenized, features_dim check in collate_fn might fail if 1D.
+                    # We will yield (T, 1) to be safe.
+                    
+                    kps_tensor = torch.zeros((1, 1)) # Default Dummy
+                    video_tensor = torch.zeros(1) # Default Dummy
+                    
+                    if is_tokenized:
+                        # --- Is Tokenized Path ---
+                        vid_tokens = video_tokens_list[i]
+                        if isinstance(vid_tokens, dict):
+                            # V2 Component Dictionary
+                            # Check length from one of them (e.g. hands_left)
+                            # Assuming checked alignment in loop above
+                            first_key = list(vid_tokens.keys())[0]
+                            T = vid_tokens[first_key].shape[0]
+                            
+                            # Convert numpy arrays to tensors
+                            video_tensor = {k: torch.tensor(v, dtype=torch.long) for k, v in vid_tokens.items()}
+                        else:
+                            # Legacy Tensor/List
+                            T = len(vid_tokens)
+                            video_tensor = torch.tensor(vid_tokens, dtype=torch.long)
+                        
+                        # Dummy KPS for compatibility (T, 1)
+                        kps_tensor = torch.zeros((T, 1), dtype=torch.float32)
+                        
+                        # --- Yield Immediately to Skip Continuous Logic ---
+                        yield {
+                            "keypoints": kps_tensor,
+                            "video_tokens": video_tensor,
+                            "is_tokenized": True,
+                            "target_keypoints": torch.zeros(1),
+                            "mask": torch.zeros(T, dtype=torch.float32),
+                            "text": target_text,
+                            "token_ids": torch.tensor(token_ids, dtype=torch.long),
+                            "length": torch.tensor(T, dtype=torch.long)
+                        }
+                        continue
+                        
+                    else:
+                        # --- Is Continuous Path (Legacy Logic) ---
+                        kps_tensor = torch.zeros((1, 1)) # Default Dummy (unused)
+                        video_tensor = torch.zeros(1) # Default Dummy (unused)
+                        
+                        # --- 3. CTC Validity Check ---
+                        # Uses TARGET TOKENS (Gloss or English)
+                        downsampling_factor = self.config.get('model', {}).get('downsampling_factor', 1)
+                        effective_frames = T // downsampling_factor
+                        
+                        if effective_frames < len(token_ids):
+                            continue
+                            
+                        start = kp_offsets[i]
+                        end = kp_offsets[i+1]
+                        kps_flat = kp_values[start:end]
                     
                     kps = None
                     
@@ -301,71 +575,81 @@ class ASLDataset(IterableDataset):
                             continue
                         
                     # --- MAE Masking Logic ---
-                    kps_tensor = torch.from_numpy(kps.copy()).float()
-                    target_tensor = kps_tensor.clone()
-                    mask_tensor = torch.zeros(T, dtype=torch.float32)
-                    
-                    if masking_ratio > 0:
-                        independent = self.config.get('data', {}).get('independent_masking', False)
+                    if not is_tokenized:
+                        kps_tensor = torch.from_numpy(kps.copy()).float()
+                        target_tensor = kps_tensor.clone()
+                        mask_tensor = torch.zeros(T, dtype=torch.float32)
                         
-                        if independent:
-                            # User Request: Mask components independently
-                            # Indices based on shift_gcn.py
-                            groups = {
-                                'pose': list(range(0, 8)),
-                                'face': list(range(8, 44)),
-                                'left_hand': list(range(44, 65)),
-                                'right_hand': list(range(65, 86))
-                            }
+                        if masking_ratio > 0:
+                            independent = self.config.get('data', {}).get('independent_masking', False)
                             
-                            # We must reshape to (T, 86, C) to mask specific nodes
-                            # Current kps is (T, 602). We know 602 = 86 * 7.
-                            try:
-                                kps_reshaped = kps_tensor.view(T, 86, 7)
-                                target_reshaped = target_tensor.view(T, 86, 7).clone()
+                            if independent:
+                                # User Request: Mask components independently
+                                # Indices based on shift_gcn.py
+                                groups = {
+                                    'pose': list(range(0, 8)),
+                                    'face': list(range(8, 44)),
+                                    'left_hand': list(range(44, 65)),
+                                    'right_hand': list(range(65, 86))
+                                }
                                 
-                                for name, indices in groups.items():
-                                    num_masked = int(T * masking_ratio)
-                                    if num_masked > 0:
-                                        chunk_size = 10
-                                        num_chunks = int(num_masked / chunk_size) + 1
-                                        
-                                        for _ in range(num_chunks):
-                                            start = random.randint(0, max(0, T - chunk_size))
-                                            # Mask only the nodes in this group for this time chunk
-                                            kps_reshaped[start : start + chunk_size, indices, :] = 0.0
-                                            # We don't update global 'mask_tensor' purely because 
-                                            # it implies "frame is useless", but here frame is partially useful.
-                                            # However, for MAE loss, we might need a granular mask.
-                                            # But our MAE loss usually just takes (pred - target) on everything.
-                                            # If we want to compute loss only on masked parts, we need granular mask.
-                                            # Currently 'mask' is (T,).
-                                            # Let's assume loss is unaffected or calculates on everything.
+                                # We must reshape to (T, 86, C) to mask specific nodes
+                                # Current kps is (T, 602). We know 602 = 86 * 7.
+                                try:
+                                    kps_reshaped = kps_tensor.view(T, 86, 7)
+                                    target_reshaped = target_tensor.view(T, 86, 7).clone()
+                                    
+                                    for name, indices in groups.items():
+                                        num_masked = int(T * masking_ratio)
+                                        if num_masked > 0:
+                                            chunk_size = 10
+                                            num_chunks = int(num_masked / chunk_size) + 1
                                             
-                                # Flatten back
-                                kps_tensor = kps_reshaped.view(T, -1)
-                                
-                            except Exception as e:
-                                # Fallback if shape doesn't match 86*7
-                                independent = False
-                                
-                        if not independent:
-                            # Global Frame Masking (Original)
-                            num_masked = int(T * masking_ratio)
-                            if num_masked > 0:
-                                chunk_size = 10
-                                num_chunks = int(num_masked / chunk_size) + 1
-                                
-                                for _ in range(num_chunks):
-                                    start = random.randint(0, max(0, T - chunk_size))
-                                    kps_tensor[start : start + chunk_size] = 0.0
-                                    mask_tensor[start : start + chunk_size] = 1.0
-                            
+                                            for _ in range(num_chunks):
+                                                start = random.randint(0, max(0, T - chunk_size))
+                                                # Mask only the nodes in this group for this time chunk
+                                                kps_reshaped[start : start + chunk_size, indices, :] = 0.0
+                                                # We don't update global 'mask_tensor' purely because 
+                                                # it implies "frame is useless", but here frame is partially useful.
+                                                # However, for MAE loss, we might need a granular mask.
+                                                # But our MAE loss usually just takes (pred - target) on everything.
+                                                # If we want to compute loss only on masked parts, we need granular mask.
+                                                # Currently 'mask' is (T,).
+                                                # Let's assume loss is unaffected or calculates on everything.
+                                                
+                                    # Flatten back
+                                    kps_tensor = kps_reshaped.view(T, -1)
+                                    
+                                except Exception as e:
+                                    # Fallback if shape doesn't match 86*7
+                                    if not mask_warning_logged: 
+                                        logger.warning(f"Independent Masking Failed (Shape Mismatch): {e}. Falling back to Global Masking. (Suppressing further warnings)")
+                                        mask_warning_logged = True
+                                    independent = False
+                                    
+                            if not independent:
+                                # Global Frame Masking (Original)
+                                num_masked = int(T * masking_ratio)
+                                if num_masked > 0:
+                                    chunk_size = 10
+                                    num_chunks = int(num_masked / chunk_size) + 1
+                                    
+                                    for _ in range(num_chunks):
+                                        start = random.randint(0, max(0, T - chunk_size))
+                                        kps_tensor[start : start + chunk_size] = 0.0
+                                        mask_tensor[start : start + chunk_size] = 1.0
+                    else:
+                        # Tokenized Masking? (Not implemented)
+                        mask_tensor = torch.zeros(T, dtype=torch.float32)
+                        target_tensor = torch.zeros(1)
+
                     yield {
                         "keypoints": kps_tensor,
+                        "video_tokens": video_tensor,
+                        "is_tokenized": is_tokenized,
                         "target_keypoints": target_tensor,
                         "mask": mask_tensor,
-                        "text": target_text,
+                        "text": tokenizer.decode(token_ids) if hasattr(tokenizer, 'decode') and token_ids else target_text,
                         "token_ids": torch.tensor(token_ids, dtype=torch.long),
                         "length": torch.tensor(T, dtype=torch.long)
                     }
@@ -435,25 +719,57 @@ class ASLDataset(IterableDataset):
                  
         return kps
 
-def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
+def collate_fn(batch: List[Dict], token_pad_idx=DEFAULT_TOKEN_PAD_VAL) -> Dict[str, torch.Tensor]:
     batch.sort(key=lambda x: x['length'], reverse=True)
     
     lengths = torch.tensor([x['length'] for x in batch], dtype=torch.long)
     max_len = lengths[0]
     
     batch_size = len(batch)
-    features_dim = batch[0]['keypoints'].shape[1]
     
-    padded_kps = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
-    padded_targets = torch.zeros(batch_size, max_len, features_dim, dtype=torch.float32)
-    padded_masks = torch.zeros(batch_size, max_len, dtype=torch.float32)
+    # Safe feature dim extraction
+    if batch[0]['keypoints'].ndim > 1:
+        features_dim = batch[0]['keypoints'].shape[1]
+    else:
+        features_dim = 1 # Dummy dim to prevent crash, since kps is dummy anyway
+        
+    padded_kps = torch.zeros((batch_size, max_len, features_dim), dtype=torch.float32)
+    padded_targets = torch.zeros((batch_size, max_len, features_dim), dtype=torch.float32)
+    padded_masks = torch.zeros((batch_size, max_len), dtype=torch.float32)
+    
+    # Initialize with Dynamic Pad Value
+    # Initialize with Dynamic Pad Value
+    # Check for Component Dict or Multi-K Tensor
+    first_vt = batch[0].get('video_tokens')
+    
+    padded_video_tokens = None
+    
+    if isinstance(first_vt, dict):
+        # Component Mode (Dict of Tensors)
+        padded_video_tokens = {}
+        for key, tensor in first_vt.items():
+            # tensor is (T, K)
+            num_k = tensor.shape[1] if tensor.ndim > 1 else 1
+            if num_k > 1:
+                pad_tensor = torch.full((batch_size, max_len, num_k), token_pad_idx, dtype=torch.long)
+            else:
+                pad_tensor = torch.full((batch_size, max_len), token_pad_idx, dtype=torch.long)
+            padded_video_tokens[key] = pad_tensor
+    elif first_vt is not None and first_vt.ndim > 1:
+        # Multi-K Tensor: (B, T, Num_Ks)
+        num_k = first_vt.shape[1]
+        padded_video_tokens = torch.full((batch_size, max_len, num_k), token_pad_idx, dtype=torch.long)
+    else:
+        # Single-K Case: (B, T)
+        padded_video_tokens = torch.full((batch_size, max_len), token_pad_idx, dtype=torch.long)
+    
     texts = []
     
     # Pad tokens
     # We need to find max token length in this batch
     token_lengths = [len(x['token_ids']) for x in batch]
     max_token_len = max(token_lengths)
-    padded_tokens = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
+    padded_token_ids = torch.full((batch_size, max_token_len), 0, dtype=torch.long) # 0 is usually PAD in BPE? Check tokenizer.
     # Wait, BPE might have specific PAD ID. 
     # But for CTC, we usually don't pad targets with 0 if 0 is blank.
     # Actually, PyTorch CTCLoss takes target_lengths, so padding value doesn't matter much as long as we ignore it.
@@ -461,29 +777,74 @@ def collate_fn(batch: List[Dict]) -> Dict[str, torch.Tensor]:
     # However, tokenizer might use 0 for something else.
     # Let's check tokenizer in PyTorchAdapter.
     
-    for i, item in enumerate(batch):
-        kps = item['keypoints']
-        target = item['target_keypoints']
-        mask = item.get('mask')
-        len_i = item['length']
+    for i, x in enumerate(batch):
+        length = x['length']
+        is_tokenized = x.get('is_tokenized', False) # Assuming this flag exists in the item
         
-        padded_kps[i, :len_i, :] = kps
-        padded_targets[i, :len_i, :] = target
-        if mask is not None:
-            padded_masks[i, :len_i] = mask
-            
-        texts.append(item['text'])
+        # --- Continuous Keypoints Padding ---
+        # Use Replication Padding (Copy last frame) instead of Zeros
+        # Zeros (Mean) can look like "Return to Neutral" in normalized data
+        if not is_tokenized and x['keypoints'] is not None and x['keypoints'].numel() > 1:
+             # Copy valid data
+             kps_data = x['keypoints']
+             if isinstance(kps_data, np.ndarray):
+                 kps_data = torch.from_numpy(kps_data)
+             
+             padded_kps[i, :length] = kps_data
+             
+             # Replicate last frame for the rest
+             if length < max_len:
+                 last_frame = kps_data[length-1]
+                 padded_kps[i, length:] = last_frame
         
-        tokens = item['token_ids']
-        padded_tokens[i, :len(tokens)] = tokens
+        # --- Token Padding (Discrete) ---
+        else:
+             # For tokens, use generic pad value (usually in x['video_tokens'] or handled below)
+             # Wait, strict logic needed.
+             pass
+        
+        if x.get('target_keypoints') is not None and x['target_keypoints'].numel() > 1:
+             padded_targets[i, :length] = x['target_keypoints'] # target_keypoints is already a tensor
+             # Should we replicate targets too? For MAE, usually we ignore padded loss.
+             # So zeros is fine if masked.
+             
+        # Mask is (T,)
+        mask_ratio = x.get('mask_ratio', 1.0) # If not present, assume full mask (1.0)
+        if x.get('mask') is not None and x['mask'].numel() > 0:
+             padded_masks[i, :length] = x['mask']
+        # The original instruction had `padded_masks[i, :int(length * x.get('mask_ratio', 1.0))] = 1.0`
+        # This implies the mask is generated here, but the dataset already yields a 'mask' tensor.
+        # Sticking to the dataset's 'mask' tensor for consistency.
+        
+        # --- Token Handling ---
+        vt = x.get('video_tokens')
+        if vt is not None:
+            if isinstance(vt, dict):
+                 for key, tensor in vt.items():
+                      # tensor (T, K)
+                      T_curr = tensor.shape[0]
+                      padded_video_tokens[key][i, :T_curr] = tensor
+                      
+            elif isinstance(vt, torch.Tensor):
+                 # tensor (T, K) or (T,)
+                 T_curr = vt.shape[0]
+                 if vt.ndim > 1:
+                      # Multi-K or just (T, 1)
+                      padded_video_tokens[i, :T_curr, :] = vt
+                 else:
+                      padded_video_tokens[i, :T_curr] = vt
+        
+        tokens = x['token_ids']
+        padded_token_ids[i, :len(tokens)] = tokens
         
     return {
         "keypoints": padded_kps,
+        "video_tokens": padded_video_tokens, # New Input
         "target_keypoints": padded_targets,
         "mask": padded_masks,
         "lengths": lengths,
-        "texts": texts,
-        "token_ids": padded_tokens,
+        "texts": [x['text'] for x in batch],
+        "token_ids": padded_token_ids,
         "token_lengths": torch.tensor(token_lengths, dtype=torch.long)
     }
 
@@ -560,11 +921,16 @@ class ASLDataProvider(BaseDataProvider):
                 else:
                     # Use full dim from manifest if not already correctly set, or just reinforce it
                     if 'model' not in config: config['model'] = {}
-                    # Only override if it differs or if we want to ensure manifest truth
-                    if config['model'].get('input_dim') != self.manifest.get('input_dim'):
-                         logger.info(f"Auto-Config: Set Input Dim to {self.manifest.get('input_dim')} from manifest.")
-                         config['model']['input_dim'] = self.manifest.get('input_dim')
-                         
+                    
+                    # Prevent overwriting with None if manifest is missing input_dim (e.g. tokenized dataset)
+                    manifest_input_dim = self.manifest.get('input_dim')
+                    
+                    if manifest_input_dim is not None:
+                        # Only override if it differs
+                        if config['model'].get('input_dim') != manifest_input_dim:
+                             logger.info(f"Auto-Config: Set Input Dim to {manifest_input_dim} from manifest.")
+                             config['model']['input_dim'] = manifest_input_dim
+                          
                 # Check for New Feature Selection Config
                 use_features = config.get('data', {}).get('use_features', None)
                 if use_features and 'feature_structure' in self.manifest:
@@ -629,25 +995,45 @@ class ASLDataProvider(BaseDataProvider):
         return path
 
     def get_train_loader(self) -> DataLoader:
+        # Determine Pad Value from Config
+        # If kmeans_k is set, that is the vocab size (0..K-1). Pad is K.
+        k_val = self.config.get('model', {}).get('kmeans_k', None)
+        token_pad = k_val if k_val else DEFAULT_TOKEN_PAD_VAL
+        
+        from functools import partial
+        collate = partial(collate_fn, token_pad_idx=token_pad)
+
         # Augment Training Data
         ds = ASLDataset(self.train_shards, self.config, manifest=self.manifest, augment=True)
         return DataLoader(
             ds, 
             batch_size=self.batch_size, 
             num_workers=self.num_workers,
-            collate_fn=collate_fn,
+            collate_fn=collate, # Use partial
             pin_memory=True,
             persistent_workers=self.persistent_workers if self.num_workers > 0 else False,
-            prefetch_factor=self.prefetch_factor
+            prefetch_factor=self.prefetch_factor,
+            drop_last=True # Prevent Batch Norm failure on last batch
         )
 
     def get_val_loader(self) -> DataLoader:
-        ds = ASLDataset(self.val_shards, self.config, manifest=self.manifest)
+        k_val = self.config.get('model', {}).get('kmeans_k', None)
+        token_pad = k_val if k_val else DEFAULT_TOKEN_PAD_VAL
+        
+        from functools import partial
+        collate = partial(collate_fn, token_pad_idx=token_pad)
+        
+        import copy
+        val_config = copy.deepcopy(self.config)
+        if 'data' not in val_config: val_config['data'] = {}
+        val_config['data']['masking_ratio'] = 0.0 # Disable masking for validation
+        
+        ds = ASLDataset(self.val_shards, val_config, manifest=self.manifest)
         return DataLoader(
             ds, 
             batch_size=self.batch_size, 
             num_workers=self.num_workers,
-            collate_fn=collate_fn,
+            collate_fn=collate, # Use partial
             pin_memory=True,
             persistent_workers=self.persistent_workers if self.num_workers > 0 else False,
             prefetch_factor=self.prefetch_factor

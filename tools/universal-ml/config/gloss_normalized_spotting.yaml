@@ -1,0 +1,48 @@
+sweep:
+  name: "gloss_normalized_spotting_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Gloss Spotting Setup)
+  global_overrides:
+    - "trainer.epochs=50"
+    - "trainer.patience=15"
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=64"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=3"
+    - "training.scheduler_factor=0.8"
+    - "training.scheduler_patience=3"
+    
+    # --- Gloss Spotting ---
+    - "data.text_column=gloss" # Targeting Normalized Glosses
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_normalized_tokenizer.json"
+    
+    # --- Standardize ---
+    - "data.num_workers=4" 
+    - "data.persistent_workers=true"
+    - "data.drop_last=true"
+
+    # --- Baseline Model (L2/D256) ---
+    - "model.type=conformer"
+    - "model.num_layers=3"
+    - "model.hidden_dim=256"
+    - "model.dropout=0.2"
+  
+  experiments:
+    # --- GROUP A: Learning Rate ---
+    - name: "GlossSpot_200_L3_D256_LR5e-4"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "GlossSpot_200_L3_D256_LR1e-3"
+      overrides:
+        - "training.lr=0.001"
+        - "training.anti_blank_weight=0.0"
+
+    # --- GROUP B: Anti-Blank (Force spotting) ---
+    - name: "GlossSpot_200_L3_D256_LR5e-4_AB0.1"
+      overrides:
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.1"

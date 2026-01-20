@@ -1,0 +1,96 @@
+sweep:
+  name: "gloss_tiny_curriculum_sweep"
+  base_config: "tools/universal-ml/config/asl_base.yaml"
+  
+  # Global Overrides (Tiny Curriculum Setup)
+  global_overrides:
+    - "trainer.epochs=20" # Reduced logical epochs
+    - "trainer.repeat_train_loader=10" # Repeat loader 10x per epoch
+    - "trainer.patience=5" 
+    - "trainer.accumulate_grad_batches=1"
+    - "data.batch_size=32"
+    - "training.amp=true"
+    - "training.scheduler=warmup_plateau"
+    - "training.warmup_epochs=1"
+    - "data.persistent_workers=true" # Keep workers alive for repeats
+    
+    # --- Gloss Setup ---
+    - "data.text_column=gloss"
+    - "model.tokenizer_name=tools/universal-ml/src/data/gloss_curriculum_top100_tokenizer.json"
+    - "data.whitelist=tools/universal-ml/src/data/whitelist_top100.json"
+
+    # --- Baseline: No Reg ---
+    - "data.augment=false"
+    - "training.label_smoothing=0.0"
+    - "data.masking_ratio=0.0"
+    - "training.weight_decay=0.0"
+    - "model.dropout=0.1" # Low dropout
+  
+  experiments:
+    # --- GROUP A: LR Sweep (Anti-Blank=0.0) ---
+    # Testing optimization range with NO blank penalty (safest).
+    
+    - name: "Tiny_Conf_GeoLand_LR1e-3_AB0"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.001"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Tiny_Conf_GeoLand_LR5e-4_AB0"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Tiny_Conf_GeoLand_LR1e-4_AB0"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0001"
+        - "training.anti_blank_weight=0.0"
+
+    # --- GROUP B: Anti-Blank Sweep (LR=5e-4) ---
+    # Testing if forcing tokens helps.
+    
+    - name: "Tiny_Conf_GeoLand_LR5e-4_AB0.1"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.1"
+
+    - name: "Tiny_Conf_GeoLand_LR5e-4_AB0.01"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.01" # Subtle push
+
+    # --- GROUP C: Feature Comparison (LR=5e-4, AB=0) ---
+    # Sanity checks for inputs.
+    
+    - name: "Tiny_Conf_Landmarks_LR5e-4"
+      overrides:
+        - "data.use_features=['landmarks']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
+    - name: "Tiny_Conf_Geometry_LR5e-4"
+      overrides:
+        - "data.use_features=['geometry']"
+        - "model.type=conformer"
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+        
+    # --- GROUP D: Architecture Depth (LR=5e-4, AB=0) ---
+    - name: "Tiny_Conf_GeoLand_2Layers"
+      overrides:
+        - "data.use_features=['landmarks', 'geometry']"
+        - "model.type=conformer"
+        - "model.num_layers=2" # Shallower might learn faster on small data
+        - "training.lr=0.0005"
+        - "training.anti_blank_weight=0.0"
+
