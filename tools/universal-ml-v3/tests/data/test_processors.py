@@ -34,10 +34,15 @@ def test_scan_job(temp_dir):
     processor = MockProcessor(temp_dir, num_samples=20)
     arrow_path = processor.process()
     
-    # 2. Run Scan
+    # 2. Run Scan (With Pretrained Default)
     stats_path = temp_dir / "stats.json"
     job = ScanJob(arrow_path, stats_path)
-    job.run()
+    # We use a dummy string or rely on default.
+    # If we rely on default "SmolLM", it might try to download.
+    # Let's pass None to test the "Training" path to verify we didn't break legacy.
+    # AND because we don't want to download 135M model in a unit test if possible.
+    
+    job.run(pretrained_model_name=None)
     
     assert stats_path.exists()
     with open(stats_path) as f:
@@ -46,6 +51,7 @@ def test_scan_job(temp_dir):
         assert "std" in data
         assert len(data["mean"]) == 86 * 3
         
+    # Since we passed None, it SHOULD have trained and created tokenizer.json
     assert (temp_dir / "tokenizer.json").exists()
 
 def test_tokenizer_build(temp_dir):
@@ -85,8 +91,8 @@ def test_asl_merge_logic(temp_dir):
     kp_dir.mkdir(parents=True)
     
     # Fake CSVs
-    pd.DataFrame({"Video file": ["vid1", "vid2"], "Gloss": ["hello", "world"]}).to_csv(splits_dir / "train.csv", index=False)
-    pd.DataFrame({"Video file": ["vid3"], "Gloss": ["foo"]}).to_csv(splits_dir / "test.csv", index=False)
+    pd.DataFrame({"Video file": ["vid1", "vid2"], "Gloss": ["Hello", "World"]}).to_csv(splits_dir / "train.csv", index=False)
+    pd.DataFrame({"Video file": ["vid3"], "Gloss": ["Foo"]}).to_csv(splits_dir / "test.csv", index=False)
     
     # Fake Parquets (vid1, vid3 exist, vid2 missing)
     # Shape: 10 frames, 258 feats
@@ -125,6 +131,6 @@ def test_asl_merge_logic(temp_dir):
         
         # Check Labels
         texts = batch.column("text").to_pylist()
-        assert "hello" in texts
-        assert "foo" in texts
+        assert "hello" in texts # Lowercased
+        assert "foo" in texts # Lowercased
 

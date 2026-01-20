@@ -27,6 +27,7 @@ class DataConfig(BaseModel):
     arrow_path: str # Path to final ready-to-use Arrow file
     stats_path: Optional[str] = None
     tokenizer_path: Optional[str] = None
+    pretrained_tokenizer_model: Optional[str] = "HuggingFaceTB/SmolLM2-135M-Instruct"
     # Sampler configs
     use_weighted_sampler: bool = False
 

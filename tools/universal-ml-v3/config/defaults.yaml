@@ -18,6 +18,8 @@ training:
 data:
   arrow_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen.arrow"
   stats_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/stats.json"
+  tokenizer_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/tokenizer.json" # Not used if pretrained
+  pretrained_tokenizer_model: "HuggingFaceTB/SmolLM2-135M-Instruct"
   use_weighted_sampler: false
 
 processor:

@@ -26,6 +26,7 @@ dependencies = [
     "imageio",
     "mediapipe",
     "tokenizers",
+    "transformers",
 ]
 
 [project.optional-dependencies]

@@ -200,7 +200,7 @@ class ASLCitizenProcessor(AbstractProcessor):
              
              for _, row in tqdm(df.iterrows(), total=len(df), desc=f"Loading {split}"):
                  video_file = row['Video file']
-                 gloss = str(row['Gloss']) # Extract Gloss
+                 gloss = str(row['Gloss']).lower() # Extract Gloss and Lowercase
                  
                  stem = Path(video_file).stem
                  pq_path = self.keypoints_path / f"{stem}.parquet"
