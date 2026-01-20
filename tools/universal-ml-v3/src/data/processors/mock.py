@@ -79,10 +79,11 @@ class MockProcessor(AbstractProcessor):
         
         col_features = pa.array([x.tolist() for x in features_array])
         col_ids = pa.array(video_ids, type=pa.string())
+        col_text = pa.array(["dummy label"] * self.num_samples, type=pa.string())
         
         table = pa.Table.from_arrays(
-            [col_ids, col_features],
-            names=["video_id", "features"]
+            [col_ids, col_features, col_text],
+            names=["video_id", "features", "text"]
         )
         
         # 3. Write

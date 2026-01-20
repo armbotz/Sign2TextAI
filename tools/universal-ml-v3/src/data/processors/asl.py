@@ -189,6 +189,7 @@ class ASLCitizenProcessor(AbstractProcessor):
         
         final_video_ids = []
         final_features = []
+        final_labels = []
         
         for split in target_splits:
              csv_path = splits_dir / f"{split}.csv"
@@ -199,6 +200,8 @@ class ASLCitizenProcessor(AbstractProcessor):
              
              for _, row in tqdm(df.iterrows(), total=len(df), desc=f"Loading {split}"):
                  video_file = row['Video file']
+                 gloss = str(row['Gloss']) # Extract Gloss
+                 
                  stem = Path(video_file).stem
                  pq_path = self.keypoints_path / f"{stem}.parquet"
                  
@@ -210,16 +213,18 @@ class ASLCitizenProcessor(AbstractProcessor):
                      data = table.to_pandas().to_numpy(dtype=np.float32)
                      final_video_ids.append(stem)
                      final_features.append(data.tolist())
+                     final_labels.append(gloss) # Store label
                  except Exception as e:
                      error_logger.error(f"ARROW CONVERSION ERROR: {pq_path} | {e}")
                  
         print("Constructing Arrow Table...")
         col_ids = pa.array(final_video_ids, type=pa.string())
         col_features = pa.array(final_features)
+        col_text = pa.array(final_labels, type=pa.string()) # Text Column
         
         table = pa.Table.from_arrays(
-            [col_ids, col_features],
-            names=["video_id", "features"]
+            [col_ids, col_features, col_text],
+            names=["video_id", "features", "text"]
         )
         
         print(f"Writing to {output_path}...")

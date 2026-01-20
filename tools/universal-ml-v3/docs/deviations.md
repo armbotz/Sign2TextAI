@@ -3,60 +3,39 @@
 **Date:** 2026-01-19
 **Scope:** Step 3 (Offline Data Processing) & Step 3.5 (Fixes)
 
-## Critical Issues (Blockers)
+## Resolved Issues (Step 3.6)
 
-### 1. Missing Labels in Arrow Cache
-**Severity:** HIGH
-**Location:** `src/data/processors/asl.py`
-**Description:** 
-The `ASLCitizenProcessor.process()` method reads the CSV splits to locate video files but **fails to extract and save the text labels (gloss/translation)** into the output Arrow file. The current schema is only `["video_id", "features"]`.
-**Impact:** 
-- The `ScanJob` cannot train the Tokenizer (no text data available).
-- The future `DataLoader` will not be able to provide target labels for training.
-**Requirement:** `Story: Offline Data Processor` -> "Must write directly to a .arrow file... to create a memory-mappable cache." (implicitly includes targets).
+### 1. Missing Labels in Arrow Cache (RESOLVED)
+- **Fix:** `ASLCitizenProcessor` now reads the 'Gloss' column from splits and stores it in a `text` column in the Arrow file.
+- **Verification:** `tests/data/test_processors.py::test_asl_merge_logic` confirms labels are preserved.
 
-### 2. ScanJob Missing Tokenizer Training
-**Severity:** HIGH
-**Location:** `src/data/scan.py`
-**Description:** 
-The `ScanJob.run()` method correctly computes Welford statistics for the features but **completely omits the Tokenizer training logic**.
-**Impact:** 
-- `vocab.json` is not generated.
-- The pipeline cannot proceed to the Modeling phase.
-**Requirement:** `Story: Dataset Scan Job` -> "Train the Tokenizer on the text corpus".
+### 2. ScanJob Missing Tokenizer Training (RESOLVED)
+- **Fix:** `ScanJob` detects the `text` column and trains the `BPETokenizer` on the iterator.
+- **Verification:** `tests/data/test_processors.py::test_scan_job` confirms `tokenizer.json` is generated.
 
-## Major Deviations
+### 3. Tokenizer Implementation (RESOLVED)
+- **Fix:** Replaced `SimpleTokenizer` with `ByteLevelBPETokenizer` from the `tokenizers` library (HuggingFace).
 
-### 3. Tokenizer Implementation
-**Severity:** MEDIUM
-**Location:** `src/data/tokenizer.py`
-**Description:** 
-The implementation uses a custom `SimpleTokenizer` (basic char/word split) instead of the required **HuggingFace Tokenizers** wrapper.
-**Impact:** 
-- Loss of subword BPE efficiency.
-- Potential performance degradation on larger vocabularies.
-**Requirement:** `Story: Shared Tokenizer & Scaler Logic` -> "Wrapper around HuggingFace Tokenizers (Rust)".
+## Remaining Issues
 
-### 4. Config Typo
+### 4. Config Typo (LOW)
 **Severity:** LOW
 **Location:** `src/core/config.py`
 **Description:** 
-The `AppConfig` class defines the `training` field twice:
+The `AppConfig` class defines the `training` field twice.
 ```python
+class AppConfig(BaseModel):
     training: TrainingConfig
     training: TrainingConfig # Duplicate
 ```
-**Impact:** Pydantic might handle it, but it's unclean code.
+**Impact:** Harmless (Python class dict overwrites it), but sloppy.
 
-## Minor Gaps (Deferred?)
+## Future Considerations (Step 4+)
 
-### 5. Missing Hardware Governance
-**Severity:** MEDIUM
-**Location:** `src/core/system.py`, `src/data/loader.py` (future)
-**Description:** 
-- `WorkerInit` for correct seeding of multiprocessing workers is missing.
-- Explicit GC collection hooks between jobs are missing.
-**Requirement:** `Story: Hardware Governance & Optimization`.
+### 5. Tokenizer Domain Coverage
+**Observation:** Currently, `ScanJob` trains the BPE tokenizer *only* on ASL Citizen glosses.
+**Risk:** When moving to How2Sign (English sentences), the vocabulary might be insufficient.
+**Strategy:** For Step 4/5, consider loading a pretrained English tokenizer (e.g., GPT-2) instead of training from scratch, or ensure the BPE training corpus includes general English text.
 
-## Recommendation
-The **Missing Labels** issue must be fixed immediately. The `ASLCitizenProcessor` must read the 'Gloss' or 'Text' column from the CSVs and store it in the Arrow table (e.g., column `text` or `labels`). Consequently, `ScanJob` must be updated to read this column and train the tokenizer.
+### 6. Hardware Governance (Deferred)
+**Status:** Still missing `WorkerInit` and GC hooks. Must be addressed in **Step 4 (Runtime Loader)**.

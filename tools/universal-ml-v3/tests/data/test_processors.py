@@ -11,7 +11,7 @@ from src.core.config import ProcessorConfig
 from src.data.processors.mock import MockProcessor
 from src.data.processors.validator import Validator
 from src.data.scan import ScanJob
-from src.data.tokenizer import SimpleTokenizer
+from src.data.tokenizer import BPETokenizer
 from src.data.processors.asl import ASLCitizenProcessor
 
 @pytest.fixture
@@ -45,17 +45,32 @@ def test_scan_job(temp_dir):
         assert "mean" in data
         assert "std" in data
         assert len(data["mean"]) == 86 * 3
+        
+    assert (temp_dir / "tokenizer.json").exists()
 
-def test_tokenizer_build():
-    tok = SimpleTokenizer()
-    texts = ["hello", "world"]
-    tok.build_vocab(texts)
+def test_tokenizer_build(temp_dir):
+    # BPETokenizer needs a file training or iterator
+    tok = BPETokenizer(vocab_size=100) # Small vocab
+    texts = ["hello world", "hello universe"]
     
-    assert "h" in tok.vocab
-    assert "<sos>" in tok.vocab
-    encoded = tok.encode("hello")
-    decoded = tok.decode(encoded)
-    assert decoded == "hello"
+    # Train
+    tok.train_from_iterator(texts)
+    
+    # Check save/load
+    save_path = temp_dir / "vocab.json"
+    tok.save(save_path)
+    assert save_path.exists()
+    
+    # Load
+    tok2 = BPETokenizer()
+    tok2.load(save_path)
+    
+    # Encode/Decode
+    ids = tok2.encode("hello universe")
+    decoded = tok2.decode(ids)
+    
+    assert "hello" in decoded
+    assert "universe" in decoded
 
 def test_asl_merge_logic(temp_dir):
     """
@@ -70,8 +85,8 @@ def test_asl_merge_logic(temp_dir):
     kp_dir.mkdir(parents=True)
     
     # Fake CSVs
-    pd.DataFrame({"Video file": ["vid1", "vid2"]}).to_csv(splits_dir / "train.csv", index=False)
-    pd.DataFrame({"Video file": ["vid3"]}).to_csv(splits_dir / "test.csv", index=False)
+    pd.DataFrame({"Video file": ["vid1", "vid2"], "Gloss": ["hello", "world"]}).to_csv(splits_dir / "train.csv", index=False)
+    pd.DataFrame({"Video file": ["vid3"], "Gloss": ["foo"]}).to_csv(splits_dir / "test.csv", index=False)
     
     # Fake Parquets (vid1, vid3 exist, vid2 missing)
     # Shape: 10 frames, 258 feats
@@ -107,4 +122,9 @@ def test_asl_merge_logic(temp_dir):
         assert "vid1" in ids
         assert "vid3" in ids
         assert "vid2" not in ids
+        
+        # Check Labels
+        texts = batch.column("text").to_pylist()
+        assert "hello" in texts
+        assert "foo" in texts
 

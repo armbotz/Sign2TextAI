@@ -108,3 +108,31 @@ class ScanJob:
             json.dump(stats, f)
             
         print(f"Stats saved to {self.output_path}")
+
+        # 2. Train Tokenizer
+        # We expect a 'text' column in the Arrow file
+        try:
+            with pa.OSFile(str(self.arrow_path), 'rb') as source:
+                reader = pa.RecordBatchFileReader(source)
+                # Check if text column exists in schema
+                if "text" in reader.schema.names:
+                    print("Training Tokenizer...")
+                    # Generator for texts
+                    def text_gen():
+                        for i in range(reader.num_record_batches):
+                            batch = reader.get_batch(i)
+                            yield from batch.column("text").to_pylist()
+                    
+                    from src.data.tokenizer import BPETokenizer
+                    # Save tokenizer next to stats.json usually, or defined separately.
+                    # Let's assume stats_path is `stats.json`, then vocab is `tokenizer.json`
+                    vocab_path = self.output_path.parent / "tokenizer.json"
+                    
+                    tokenizer = BPETokenizer(vocab_size=8000) # Default 8k?
+                    tokenizer.train_from_iterator(text_gen())
+                    tokenizer.save(vocab_path)
+                    print(f"Tokenizer saved to {vocab_path}")
+                else:
+                     print("No 'text' column found. Skipping tokenizer training.")
+        except Exception as e:
+            print(f"Tokenizer training failed: {e}")

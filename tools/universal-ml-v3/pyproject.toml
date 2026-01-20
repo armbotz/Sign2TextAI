@@ -25,6 +25,7 @@ dependencies = [
     "opencv-python",
     "imageio",
     "mediapipe",
+    "tokenizers",
 ]
 
 [project.optional-dependencies]

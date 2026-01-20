@@ -26,6 +26,7 @@ class ProcessorConfig(BaseModel):
 class DataConfig(BaseModel):
     arrow_path: str # Path to final ready-to-use Arrow file
     stats_path: Optional[str] = None
+    tokenizer_path: Optional[str] = None
     # Sampler configs
     use_weighted_sampler: bool = False
 
@@ -44,7 +45,6 @@ class AppConfig(BaseModel):
     run_name: Optional[str] = None
     output_dir: str = "experiments"
     
-    training: TrainingConfig
     training: TrainingConfig
     data: DataConfig
     processor: ProcessorConfig
