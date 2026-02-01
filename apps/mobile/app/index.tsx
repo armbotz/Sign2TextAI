@@ -4,12 +4,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslations } from './TranslationContext';
 
-import {
-  Copy,
-  History, Pause, Play,
-  RotateCw,
-  Save, Settings, Square, Trash2
-} from 'lucide-react-native';
+import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
+import TranslationBubble from './components/TranslationBubble';
+import useSpeechRecognition from './hooks/useSpeechRecognition';
+import BottomControls from './components/BottomControls';
+
+import { RotateCw } from 'lucide-react-native';
 
 import {
   Clipboard, Dimensions, StyleSheet,
@@ -40,15 +40,15 @@ function TopBar({ top }: { top?: number }) {
 function CameraBackground({ permission, onRequestPermission, cameraKey, cameraRef, facing, onMountError } :
                           { permission: any, onRequestPermission: () => void, cameraKey: number, cameraRef: React.MutableRefObject<any>, facing: 'front' | 'back', onMountError?: (err:any) => void}) {
   // Placeholder while checking permission
-  if (!permission) {
+  if (!permission || !permission.camera) {
     return <View style={styles.cameraPlaceholder}/>;
   }
 
-  // Please grant me permission please please
-  if (!permission.granted) {
+  // Need both camera and speech permissions
+  if (!permission.camera.granted || !permission.speech?.granted) {
     return (
       <View style={[styles.cameraPlaceholder, styles.permissionDeniedContainer]}>
-        <Text style={styles.permissionText}>We need your permission to show the camera</Text>
+        <Text style={styles.permissionText}>We need your permission to use the camera and speech recognition</Text>
         <TouchableOpacity onPress={onRequestPermission} style={styles.requestButton}>
           <Text style={styles.requestButtonText}>Grant permission</Text>
         </TouchableOpacity>
@@ -87,86 +87,9 @@ function FocusFrame({ status, verticalOffset = 0 }: { status: RecordingStatus, v
   );
 }
 
-// Translation bubble
-function TranslationBubble({ translation, status, onCopy, onSave, onClear, bottomOffset }: 
-                          { translation: string; status: RecordingStatus; onCopy: () => void; onSave: () => void; onClear: () => void; bottomOffset?: number }) {
-  if (!translation && status === 'idle') return null;
-  return (
-    <View style={[styles.translationBubble, bottomOffset ? { bottom: bottomOffset } : null]}>
-      <View style={styles.bubbleHeader}>
-        <Text style={styles.bubbleTitle}>TRANSLATION</Text>
-        <View style={styles.bubbleActions}>
-           <TouchableOpacity onPress={onCopy} style={styles.actionIcon}><Copy size={16} color="#ccc" /></TouchableOpacity>
-           <TouchableOpacity onPress={onSave} style={styles.actionIcon}><Save size={16} color="#ccc" /></TouchableOpacity>
-           <TouchableOpacity onPress={onClear} style={styles.actionIcon}><Trash2 size={16} color="#ccc" /></TouchableOpacity>
-        </View>
-      </View>
-      <Text style={styles.translationText}>
-        {translation}
-        {status === 'recording' && <View style={styles.cursor} />}
-        {!translation && <Text style={styles.placeholderText}>Waiting for ASL...</Text>}
-      </Text>
-    </View>
-  );
-}
+// TranslationBubble moved to ./components/TranslationBubble
 
-// Bottom control buttons
-function BottomControls({ status, onStart, onStop, onPause, onResume, onSettings, onSaved, bottomInset }:
-                        { status: RecordingStatus; onStart: () => void; onStop: () => void; onPause: () => void; onResume: () => void; onSettings?: () => void; onSaved?: () => void; bottomInset?: number; }) {
-  const dynHeight = 140 + (bottomInset ?? 0);
-  return (
-    <View style={[styles.bottomControls, { bottom: 0, height: dynHeight, paddingBottom: bottomInset ?? 0 }]}> 
-
-      {/* Settings and Saved translations button */}
-      <View style={styles.bottomButtons}>
-        <TouchableOpacity onPress={onSettings} style={styles.iconButton}>
-          <Settings color="white" size={20} />
-        </TouchableOpacity>
-        <View style={{ flex: 1 }} />
-        <TouchableOpacity onPress={onSaved} style={styles.iconButton}>
-          <History color="white" size={20} />
-        </TouchableOpacity>
-      </View>
-      
-      {/* When not translating (not on pause) */}
-      {status === 'idle' ? (
-
-        // Start button
-        <TouchableOpacity onPress={onStart} style={styles.startButton} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
-           <View style={styles.startButtonInner}>
-              <View style={styles.recordDot} />
-           </View>
-           <Text style={styles.startLabel}>START</Text>
-        </TouchableOpacity>
-      ) : (
-
-        // When translating or paused
-        <View style={styles.activeControls}>
-
-          {/* Stop Button */}
-           <View style={styles.controlGroup}>
-             <TouchableOpacity onPress={onStop} style={styles.stopButton}>
-               <Square fill="white" color="white" size={20} />
-             </TouchableOpacity>
-             <Text style={styles.controlLabel}>STOP</Text>
-           </View>
-
-          {/* Play/Pause Button */}
-           <View style={styles.controlGroup}>
-             <TouchableOpacity onPress={status === 'paused' ? onResume : onPause} style={styles.pauseButton}>
-               {status === 'paused' ? (
-                 <Play fill="black" color="black" size={32} style={{ marginLeft: 4 }} />
-               ) : (
-                 <Pause fill="black" color="black" size={32} />
-               )}
-             </TouchableOpacity>
-             <Text style={styles.controlLabel}>{status === 'paused' ? 'RESUME' : 'PAUSE'}</Text>
-           </View>
-        </View>
-      )}
-    </View>
-  );
-}
+// BottomControls component moved to ./components/BottomControls
 
 // Main Screen
 export default function CameraScreen() {
@@ -182,10 +105,22 @@ export default function CameraScreen() {
   const cameraRef = useRef<any>(null);
   const mountErrorAttempts = useRef(0);
 
+  const [mode, setMode] = useState<'asl'|'stt'>('asl');
+  const [prevASL, setPrevASL] = useState<string>('');
+  const [prevStatus, setPrevStatus] = useState<RecordingStatus>('idle');
+  const [fontSize, setFontSize] = useState<number>(20);
+  const { sttCombined, recognizing, start: startSTT, stop: stopSTT, requestPermissions: requestSpeechPermissions, clear: clearSTT } = useSpeechRecognition();
+
   const [facing, setFacing] = useState<'front'|'back'>('back');
-  const [permission, requestPermission] = useCameraPermissions();
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [speechPermission, setSpeechPermission] = useState<any>(null);
 
   useEffect(() => {
+    // Get current speech permissions on mount
+    ExpoSpeechRecognitionModule.getPermissionsAsync()
+      .then(res => setSpeechPermission(res))
+      .catch(err => console.warn('Speech permission check failed', err));
+
     if (status === 'recording') {
       intervalRef.current = setInterval(() => {
         const randomWord = MOCK_WORDS[Math.floor(Math.random() * MOCK_WORDS.length)];
@@ -199,16 +134,70 @@ export default function CameraScreen() {
     };
   }, [status]);
 
+  // Speech recognition handled by useSpeechRecognition() hook
+
+  // Request both camera and speech permissions together
+  const requestPermission = async () => {
+    try {
+      const camRes = await requestCameraPermission?.();
+      const speechRes = await requestSpeechPermissions();
+      setSpeechPermission(speechRes);
+      if (!camRes?.granted || !speechRes?.granted) {
+        console.warn('Permissions not granted', camRes, speechRes);
+        return;
+      }
+      console.log('Camera and speech permissions granted');
+    } catch (err) {
+      console.warn('Error requesting permissions', err);
+    }
+  };
+
+  // STT start/stop are handled by the hook
+
+  // Mode switch handler (auto-start STT when entering STT)
+  const handleModeChange = (next: 'asl'|'stt') => {
+    if (next === mode) return;
+    if (next === 'stt') {
+      // Save ASL state, pause/clear current translation
+      setPrevASL(translation);
+      setPrevStatus(status);
+      setTranslation('');
+      setStatus('paused');
+      setMode('stt');
+    } else {
+      // Switching back to ASL: stop STT and restore previous ASL text/state
+      stopSTT();
+      setMode('asl');
+      setTranslation(prevASL);
+      setStatus(prevStatus);
+    }
+  };
+
   const handleStart = () => { setStatus('recording'); };
-  const handleStop = () => { setStatus('idle'); };
-  const handlePause = () => setStatus('paused');
-  const handleResume = () => setStatus('recording');
+  const handleStop = () => {
+    if (mode === 'stt') stopSTT();
+    setStatus('idle');
+  };
+  const handlePause = () => {
+    if (mode === 'stt') stopSTT();
+    setStatus('paused');
+  };
+  const handleResume = () => {
+    if (mode === 'stt') {
+      startSTT();
+    }
+    setStatus('recording');
+  };
   
-  const handleCopy = () => Clipboard.setString(translation);
+  const handleCopy = () => Clipboard.setString(mode === 'asl' ? translation : sttCombined);
   
   const handleClear = () => {
-    setTranslation("");
-    if (status === 'paused') setStatus('idle');
+    if (mode === 'stt') {
+      clearSTT();
+    } else {
+      setTranslation('');
+      if (status === 'paused') setStatus('idle');
+    }
   };
 
   // Flip the dang camera
@@ -223,7 +212,11 @@ export default function CameraScreen() {
   // Save translation text
   // Pls add like an animation or popup or something
   const handleSaveAction = () => {
-    addTranslation(translation);
+    if (mode === 'stt') {
+      addTranslation(sttCombined);
+    } else {
+      addTranslation(translation);
+    }
   };
 
   return (
@@ -232,7 +225,7 @@ export default function CameraScreen() {
 
       <View style={styles.cameraContainer} pointerEvents="box-none">
         <CameraBackground 
-          permission={permission} 
+          permission={{ camera: cameraPermission, speech: speechPermission }} 
           onRequestPermission={requestPermission} 
           cameraKey={cameraKey} 
           cameraRef={cameraRef} 
@@ -257,7 +250,13 @@ export default function CameraScreen() {
           onCopy={handleCopy} 
           onSave={handleSaveAction} 
           onClear={handleClear} 
-          bottomOffset={insets.bottom + 152} 
+          bottomOffset={insets.bottom + 152}
+          mode={mode}
+          onModeChange={handleModeChange}
+          sttTranscript={sttCombined}
+          recognizing={recognizing}
+          fontSize={fontSize}
+          onFontSizeChange={(n:number) => setFontSize(Math.round(n))}
         />
       </View>
 
@@ -304,11 +303,13 @@ const styles = StyleSheet.create({
   translationText: { color: 'white', fontSize: 18, fontWeight: '500', lineHeight: 24 },
   placeholderText: { color: 'rgba(255,255,255,0.3)', fontStyle: 'italic' },
   cursor: { width: 8, height: 20, backgroundColor: '#ffffffff', marginBottom: -4 },
+  sliderContainer: { marginTop: 12, flexDirection: 'row', alignItems: 'center' },
+  sliderValue: { color: '#9ca3af', marginLeft: 12, width: 56, textAlign: 'right', fontWeight: '600' },
   
   bottomControls: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 140, backgroundColor: 'rgba(28, 28, 44, 0.7)', borderTopLeftRadius: 30, borderTopRightRadius: 30, alignItems: 'center', justifyContent: 'center', zIndex: 999 },
   bottomButtons: { position: 'absolute', top: 12, left: 16, right: 16, flexDirection: 'row', alignItems: 'center', zIndex: 41 },
   
-  permissionDeniedContainer: { justifyContent: 'center', alignItems: 'center', backgroundColor: '#000000' },
+  permissionDeniedContainer: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000000', zIndex: 2000, elevation: 20 },
   permissionText: { color: 'white', fontSize: 14, paddingHorizontal: 24, textAlign: 'center' },
   requestButton: { marginTop: 12, backgroundColor: '#2563eb', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8 },
   requestButtonText: { color: 'white', fontWeight: '600' },

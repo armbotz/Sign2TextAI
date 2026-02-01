@@ -12,13 +12,33 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
-  View
+  View,
+  Share,
+  Alert,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useTranslations } from './TranslationContext';
 
 export default function SavedScreen() {
   const router = useRouter();
   const { savedTranslations, deleteTranslation } = useTranslations();
+
+  const exportTranslation = async (item: { id: string | number; text: string; date?: string }) => {
+    try {
+      const filename = `translation-${String(item.id)}.txt`;
+      const path = (FileSystem as any).documentDirectory + filename;
+      await FileSystem.writeAsStringAsync(path, item.text);
+      // Try to open share dialog; if sharing fails, show saved path
+      try {
+        await Share.share({ url: path, title: 'Saved Translation', message: item.text });
+      } catch {
+        Alert.alert('Exported', `Saved file to ${path}`);
+      }
+    } catch (err) {
+      console.warn('Export failed', err);
+      Alert.alert('Export failed', String(err));
+    }
+  };
 
   return (
     <View style={styles.savedContainer}>
@@ -51,6 +71,10 @@ export default function SavedScreen() {
                     <Copy size={14} color="#cfefff" />
                     <Text style={styles.cardBtnText}>Copy</Text>
                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => exportTranslation(item)} style={[styles.cardBtn, styles.exportBtn]}>
+                   <Save size={14} color="#cfefff" />
+                   <Text style={styles.cardBtnText}>Export</Text>
+                 </TouchableOpacity>
                   <TouchableOpacity onPress={() => deleteTranslation(item.id)} style={[styles.cardBtn, styles.deleteBtn]}>
                     <Trash2 size={14} color="#ff9494" />
                     <Text style={[styles.cardBtnText, styles.deleteText]}>Delete</Text>
@@ -82,6 +106,7 @@ const styles = StyleSheet.create({
   cardActions: { flexDirection: 'row', justifyContent: 'flex-end', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.03)', paddingTop: 12, gap: 8 },
   cardBtn: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.03)', gap: 6 },
   cardBtnText: { fontSize: 12, fontWeight: '500', color: '#cfefff' },
+  exportBtn: { backgroundColor: 'rgba(10,126,164,0.08)' },
   deleteBtn: { backgroundColor: 'rgba(255, 85, 85, 0.08)' },
   deleteText: { color: '#ff9494' },
 });
