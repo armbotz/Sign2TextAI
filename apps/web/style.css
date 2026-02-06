@@ -1,0 +1,413 @@
+/* palette */
+:root {
+  --bg: #0f172a;
+  --panel: #0b1222;
+  --ink: #e5e7eb;
+  --muted: #94a3b8;
+
+  /* match app purple */
+  --primary: #8A84E2;
+  --primary-hover: rgba(138, 132, 226, 0.9);
+
+  /* keep old accents (used by older controls + range) */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+
+  --danger: #b91c1c;
+  --border: #1e293b;
+
+  /* language select */
+  --select-bg: rgba(255, 255, 255, 0.05);
+  --select-bg-hover: rgba(255, 255, 255, 0.08);
+  --select-border: rgba(255, 255, 255, 0.10);
+  --select-border-focus: rgba(138, 132, 226, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  min-height: 100vh;
+}
+
+.container {
+  max-width: 960px;
+  margin: 24px auto;
+  padding: 0 16px;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-size: 1.6rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* controls */
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 16px;
+}
+
+/* mode switch – Stitch-style pill */
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px;
+  border-radius: 9999px;
+  background: #020617; /* dark pill background */
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.4);
+  gap: 2px;
+}
+
+.mode-segment {
+  flex: 1 1 0;
+  border: none;
+  background: transparent;
+  color: #cbd5f5;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  font-weight: 500;
+  font-size: 0.8rem;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.1s ease;
+}
+
+.mode-segment.active {
+  background: var(--primary);
+  color: #ffffff;
+  box-shadow: 0 10px 25px rgba(138, 132, 226, 0.35);
+  transform: translateY(-0.5px);
+}
+
+.mode-segment:not(.active):hover:not([disabled]) {
+  background: rgba(148, 163, 184, 0.22);
+}
+
+.mode-segment:focus-visible {
+  outline: 2px solid rgba(148, 163, 184, 0.7);
+  outline-offset: 1px;
+}
+
+/* buttons in controls */
+.controls button {
+  min-width: 90px;
+  min-height: 48px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+  font-weight: 600;
+  color: #fff;
+  background-color: #334155;
+  transition: background-color 0.15s;
+}
+
+.controls button.primary {
+  background-color: var(--accent);
+}
+
+.controls button.primary:hover:not([disabled]) {
+  background-color: var(--accent-hover);
+}
+
+.controls button.danger {
+  background-color: var(--danger);
+}
+
+.controls button.save {
+  background-color: #3b82f6;
+}
+
+.controls button.save:hover:not([disabled]) {
+  background-color: #2563eb;
+}
+
+.controls button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* layout */
+.video-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 768px) {
+  .video-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* video */
+video.video {
+  width: 100%;
+  height: 340px;
+  background: #000;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+}
+
+/* captions */
+.captions-container {
+  height: 340px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: var(--panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.captions-container .status {
+  font-size: 0.9rem;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.captions-container .list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.captions-container .line {
+  margin-bottom: 6px;
+  line-height: 1.4;
+  font-size: var(--caption-size, 16px);
+}
+
+/* size control */
+.size-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.size-control input[type="range"] {
+  accent-color: var(--accent);
+}
+
+/* -----------------------------
+   Language selection (NEW)
+   Used by: <select class="lang-select">
+------------------------------ */
+.lang-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+
+  background-color: var(--select-bg);
+  color: var(--ink);
+  border: 1px solid var(--select-border);
+
+  padding: 10px 38px 10px 14px; /* room for arrow */
+  border-radius: 9999px;
+
+  line-height: 1;
+  cursor: pointer;
+
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.1s ease;
+}
+
+.lang-select:hover:not(:disabled) {
+  background-color: var(--select-bg-hover);
+}
+
+.lang-select:focus-visible {
+  outline: none;
+  border-color: var(--select-border-focus);
+  box-shadow: 0 0 0 3px rgba(138, 132, 226, 0.22);
+}
+
+.lang-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Custom dropdown arrow */
+.lang-select {
+  background-image:
+    linear-gradient(45deg, transparent 50%, rgba(229, 231, 235, 0.85) 50%),
+    linear-gradient(135deg, rgba(229, 231, 235, 0.85) 50%, transparent 50%),
+    linear-gradient(to right, transparent, transparent);
+  background-position:
+    calc(100% - 18px) 50%,
+    calc(100% - 12px) 50%,
+    0 0;
+  background-size:
+    6px 6px,
+    6px 6px,
+    100% 100%;
+  background-repeat: no-repeat;
+}
+
+/* Dropdown option styling (best-effort; browser-controlled) */
+.lang-select option {
+  background: #020617;
+  color: var(--ink);
+}
+
+/* -----------------------------
+   TTS speaker toggle
+   Used by: <button id="tts-toggle">
+   OFF state: class "tts-off"
+------------------------------ */
+#tts-toggle {
+  position: relative; /* needed for the slash overlay */
+}
+
+#tts-toggle.tts-off::after {
+  content: "";
+  position: absolute;
+  width: 28px;
+  height: 2px;
+  background: rgba(239, 68, 68, 0.95); /* red */
+  transform: rotate(-45deg);
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px rgba(2, 6, 23, 0.35); /* subtle contrast */
+}
+
+#tts-toggle.tts-off .material-symbols-outlined {
+  color: rgba(248, 113, 113, 0.95);
+}
+
+/* note */
+.note {
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-top: 12px;
+  text-align: center;
+}
+
+/* modal */
+.consent-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 1000;
+}
+
+.modal-content {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  width: min(440px, 90%);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.modal-actions button {
+  min-width: 80px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: none;
+  font-weight: 600;
+  color: #fff;
+}
+
+.modal-actions button:first-child {
+  background-color: #475569;
+}
+
+.modal-actions button:first-child:hover {
+  background-color: #3f4c6b;
+}
+
+.modal-actions button.primary {
+  background-color: var(--accent);
+}
+
+.modal-actions button.primary:hover {
+  background-color: var(--accent-hover);
+}
+
+/* visual feedback for next action */
+.control-highlight {
+  filter: brightness(1.15);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.25);
+  transform: translateY(-1px);
+}
+
+.control-highlight:disabled {
+  filter: none;
+  box-shadow: none;
+  transform: none;
+}
+
+/* Small help tooltip under the ? button */
+.help-tooltip {
+  position: absolute;
+  top: 120%;
+  right: 0;
+  width: 260px;
+  max-width: 80vw;
+  background: #020617;
+  border-radius: 0.75rem;
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  box-shadow: 0 18px 45px rgba(15, 23, 42, 0.7);
+  z-index: 40;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+
+/* show tooltip on hover / focus */
+#help-wrapper:hover .help-tooltip,
+#help-wrapper:focus-within .help-tooltip {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+/* Selected history session highlight */
+.history-item-selected {
+  background: rgba(148, 163, 184, 0.22); /* a bit brighter than bg-white/5 */
+  box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.6);
+}

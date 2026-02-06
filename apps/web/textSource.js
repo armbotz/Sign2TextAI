@@ -1,25 +1,27 @@
-// textSource.js
-
-// Simple Web Speech API wrapper used by app.js
+// text source
 export function createTextSource(options = {}) {
   const { lang = 'en-US', onLine, onStatus } = options;
-  const SpeechRec =
-    window.SpeechRecognition || window.webkitSpeechRecognition || null;
-
-  let recognition = null;
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition;
   let running = false;
-  let paused = false;
-  let fallbackTimer = null;
+  let paused  = false;
+  let fallbackTimer;
 
-  const emitLine = (text) => onLine && onLine(text);
-  const emitStatus = (s) => onStatus && onStatus(s);
+  // emit line
+  function emitLine(text) {
+    onLine?.(text);
+  }
+  // emit status
+  function emitStatus(status) {
+    onStatus?.(status);
+  }
 
+  // setup recognition
   function setup() {
-    if (!SpeechRec) return;
     recognition = new SpeechRec();
     recognition.lang = lang;
     recognition.continuous = true;
-    recognition.interimResults = false; // keep only final lines
+    recognition.interimResults = false;
     recognition.maxAlternatives = 1;
 
     recognition.onresult = (evt) => {
@@ -31,29 +33,23 @@ export function createTextSource(options = {}) {
         }
       }
     };
-
     recognition.onstart = () => emitStatus('listening');
-    recognition.onspeechstart = () => emitStatus('speaking');
-    recognition.onspeechend = () => emitStatus('listening');
-
     recognition.onerror = (e) => {
       console.error('Speech recognition error:', e);
       emitStatus('error');
     };
-
     recognition.onend = () => {
-      // Chrome fires onend often; auto-restart if running & not paused
       if (running && !paused) {
         try { recognition.start(); } catch {}
       }
     };
   }
 
+  // start
   function start() {
     if (running) return;
     running = true;
-    paused = false;
-
+    paused  = false;
     if (SpeechRec) {
       if (!recognition) setup();
       try {
@@ -61,33 +57,35 @@ export function createTextSource(options = {}) {
         emitStatus('listening');
       } catch (e) {
         console.warn('Speech recognition start failed:', e);
-        emitStatus('error');
       }
     } else {
-      // Fallback demo text (for browsers without Web Speech API)
       const demo = [
         'Demo mode: Web Speech API not supported.',
-        'Sample line appears every few seconds.',
-        'Use Chrome/Edge desktop for live speech captions.',
+        'Captions will display sample lines every few seconds.',
+        'Try using Chrome or Edge on a desktop to see live speech captions.',
       ];
-      let i = 0;
-      fallbackTimer = setInterval(() => emitLine(demo[i++ % demo.length]), 2000);
+      let idx = 0;
+      fallbackTimer = setInterval(() => {
+        emitLine(demo[idx % demo.length]);
+        idx++;
+      }, 2000);
       emitStatus('demo');
     }
   }
 
+  // pause
   function pause() {
     if (!running || paused) return;
     paused = true;
     if (SpeechRec) {
-      try { recognition.stop(); } catch {}
-      emitStatus('paused');
+      try { recognition.stop(); emitStatus('paused'); } catch {}
     } else {
-      if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
-      emitStatus('paused');
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
     }
   }
 
+  // resume
   function resume() {
     if (!running || !paused) return;
     paused = false;
@@ -96,25 +94,28 @@ export function createTextSource(options = {}) {
     } else {
       const demo = [
         'Demo mode: Web Speech API not supported.',
-        'Sample line appears every few seconds.',
-        'Use Chrome/Edge desktop for live speech captions.',
+        'Captions will display sample lines every few seconds.',
+        'Try using Chrome or Edge on a desktop to see live speech captions.',
       ];
-      let i = 0;
-      fallbackTimer = setInterval(() => emitLine(demo[i++ % demo.length]), 2000);
+      let idx = 0;
+      fallbackTimer = setInterval(() => {
+        emitLine(demo[idx % demo.length]);
+        idx++;
+      }, 2000);
       emitStatus('demo');
     }
   }
 
+  // stop
   function stop() {
     if (!running) return;
     running = false;
-    paused = false;
+    paused  = false;
     if (SpeechRec) {
-      try { recognition.stop(); } catch {}
-      emitStatus('stopped');
+      try { recognition.stop(); emitStatus('stopped'); } catch {}
     } else {
-      if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
-      emitStatus('stopped');
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
     }
   }
 

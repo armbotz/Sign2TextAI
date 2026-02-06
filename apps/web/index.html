@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASL Caption Web App</title>
+
+  <!-- IMPORTANT: keep frontend + backend host consistent (use 127.0.0.1 everywhere) -->
+  <meta name="backend-base" content="http://127.0.0.1:8000" />
+
+  <!-- Tailwind / fonts from Stitch -->
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200"
+    rel="stylesheet" />
+
+  <!-- Your existing styles (for captions.js etc.) -->
+  <link rel="stylesheet" href="style.css" />
+
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            primary: "#8A84E2",
+            "background-light": "#f6f6f8",
+            "background-dark": "#101022",
+          },
+          fontFamily: {
+            display: ["Manrope", "sans-serif"],
+          },
+          borderRadius: {
+            "DEFAULT": "1rem",
+            "lg": "1.5rem",
+            "xl": "2rem",
+            "full": "9999px",
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    .material-symbols-outlined {
+      font-variation-settings:
+        'FILL' 0,
+        'wght' 400,
+        'GRAD' 0,
+        'opsz' 24;
+    }
+
+    .glass-card {
+      background-color: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    /* TTS button slash state */
+    #tts-toggle.tts-off::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 26px;
+      height: 2px;
+      background: rgba(239, 68, 68, 0.95);
+      transform: translate(-50%, -50%) rotate(-45deg);
+      border-radius: 999px;
+      pointer-events: none;
+    }
+  </style>
+</head>
+
+<body class="font-display" data-backend-base="http://127.0.0.1:8000">
+  <div
+    class="relative flex min-h-screen w-full flex-col bg-gradient-to-br from-[#0A1931] to-[#1B2A49] overflow-x-hidden">
+    <div class="layout-container flex h-full grow flex-col">
+      <div class="px-4 md:px-10 lg:px-20 xl:px-40 flex flex-1 justify-center py-5">
+        <div class="layout-content-container flex flex-col w-full max-w-7xl flex-1">
+
+          <!-- HEADER -->
+          <header
+            class="flex flex-wrap items-center justify-between gap-4 whitespace-nowrap border-b border-solid border-white/10 px-6 py-4">
+            <div class="flex items-center gap-4 text-white">
+              <div class="size-6 text-primary">
+                <svg fill="none" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+                  <path
+                    d="M4 42.4379C4 42.4379 14.0962 36.0744 24 41.1692C35.0664 46.8624 44 42.2078 44 42.2078L44 7.01134C44 7.01134 35.068 11.6577 24.0031 5.96913C14.0971 0.876274 4 7.27094 4 7.27094L4 42.4379Z"
+                    fill="currentColor"></path>
+                </svg>
+              </div>
+              <h2 class="text-white text-xl font-bold leading-tight tracking-[-0.015em]">
+                ASL Caption
+              </h2>
+            </div>
+
+            <div class="flex items-center gap-4">
+              <div
+                class="flex h-10 shrink-0 items-center justify-center gap-x-2 rounded-full bg-primary/20 px-4 ring-1 ring-primary">
+                <p id="auth-pill-text" class="text-primary text-sm font-medium leading-normal">
+                  Live Captioning
+                </p>
+              </div>
+
+              <!-- Speaker toggle -->
+              <button id="tts-toggle"
+                class="relative flex h-10 w-10 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-white/5 text-slate-300 hover:bg-white/10 transition-colors glass-card"
+                aria-label="Toggle speech output" aria-pressed="true" title="Sound on">
+                <span class="material-symbols-outlined text-xl">volume_up</span>
+              </button>
+
+              <!-- MODE SWITCH -->
+              <div id="mode-switch" class="mode-switch flex h-10 items-center rounded-full bg-white/5 p-1 glass-card">
+                <button id="mode-asl"
+                  class="mode-segment flex h-full items-center justify-center rounded-full px-4 text-sm font-medium text-slate-300 hover:bg-white/10 transition-colors"
+                  aria-pressed="false" aria-label="ASL mode">
+                  ASL
+                </button>
+                <button id="mode-speech"
+                  class="mode-segment active flex h-full items-center justify-center rounded-full px-4 text-sm font-medium text-slate-300 hover:bg-white/10 transition-colors"
+                  aria-pressed="true" aria-label="Voice mode">
+                  Voice
+                </button>
+              </div>
+
+              <!-- Help button + tooltip -->
+              <div id="help-wrapper" class="relative">
+                <button id="help-button"
+                  class="flex h-10 w-10 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-white/5 text-slate-300 hover:bg-white/10 transition-colors glass-card"
+                  aria-label="Quick help">
+                  <span class="material-symbols-outlined text-xl">help</span>
+                </button>
+
+                <div id="help-tooltip" class="help-tooltip text-xs leading-snug">
+                  <p class="font-semibold mb-1 text-slate-100">Quick guide</p>
+                  <ul class="space-y-0.5 text-slate-300">
+                    <li><strong>ASL / Voice</strong> – pick sign or voice mode.</li>
+                    <li><strong>Start</strong> – begin live captions.</li>
+                    <li><strong>Pause</strong> – pause, keep session.</li>
+                    <li><strong>Resume</strong> – continue after pause.</li>
+                    <li><strong>Stop</strong> – end capture.</li>
+                    <li><strong>Caption size</strong> – change text size.</li>
+                    <li><strong>🗑</strong> – clear current captions.</li>
+                    <li><strong>⬇</strong> – download transcript.</li>
+                    <li><strong>🔊</strong> – toggle voice output (translation only).</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Profile button + dropdown -->
+              <div id="profile-wrapper" class="relative">
+                <button id="profile-button"
+                  class="flex h-10 w-10 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-white/5 text-slate-300 hover:bg-white/10 transition-colors glass-card"
+                  aria-label="Profile" aria-haspopup="menu" aria-expanded="false" title="Account">
+                  <!-- NEW: profile avatar (shown when signed in) -->
+                  <img id="profile-avatar" alt="Account"
+                    class="hidden h-full w-full object-cover"
+                    referrerpolicy="no-referrer"
+                    src="" />
+                  <!-- fallback icon -->
+                  <span id="profile-icon" class="material-symbols-outlined text-xl">person</span>
+                </button>
+
+                <div id="auth-menu"
+                  class="hidden absolute right-0 top-12 z-30 w-72 rounded-xl bg-[#020617] border border-white/10 shadow-lg overflow-hidden">
+                  <!-- Signed out view -->
+                  <div id="auth-signed-out" class="p-4">
+                    <p class="text-slate-200 text-sm font-semibold">Account</p>
+                    <p class="text-slate-400 text-xs mt-1">
+                      Sign in to use Voice captions and translation.
+                    </p>
+
+                    <button id="auth-login-btn"
+                      class="mt-3 w-full flex items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 transition-colors">
+                      <span class="material-symbols-outlined text-base">login</span>
+                      Continue with Google
+                    </button>
+
+                    <p class="text-slate-500 text-[11px] mt-3 leading-snug">
+                      First time signing in automatically creates your account.
+                    </p>
+                  </div>
+
+                  <!-- Signed in view -->
+                  <div id="auth-signed-in" class="hidden p-4">
+                    <div class="flex items-center gap-3">
+                      <img id="auth-avatar" alt="Profile"
+                        class="h-10 w-10 rounded-full border border-white/10 object-cover bg-white/5"
+                        referrerpolicy="no-referrer"
+                        src="" />
+                      <div class="min-w-0">
+                        <p id="auth-name" class="text-slate-200 text-sm font-semibold truncate">Signed in</p>
+                        <p id="auth-email" class="text-slate-400 text-xs truncate">—</p>
+                      </div>
+                    </div>
+
+                    <div class="mt-3 flex items-center gap-2">
+                      <span class="material-symbols-outlined text-green-400 text-base">check_circle</span>
+                      <p class="text-slate-300 text-xs">You’re signed in.</p>
+                    </div>
+
+                    <button id="auth-logout-btn"
+                      class="mt-4 w-full flex items-center justify-center gap-2 rounded-full bg-white/5 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 transition-colors">
+                      <span class="material-symbols-outlined text-base">logout</span>
+                      Logout
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+          </header>
+
+          <!-- MAIN -->
+          <main class="flex-grow grid grid-cols-1 lg:grid-cols-2 gap-8 py-8 px-6">
+            <!-- LEFT -->
+            <div class="flex flex-col gap-8">
+
+              <!-- VIDEO CARD -->
+              <div class="flex flex-col gap-4">
+                <div class="glass-card rounded-lg p-2">
+                  <div class="relative flex items-center justify-center bg-black aspect-video rounded-lg overflow-hidden">
+                    <video id="video" playsinline autoplay muted
+                      class="absolute inset-0 w-full h-full object-cover rounded-lg"></video>
+                    <div class="absolute inset-0 bg-black/10"></div>
+                  </div>
+                </div>
+
+                <!-- STATUS TEXT -->
+                <div class="flex items-center gap-2 px-2">
+                  <span class="material-symbols-outlined text-green-400 text-base animate-pulse">fiber_manual_record</span>
+                  <p id="ui-status-text" class="text-slate-300 text-sm font-normal leading-normal">
+                    Ready • Press Start to begin
+                  </p>
+                </div>
+
+                <!-- Auth required banner -->
+                <div id="auth-required-banner"
+                  class="hidden mx-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3">
+                  <div class="flex items-start gap-3">
+                    <span class="material-symbols-outlined text-red-300 text-xl">lock</span>
+                    <div class="min-w-0">
+                      <p class="text-red-200 text-sm font-semibold">Sign in required</p>
+                      <p class="text-red-200/80 text-xs mt-0.5">
+                        Please sign in with Google to start Voice captions / translation.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- LANGUAGE SELECTION -->
+                <div id="language-row" class="flex flex-wrap items-center gap-4 px-2 pt-1">
+                  <div class="flex items-center gap-2">
+                    <span class="material-symbols-outlined text-slate-300 text-base">language</span>
+                    <span class="text-slate-300 text-sm">From</span>
+                    <select id="lang-from"
+                      class="lang-select w-36 rounded-full bg-white/5 text-slate-200 text-sm px-3 py-2 border border-white/10 focus:outline-none focus:ring-2 focus:ring-primary/60">
+                      <option value="asl" disabled>ASL</option>
+                      <option value="en" selected>English</option>
+                      <option value="es">Spanish</option>
+                      <option value="ar">Arabic</option>
+                      <option value="hy">Armenian</option>
+                    </select>
+                  </div>
+
+                  <span class="text-slate-400 text-sm px-1">→</span>
+
+                  <div class="flex items-center gap-2">
+                    <span class="text-slate-300 text-sm">To</span>
+                    <select id="lang-to"
+                      class="lang-select w-36 rounded-full bg-white/5 text-slate-200 text-sm px-3 py-2 border border-white/10 focus:outline-none focus:ring-2 focus:ring-primary/60">
+                      <option value="en" selected>English</option>
+                      <option value="es">Spanish</option>
+                      <option value="ar">Arabic</option>
+                      <option value="hy">Armenian</option>
+                    </select>
+                  </div>
+
+                  <span id="lang-mode-hint" class="text-slate-400 text-xs hidden">
+                    ASL mode is fixed: ASL → English
+                  </span>
+                </div>
+
+                <!-- CONTROL BUTTONS -->
+                <div class="flex flex-wrap items-center gap-2 px-2 pt-2">
+                  <button id="start"
+                    class="primary flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 transition-colors"
+                    aria-label="Start">
+                    <span class="material-symbols-outlined text-base">play_arrow</span>
+                    Start
+                  </button>
+                  <button id="pause"
+                    class="flex items-center gap-2 rounded-full bg-white/5 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 transition-colors"
+                    aria-label="Pause">
+                    <span class="material-symbols-outlined text-base">pause</span>
+                    Pause
+                  </button>
+                  <button id="resume"
+                    class="flex items-center gap-2 rounded-full bg-white/5 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 transition-colors"
+                    aria-label="Resume">
+                    <span class="material-symbols-outlined text-base">play_circle</span>
+                    Resume
+                  </button>
+                  <button id="stop"
+                    class="danger flex items-center gap-2 rounded-full bg-red-500/80 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 transition-colors"
+                    aria-label="Stop">
+                    <span class="material-symbols-outlined text-base">stop</span>
+                    Stop
+                  </button>
+                </div>
+
+                <!-- CAPTION SIZE SLIDER -->
+                <div class="flex flex-wrap items-center gap-3 px-2 pb-2 pt-1">
+                  <label for="captionSize" class="text-slate-300 text-sm">
+                    Caption size
+                  </label>
+                  <input type="range" id="captionSize" min="8" max="32" step="2" class="w-40 accent-primary" />
+                  <span id="captionSizeLabel" class="text-slate-300 text-sm">
+                    16pt
+                  </span>
+                </div>
+              </div>
+
+              <!-- HISTORY CARD -->
+              <div class="relative flex flex-col glass-card rounded-lg h-64">
+                <div class="flex items-center justify-between border-b border-white/10 px-6 py-4">
+                  <h3 class="text-white font-semibold text-lg">History</h3>
+                  <button id="history-menu-button"
+                    class="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white transition-colors"
+                    aria-label="History options">
+                    <span class="material-symbols-outlined text-xl">more_horiz</span>
+                  </button>
+
+                  <div id="history-menu"
+                    class="hidden absolute right-4 top-12 z-20 rounded-lg bg-[#020617] border border-white/10 shadow-lg px-2 py-1">
+                    <button id="history-clear-all"
+                      class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 hover:text-red-300">
+                      <span class="material-symbols-outlined text-sm text-red-400">delete</span>
+                      Clear all history
+                    </button>
+                  </div>
+                </div>
+
+                <div class="flex-grow overflow-y-auto px-6 py-3">
+                  <div id="history-list" class="space-y-3"></div>
+                  <p id="history-empty" class="text-slate-500 text-sm mt-2">
+                    Previous sessions will appear here after you stop a caption.
+                  </p>
+                </div>
+
+                <template id="history-item-template">
+                  <div class="history-item flex items-start justify-between rounded-xl bg-white/5 px-3 py-2">
+                    <div class="mr-2 min-w-0">
+                      <p class="history-snippet text-slate-200 text-sm truncate"></p>
+                      <p class="history-meta text-slate-500 text-xs mt-0.5"></p>
+                    </div>
+                    <div class="relative flex-shrink-0">
+                      <button
+                        class="history-item-menu-button flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white transition-colors"
+                        aria-label="Session options">
+                        <span class="material-symbols-outlined text-lg">more_horiz</span>
+                      </button>
+                      <div
+                        class="history-item-menu hidden absolute right-0 top-8 z-20 rounded-lg bg-[#020617] border border-white/10 shadow-lg">
+                        <button
+                          class="history-item-delete flex w-full items-center gap-2 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 hover:text-red-300">
+                          <span class="material-symbols-outlined text-sm text-red-400">delete</span>
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- RIGHT: LIVE CAPTIONS -->
+            <div class="flex flex-col glass-card rounded-lg">
+              <div class="flex flex-col h-full p-6">
+                <div id="captions"
+                  class="captions-container flex-grow overflow-y-auto pr-2 text-slate-200 text-lg leading-relaxed">
+                </div>
+
+                <div class="flex-shrink-0 mt-6 pt-6 border-t border-white/10">
+                  <div class="flex items-center justify-end gap-2">
+                    <button id="clear"
+                      class="flex h-10 w-10 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
+                      aria-label="Clear captions">
+                      <span class="material-symbols-outlined text-xl">delete</span>
+                    </button>
+                    <button id="save"
+                      class="save flex h-10 w-10 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
+                      aria-label="Save transcript">
+                      <span class="material-symbols-outlined text-xl">download</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONSENT MODAL -->
+  <div id="consent-modal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-50"
+    style="display: none;">
+    <div class="glass-card rounded-lg bg-[#101022] px-6 py-5 max-w-md w-full mx-4">
+      <h2 class="text-white text-xl font-semibold mb-3">
+        Permission Required
+      </h2>
+      <p class="text-slate-300 text-sm mb-5">
+        To provide live captions, we need to access your camera and/or microphone.
+        In Voice mode, audio is streamed to our server and processed by Google Speech-to-Text (and optionally translated /
+        spoken).
+        We do not store recordings.
+      </p>
+      <div class="flex justify-end gap-3">
+        <button id="consent-decline"
+          class="px-4 py-2 rounded-full bg-white/5 text-slate-200 text-sm font-medium hover:bg-white/10 transition-colors">
+          Decline
+        </button>
+        <button id="consent-accept"
+          class="primary px-4 py-2 rounded-full bg-primary text-white text-sm font-medium hover:bg-primary/90 transition-colors">
+          Accept
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimal auth wiring -->
+  <script type="module">
+    const meta = document.querySelector('meta[name="backend-base"]');
+    const BACKEND = (meta?.content || document.body.dataset.backendBase || "http://127.0.0.1:8000").replace(/\/$/, "");
+    window.APP_CONFIG = { BACKEND };
+
+    const qs = (id) => document.getElementById(id);
+
+    const authMenu = qs("auth-menu");
+    const profileBtn = qs("profile-button");
+
+    const signedOut = qs("auth-signed-out");
+    const signedIn = qs("auth-signed-in");
+    const loginBtn = qs("auth-login-btn");
+    const logoutBtn = qs("auth-logout-btn");
+
+    const banner = qs("auth-required-banner");
+    const pill = qs("auth-pill-text");
+    const avatar = qs("auth-avatar");
+    const nameEl = qs("auth-name");
+    const emailEl = qs("auth-email");
+
+    // NEW: profile avatar on the header button
+    const headerAvatar = qs("profile-avatar");
+    const headerIcon = qs("profile-icon");
+
+    function setHeaderAvatar(user) {
+      const pic = (user && user.picture) ? String(user.picture) : "";
+      if (headerAvatar) {
+        if (pic) {
+          headerAvatar.src = pic;
+          headerAvatar.classList.remove("hidden");
+        } else {
+          headerAvatar.src = "";
+          headerAvatar.classList.add("hidden");
+        }
+      }
+      if (headerIcon) {
+        headerIcon.classList.toggle("hidden", !!pic);
+      }
+    }
+
+    function setAuthedUI(user) {
+      const isAuthed = !!user;
+
+      if (signedOut) signedOut.classList.toggle("hidden", isAuthed);
+      if (signedIn) signedIn.classList.toggle("hidden", !isAuthed);
+
+      if (pill) pill.textContent = isAuthed ? "Signed in" : "Live Captioning";
+
+      if (banner) banner.classList.add("hidden");
+
+      if (isAuthed) {
+        if (avatar) avatar.src = user.picture || "";
+        if (nameEl) nameEl.textContent = user.name || "Signed in";
+        if (emailEl) emailEl.textContent = user.email || "—";
+      } else {
+        if (avatar) avatar.src = "";
+        if (nameEl) nameEl.textContent = "Signed out";
+        if (emailEl) emailEl.textContent = "—";
+      }
+
+      setHeaderAvatar(user);
+
+      window.__AUTH_USER__ = user || null;
+      window.dispatchEvent(new CustomEvent("auth:changed", { detail: { user: user || null } }));
+    }
+
+    async function fetchMe() {
+      try {
+        const res = await fetch(`${BACKEND}/auth/me`, { credentials: "include" });
+        if (!res.ok) return setAuthedUI(null);
+        const user = await res.json();
+        setAuthedUI(user);
+      } catch {
+        setAuthedUI(null);
+      }
+    }
+
+    function closeMenu() {
+      if (!authMenu) return;
+      authMenu.classList.add("hidden");
+      if (profileBtn) profileBtn.setAttribute("aria-expanded", "false");
+    }
+
+    function toggleMenu() {
+      if (!authMenu) return;
+      authMenu.classList.toggle("hidden");
+      if (profileBtn) profileBtn.setAttribute("aria-expanded", authMenu.classList.contains("hidden") ? "false" : "true");
+    }
+
+    if (profileBtn) {
+      profileBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleMenu();
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!authMenu) return;
+      const wrap = document.getElementById("profile-wrapper");
+      if (wrap && !wrap.contains(e.target)) closeMenu();
+    });
+
+    if (loginBtn) {
+      loginBtn.addEventListener("click", () => {
+        const next = encodeURIComponent(window.location.origin);
+        window.location.href = `${BACKEND}/auth/login?next=${next}`;
+      });
+    }
+
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", async () => {
+        try {
+          await fetch(`${BACKEND}/auth/logout`, { method: "POST", credentials: "include" });
+        } catch { }
+        closeMenu();
+        await fetchMe();
+      });
+    }
+
+    await fetchMe();
+
+    window.AUTH = {
+      backend: BACKEND,
+      refresh: fetchMe,
+      showRequiredBanner: () => banner && banner.classList.remove("hidden"),
+      hideRequiredBanner: () => banner && banner.classList.add("hidden"),
+    };
+  </script>
+
+  <script type="module" src="app.js"></script>
+</body>
+
+</html>

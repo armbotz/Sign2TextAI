@@ -1,0 +1,1159 @@
+import { stopStream } from './camera.js';
+import { initCaptions } from './captions.js';
+import { createGoogleSttSource } from './googleSttSource.js';
+
+document.addEventListener('DOMContentLoaded', () => {
+  const videoEl = document.getElementById('video');
+  const captionsEl = document.getElementById('captions');
+
+  const startBtn = document.getElementById('start');
+  const pauseBtn = document.getElementById('pause');
+  const resumeBtn = document.getElementById('resume');
+  const stopBtn = document.getElementById('stop');
+  const clearBtn = document.getElementById('clear');
+  const saveBtn = document.getElementById('save');
+
+  const modeAslBtn = document.getElementById('mode-asl');
+  const modeSpeechBtn = document.getElementById('mode-speech');
+
+  const sizeSlider = document.getElementById('captionSize');
+  const sizeLabel = document.getElementById('captionSizeLabel');
+
+  const modal = document.getElementById('consent-modal');
+  const acceptBtn = document.getElementById('consent-accept');
+  const declineBtn = document.getElementById('consent-decline');
+
+  const uiStatusText = document.getElementById('ui-status-text');
+
+  const historyListEl = document.getElementById('history-list');
+  const historyEmptyEl = document.getElementById('history-empty');
+  const historyMenuButton = document.getElementById('history-menu-button');
+  const historyMenu = document.getElementById('history-menu');
+  const historyClearAllBtn = document.getElementById('history-clear-all');
+  const historyItemTemplate = document.getElementById('history-item-template');
+
+  const authRequiredBanner = document.getElementById('auth-required-banner');
+
+  // ---- helpers ----
+  const pickEl = (...ids) => {
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) return el;
+    }
+    return null;
+  };
+
+  // Prevent “pointerup + click” from toggling twice (used for TTS only)
+  function wireTap(el, fn) {
+    if (!el) return;
+    let last = 0;
+    const handler = (e) => {
+      const now = Date.now();
+      if (now - last < 350) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        return;
+      }
+      last = now;
+      fn(e);
+    };
+    el.addEventListener('pointerup', handler);
+    el.addEventListener('click', handler);
+  }
+
+  // ---- Language selection ----
+  const langFromSel = pickEl('lang-from', 'language-from', 'langFrom', 'fromLang');
+  const langToSel = pickEl('lang-to', 'language-to', 'langTo', 'toLang');
+
+  // ---- Speaker toggle button ----
+  const ttsToggleBtn = pickEl('tts-toggle', 'speaker-toggle', 'ttsToggle', 'speakerToggle');
+
+  const VOICE_LANGS = [
+    { key: 'en', label: 'English', stt: 'en-US' },
+    { key: 'es', label: 'Spanish', stt: 'es-ES' },
+    { key: 'ar', label: 'Arabic', stt: 'ar-SA' },
+    { key: 'hy', label: 'Armenian', stt: 'hy-AM' },
+  ];
+  const VOICE_LANG_KEYS = new Set(VOICE_LANGS.map(l => l.key));
+
+  const captions = initCaptions(captionsEl);
+
+  const appState = {
+    mode: 'speech',
+    running: false,
+    paused: false,
+    micStream: null,
+    camStream: null,
+    abort: null,
+    busy: false,
+    speechSource: null,
+    sessionStartedAt: null,
+    voiceFromLang: 'en',
+    voiceToLang: 'en',
+  };
+
+  let dirty = false;
+
+  // -----------------------------
+  // Auth state (UI is handled by index.html)
+  // -----------------------------
+  const authState = {
+    checked: true,
+    user: window.__AUTH_USER__ || null, // index.html sets this
+    lastToastAt: 0,
+  };
+
+  function isAuthed() {
+    return !!authState.user;
+  }
+
+  function syncAuthFromWindow() {
+    authState.user = window.__AUTH_USER__ || null;
+  }
+
+  window.addEventListener('auth:changed', (ev) => {
+    authState.user = ev?.detail?.user || null;
+    onAuthScopeMaybeChanged();
+    updateModeUI();
+    setStatusForState();
+  });
+
+  function setAuthRequiredBanner(show) {
+    if (window.AUTH?.showRequiredBanner && window.AUTH?.hideRequiredBanner) {
+      show ? window.AUTH.showRequiredBanner() : window.AUTH.hideRequiredBanner();
+      return;
+    }
+    if (!authRequiredBanner) return;
+    authRequiredBanner.classList.toggle('hidden', !show);
+  }
+
+  function showAuthToast(msg, ms = 2500) {
+    const now = Date.now();
+    if (now - authState.lastToastAt < 400) return;
+    authState.lastToastAt = now;
+
+    if (uiStatusText && msg) {
+      uiStatusText.textContent = msg;
+      setTimeout(() => {
+        if (uiStatusText.textContent === msg) setStatusForState();
+      }, ms);
+    } else {
+      captions.setStatus(msg);
+      setTimeout(() => setStatusForState(), ms);
+    }
+  }
+
+  function authLoginRedirect() {
+    const backend =
+      window.AUTH?.backend ||
+      window.APP_CONFIG?.BACKEND ||
+      document.querySelector('meta[name="backend-base"]')?.content ||
+      'http://127.0.0.1:8000';
+
+    const next = encodeURIComponent(window.location.origin);
+    window.location.href = `${String(backend).replace(/\/$/, '')}/auth/login?next=${next}`;
+  }
+
+  async function ensureAuthForVoiceOrPrompt() {
+    syncAuthFromWindow();
+
+    if (appState.mode !== 'speech') return true;
+    if (isAuthed()) return true;
+
+    // try a refresh via index.html helper (if available)
+    try {
+      if (window.AUTH?.refresh) await window.AUTH.refresh();
+    } catch { }
+
+    syncAuthFromWindow();
+    if (isAuthed()) return true;
+
+    setAuthRequiredBanner(true);
+    showAuthToast('Please sign in with Google to start Voice.');
+    return false;
+  }
+
+  // -----------------------------
+  // Per-user localStorage keys
+  // -----------------------------
+  const KEY_BASE = {
+    HISTORY: 'aslHistorySessions',
+    TTS: 'ttsEnabled',
+    LANG_FROM: 'voiceFromLang',
+    LANG_TO: 'voiceToLang',
+    CAPTION_SIZE: 'captionSize',
+  };
+
+  function userScope() {
+    const sub = authState.user?.sub || window.__AUTH_USER__?.sub;
+    return sub ? String(sub) : 'anon';
+  }
+
+  function scopedKey(base) {
+    return `${base}:${userScope()}`;
+  }
+
+  function migrateIfMissing(oldKey, newKey) {
+    try {
+      const hasNew = localStorage.getItem(newKey);
+      if (hasNew != null) return;
+      const old = localStorage.getItem(oldKey);
+      if (old == null) return;
+      localStorage.setItem(newKey, old);
+    } catch {}
+  }
+
+  function onAuthScopeMaybeChanged() {
+    const scope = userScope();
+    if (scope !== 'anon') {
+      migrateIfMissing(KEY_BASE.HISTORY, scopedKey(KEY_BASE.HISTORY));
+      migrateIfMissing(KEY_BASE.TTS, scopedKey(KEY_BASE.TTS));
+      migrateIfMissing(KEY_BASE.LANG_FROM, scopedKey(KEY_BASE.LANG_FROM));
+      migrateIfMissing(KEY_BASE.LANG_TO, scopedKey(KEY_BASE.LANG_TO));
+      migrateIfMissing(KEY_BASE.CAPTION_SIZE, scopedKey(KEY_BASE.CAPTION_SIZE));
+    }
+
+    loadSavedVoiceLangs();
+    applyCaptionSizeFromStorage();
+    setTtsEnabled(loadTtsEnabled(), false);
+    updateTtsButtonUI();
+
+    renderHistory(loadHistory());
+  }
+
+  function langLabel(key) {
+    if (key === 'asl') return 'ASL';
+    const found = VOICE_LANGS.find(l => l.key === key);
+    return found ? found.label : String(key || '');
+  }
+
+  function sttCodeForVoiceLang(key) {
+    const found = VOICE_LANGS.find(l => l.key === key);
+    return found?.stt || 'en-US';
+  }
+
+  // -----------------------------
+  // Backend endpoints
+  // -----------------------------
+  const meta = document.querySelector('meta[name="backend-base"]');
+  const BACKEND_HTTP_BASE = (window.APP_CONFIG?.BACKEND || meta?.content || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+
+  const BACKEND_WS_URL = (() => {
+    try {
+      const u = new URL(BACKEND_HTTP_BASE);
+      const wsOrigin = u.origin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+      return `${wsOrigin}/ws/stt`;
+    } catch {
+      const base = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+      return `${base.replace(/\/+$/, '')}/ws/stt`;
+    }
+  })();
+
+  const TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
+  const TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
+  const HEALTH_URL = `${BACKEND_HTTP_BASE}/health`;
+
+  // ---- HISTORY ----
+  let selectedHistoryId = null;
+  let lastHistoryFingerprint = '';
+
+  function loadHistory() {
+    try { return JSON.parse(localStorage.getItem(scopedKey(KEY_BASE.HISTORY)) || '[]'); }
+    catch { return []; }
+  }
+
+  function saveHistory(list) {
+    try { localStorage.setItem(scopedKey(KEY_BASE.HISTORY), JSON.stringify(list)); }
+    catch { }
+  }
+
+  function formatTimestamp(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+
+    const isToday = d.toDateString() === now.toDateString();
+    const yest = new Date();
+    yest.setDate(now.getDate() - 1);
+    const isYesterday = d.toDateString() === yest.toDateString();
+
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (isToday) return `Today, ${time}`;
+    if (isYesterday) return `Yesterday, ${time}`;
+    return `${d.toLocaleDateString()} ${time}`;
+  }
+
+  function closeAllHistoryItemMenus(except = null) {
+    document.querySelectorAll('.history-item-menu').forEach(menu => {
+      if (menu !== except) menu.classList.add('hidden');
+    });
+  }
+
+  function closeAllMenus(except = null) {
+    if (historyMenu && historyMenu !== except) historyMenu.classList.add('hidden');
+    closeAllHistoryItemMenus(except);
+  }
+
+  function viewHistoryEntry(item) {
+    if (!item || !item.text) return;
+
+    captions.clearAll();
+    const lines = item.text.split(/\r?\n/);
+    for (const line of lines) if (line.trim()) captions.appendLine(line);
+
+    dirty = false;
+    appState.running = false;
+    appState.paused = false;
+    setStatusForState();
+
+    selectedHistoryId = item.id;
+    renderHistory(loadHistory());
+  }
+
+  function renderHistory(list) {
+    if (!historyListEl || !historyEmptyEl || !historyItemTemplate) return;
+
+    const sessions = list || loadHistory();
+    historyListEl.innerHTML = '';
+
+    if (!sessions.length) {
+      historyEmptyEl.style.display = 'block';
+      return;
+    }
+    historyEmptyEl.style.display = 'none';
+
+    const tplRoot = historyItemTemplate.content.firstElementChild;
+    if (!tplRoot) return;
+
+    sessions.forEach((item) => {
+      const root = tplRoot.cloneNode(true);
+      root.dataset.id = String(item.id);
+
+      root.classList.remove('bg-white/5', 'bg-white/10', 'ring-1', 'ring-white/20');
+      if (item.id === selectedHistoryId) root.classList.add('bg-white/10', 'ring-1', 'ring-white/20');
+      else root.classList.add('bg-white/5');
+
+      const snippetEl = root.querySelector('.history-snippet');
+      const metaEl = root.querySelector('.history-meta');
+      const menuBtn = root.querySelector('.history-item-menu-button');
+      const menuEl = root.querySelector('.history-item-menu');
+      const deleteBtn = root.querySelector('.history-item-delete');
+
+      const firstLine = (item.text || '').split(/\r?\n/).find((l) => l.trim()) || '(empty session)';
+      const preview = firstLine.length > 80 ? firstLine.slice(0, 77) + '...' : firstLine;
+
+      if (snippetEl) snippetEl.textContent = preview;
+      if (metaEl) {
+        const modeLabel = item.mode === 'asl' ? 'ASL' : 'Voice';
+        metaEl.textContent = `${modeLabel} • ${formatTimestamp(item.startedAt)}`;
+      }
+
+      root.addEventListener('click', (e) => {
+        const target = e.target;
+        if (target instanceof Element &&
+          (target.closest('.history-item-menu-button') || target.closest('.history-item-menu'))) return;
+
+        selectedHistoryId = item.id;
+        viewHistoryEntry(item);
+        closeAllMenus();
+      });
+
+      if (menuBtn && menuEl) {
+        menuBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const isOpen = !menuEl.classList.contains('hidden');
+          closeAllMenus();
+          if (!isOpen) menuEl.classList.remove('hidden');
+        });
+      }
+
+      if (deleteBtn && menuEl) {
+        deleteBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const current = loadHistory();
+          const filtered = current.filter(sess => sess.id !== item.id);
+          saveHistory(filtered);
+
+          if (selectedHistoryId === item.id) {
+            selectedHistoryId = null;
+            captions.clearAll();
+          }
+
+          renderHistory(filtered);
+          closeAllMenus();
+        });
+      }
+
+      historyListEl.appendChild(root);
+    });
+
+    closeAllHistoryItemMenus();
+  }
+
+  function addHistoryEntry(text) {
+    const clean = (text || '').trim();
+    if (!clean) return;
+
+    const fp = `${appState.mode}|${appState.sessionStartedAt || ''}|${clean.length}|${clean.slice(0, 64)}`;
+    if (fp === lastHistoryFingerprint) return;
+    lastHistoryFingerprint = fp;
+
+    const list = loadHistory();
+    const entry = {
+      id: `${Date.now()}_${Math.random().toString(16).slice(2)}`,
+      mode: appState.mode,
+      startedAt: appState.sessionStartedAt || new Date().toISOString(),
+      text: clean,
+    };
+    list.unshift(entry);
+
+    const MAX_SESSIONS = 20;
+    if (list.length > MAX_SESSIONS) list.length = MAX_SESSIONS;
+
+    saveHistory(list);
+    renderHistory(list);
+  }
+
+  function playFeedback() {
+    try {
+      navigator.vibrate?.(150);
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(600, ctx.currentTime);
+      gain.gain.setValueAtTime(0.05, ctx.currentTime);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.15);
+      setTimeout(() => { try { ctx.close?.(); } catch {} }, 300);
+    } catch { }
+  }
+
+  // ---------------------------
+  // Language + translation logic
+  // ---------------------------
+  function loadSavedVoiceLangs() {
+    const savedFrom = (localStorage.getItem(scopedKey(KEY_BASE.LANG_FROM)) || '').trim();
+    const savedTo = (localStorage.getItem(scopedKey(KEY_BASE.LANG_TO)) || '').trim();
+
+    appState.voiceFromLang = VOICE_LANG_KEYS.has(savedFrom) ? savedFrom : 'en';
+    appState.voiceToLang = VOICE_LANG_KEYS.has(savedTo) ? savedTo : 'en';
+  }
+
+  function persistVoiceLangs() {
+    try {
+      localStorage.setItem(scopedKey(KEY_BASE.LANG_FROM), appState.voiceFromLang);
+      localStorage.setItem(scopedKey(KEY_BASE.LANG_TO), appState.voiceToLang);
+    } catch { }
+  }
+
+  function getEffectiveLangs() {
+    if (appState.mode === 'asl') return { from: 'asl', to: 'en' };
+    return { from: appState.voiceFromLang, to: appState.voiceToLang };
+  }
+
+  function updateLanguageUI() {
+    if (!langFromSel || !langToSel) return;
+
+    const { from, to } = getEffectiveLangs();
+    const lockNow = appState.running || appState.busy;
+
+    if (appState.mode === 'asl') {
+      langFromSel.disabled = true;
+      langToSel.disabled = true;
+      langFromSel.value = 'asl';
+      langToSel.value = 'en';
+    } else {
+      langFromSel.disabled = !!lockNow;
+      langToSel.disabled = !!lockNow;
+      langFromSel.value = from;
+      langToSel.value = to;
+    }
+  }
+
+  const _translateCache = new Map();
+  const MAX_TRANSLATE_CACHE = 300;
+  let _translateSeq = 0;
+
+  function shouldTranslate() {
+    if (appState.mode !== 'speech') return false;
+    const { from, to } = getEffectiveLangs();
+    return !!from && !!to && from !== to;
+  }
+
+  function cacheSetBounded(key, val) {
+    _translateCache.set(key, val);
+    if (_translateCache.size > MAX_TRANSLATE_CACHE) {
+      const firstKey = _translateCache.keys().next().value;
+      if (firstKey !== undefined) _translateCache.delete(firstKey);
+    }
+  }
+
+  async function translateViaBackend(text, fromKey, toKey) {
+    const clean = (text || '').trim();
+    if (!clean) return '';
+
+    const cacheKey = `${fromKey}|${toKey}|${clean}`;
+    if (_translateCache.has(cacheKey)) return _translateCache.get(cacheKey);
+
+    if (!appState.abort) appState.abort = new AbortController();
+
+    const res = await fetch(TRANSLATE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: appState.abort.signal,
+      credentials: 'include',
+      body: JSON.stringify({
+        text: clean,
+        from_lang: fromKey,
+        to_lang: toKey,
+        include_source: false,
+      }),
+    });
+
+    if (!res.ok) throw new Error(`translate ${res.status}`);
+
+    const data = await res.json();
+    const out = (data?.translatedText || '').trim() || clean;
+
+    cacheSetBounded(cacheKey, out);
+    return out;
+  }
+
+  async function backendHealthCheck(timeoutMs = 1800) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(HEALTH_URL, {
+        method: 'GET',
+        signal: ctrl.signal,
+        cache: 'no-store',
+        credentials: 'include',
+      });
+      if (!res.ok) return { ok: false, status: res.status };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, data };
+    } catch (e) {
+      return { ok: false, error: e };
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  // ---- Caption size (scoped) ----
+  function applyCaptionSizeFromStorage() {
+    const savedSize = parseInt(localStorage.getItem(scopedKey(KEY_BASE.CAPTION_SIZE)) || '16', 10);
+    if (sizeSlider) sizeSlider.value = savedSize;
+    if (sizeLabel) sizeLabel.textContent = `${savedSize}pt`;
+    captions.setTextSize(savedSize);
+  }
+
+  // ---- TTS ----
+  const tts = {
+    enabled: true,
+    queue: [],
+    playing: false,
+    token: 0,
+    audio: new Audio(),
+    currentUrl: null,
+    currentResolve: null,
+    fetchAbort: null,
+    lastQueued: '',
+    lastSpoken: '',
+  };
+
+  function loadTtsEnabled() {
+    const raw = (localStorage.getItem(scopedKey(KEY_BASE.TTS)) || '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'off') return false;
+    if (raw === 'true' || raw === '1' || raw === 'on') return true;
+    return true;
+  }
+
+  function updateTtsButtonUI() {
+    if (!ttsToggleBtn) return;
+    ttsToggleBtn.classList.toggle('tts-off', !tts.enabled);
+    ttsToggleBtn.setAttribute('aria-pressed', String(tts.enabled));
+    ttsToggleBtn.setAttribute('title', tts.enabled ? 'Sound on' : 'Silent');
+
+    const icon = ttsToggleBtn.querySelector('.material-symbols-outlined');
+    if (icon) icon.textContent = tts.enabled ? 'volume_up' : 'volume_off';
+  }
+
+  function stopTtsNow() {
+    tts.token++;
+    tts.queue.length = 0;
+
+    try { tts.fetchAbort?.abort(); } catch { }
+    tts.fetchAbort = null;
+
+    try {
+      tts.audio.pause();
+      tts.audio.currentTime = 0;
+    } catch { }
+
+    try { tts.audio.src = ''; } catch { }
+
+    if (tts.currentUrl) {
+      try { URL.revokeObjectURL(tts.currentUrl); } catch { }
+      tts.currentUrl = null;
+    }
+
+    if (tts.currentResolve) {
+      try { tts.currentResolve(); } catch { }
+      tts.currentResolve = null;
+    }
+
+    tts.playing = false;
+  }
+
+  function setTtsEnabled(next, persist = true) {
+    tts.enabled = !!next;
+    if (persist) {
+      try { localStorage.setItem(scopedKey(KEY_BASE.TTS), tts.enabled ? 'true' : 'false'); } catch { }
+    }
+    updateTtsButtonUI();
+    if (!tts.enabled) stopTtsNow();
+  }
+
+  async function _playNextTtsIfAny() {
+    if (!tts.enabled) return;
+    if (tts.playing) return;
+    if (!tts.queue.length) return;
+    if (!appState.running || appState.paused) return;
+
+    const item = tts.queue.shift();
+    if (!item || !item.text) return;
+
+    const myToken = ++tts.token;
+    tts.playing = true;
+    tts.lastSpoken = (item.text || '').trim();
+
+    const ctrl = new AbortController();
+    tts.fetchAbort = ctrl;
+
+    try {
+      const res = await fetch(TTS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        credentials: 'include',
+        body: JSON.stringify({ text: item.text, lang: item.lang }),
+      });
+
+      if (!res.ok) throw new Error(`tts ${res.status}`);
+
+      const audioBytes = await res.arrayBuffer();
+      if (myToken !== tts.token || !tts.enabled) return;
+
+      try { tts.audio.pause(); } catch { }
+      try { tts.audio.currentTime = 0; } catch { }
+
+      if (tts.currentUrl) {
+        try { URL.revokeObjectURL(tts.currentUrl); } catch { }
+        tts.currentUrl = null;
+      }
+
+      const blob = new Blob([audioBytes], { type: 'audio/mpeg' });
+      const url = URL.createObjectURL(blob);
+      tts.currentUrl = url;
+
+      tts.audio.src = url;
+      tts.audio.preload = 'auto';
+
+      await new Promise((resolve) => {
+        tts.currentResolve = resolve;
+
+        const done = () => {
+          tts.audio.removeEventListener('ended', done);
+          tts.audio.removeEventListener('error', done);
+          if (tts.currentResolve === resolve) tts.currentResolve = null;
+          resolve();
+        };
+
+        tts.audio.addEventListener('ended', done, { once: true });
+        tts.audio.addEventListener('error', done, { once: true });
+
+        tts.audio.play().catch(() => done());
+      });
+
+      if (tts.currentUrl) {
+        try { URL.revokeObjectURL(tts.currentUrl); } catch { }
+        tts.currentUrl = null;
+      }
+    } catch {
+      // ignore
+    } finally {
+      if (myToken === tts.token) {
+        tts.fetchAbort = null;
+        tts.playing = false;
+      }
+      if (tts.enabled && appState.running && !appState.paused) {
+        _playNextTtsIfAny().catch(() => { });
+      }
+    }
+  }
+
+  function enqueueTts(text, lang) {
+    if (!tts.enabled) return;
+    if (!appState.running || appState.paused) return;
+    if (!shouldTranslate()) return;
+
+    const clean = (text || '').trim();
+    if (!clean) return;
+
+    const MAX_QUEUE = 3;
+    if (clean === tts.lastQueued) return;
+    tts.lastQueued = clean;
+
+    if (tts.queue.length >= MAX_QUEUE) {
+      tts.queue.splice(0, tts.queue.length - (MAX_QUEUE - 1));
+    }
+
+    tts.queue.push({ text: clean, lang: lang || 'en' });
+    _playNextTtsIfAny().catch(() => { });
+  }
+
+  async function handleFinalTranscript(text) {
+    const clean = (text || '').trim();
+    if (!clean) return;
+
+    if (!shouldTranslate()) {
+      captions.appendLine(clean);
+      dirty = true;
+      return;
+    }
+
+    const { from, to } = getEffectiveLangs();
+    const seq = ++_translateSeq;
+
+    try {
+      const translated = await translateViaBackend(clean, from, to);
+      if (seq !== _translateSeq) return;
+      if (!appState.running) return;
+
+      captions.appendLine(translated);
+      dirty = true;
+
+      enqueueTts(translated, to);
+    } catch {
+      if (seq !== _translateSeq) return;
+      if (!appState.running) return;
+      captions.appendLine(clean);
+      dirty = true;
+    }
+  }
+
+  function updateControls() {
+    const lock = appState.busy;
+
+    if (startBtn) startBtn.disabled = lock || appState.running;
+    if (pauseBtn) pauseBtn.disabled = lock || !appState.running || appState.paused;
+    if (resumeBtn) resumeBtn.disabled = lock || !appState.running || !appState.paused;
+    if (stopBtn) stopBtn.disabled = lock || !appState.running;
+    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty);
+
+    updateLanguageUI();
+  }
+
+  function updateModeUI() {
+    const isSpeech = appState.mode === 'speech';
+    if (modeAslBtn) modeAslBtn.classList.toggle('active', !isSpeech);
+    if (modeSpeechBtn) modeSpeechBtn.classList.toggle('active', isSpeech);
+    if (modeAslBtn) modeAslBtn.setAttribute('aria-pressed', String(!isSpeech));
+    if (modeSpeechBtn) modeSpeechBtn.setAttribute('aria-pressed', String(isSpeech));
+
+    setAuthRequiredBanner(isSpeech && !isAuthed());
+    updateLanguageUI();
+  }
+
+  function stopAllMedia() {
+    try { appState.micStream?.getTracks().forEach(t => t.stop()); } catch { }
+    try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
+    appState.micStream = null;
+    appState.camStream = null;
+  }
+
+  function abortInFlight() {
+    try { appState.abort?.abort(); } catch { }
+    appState.abort = null;
+    _translateSeq++;
+  }
+
+  function setStatusForState() {
+    const { from, to } = getEffectiveLangs();
+
+    let captionStatus;
+    if (!appState.running) captionStatus = '● Ready';
+    else if (appState.paused) captionStatus = '■ Paused';
+    else {
+      if (appState.mode === 'speech') captionStatus = `▲ Listening (Voice: ${langLabel(from)})`;
+      else captionStatus = '▲ Capturing (ASL)';
+    }
+    captions.setStatus(captionStatus);
+
+    if (uiStatusText) {
+      let uiText;
+      if (!appState.running) uiText = 'Ready • Press Start to begin';
+      else if (appState.paused) uiText = 'Paused • Press Resume to continue';
+      else {
+        if (appState.mode === 'speech') {
+          uiText = shouldTranslate()
+            ? `Translating… (Voice: ${langLabel(from)} → ${langLabel(to)})`
+            : `Listening… (Voice: ${langLabel(from)})`;
+        } else {
+          uiText = 'Translating… (ASL → English)';
+        }
+      }
+      uiStatusText.textContent = uiText;
+    }
+
+    updateControls();
+  }
+
+  async function startSpeechPipeline() {
+    const health = await backendHealthCheck(1800);
+    if (!health.ok) throw new Error('Backend not reachable.');
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    appState.micStream = stream;
+    if (videoEl && videoEl.srcObject) videoEl.srcObject = null;
+
+    const { from } = getEffectiveLangs();
+    const sttLang = sttCodeForVoiceLang(from);
+
+    abortInFlight();
+    appState.abort = new AbortController();
+    _translateCache.clear();
+
+    appState.speechSource = createGoogleSttSource({
+      stream,
+      lang: sttLang,
+      wsUrl: BACKEND_WS_URL,
+      onLine: (line) => { handleFinalTranscript(line).catch(() => { }); },
+      onStatus: (s) => {
+        if (!appState.running) return;
+        if (uiStatusText && typeof s === 'string' && s.trim()) uiStatusText.textContent = s;
+      },
+    });
+
+    await appState.speechSource.start();
+  }
+
+  function pauseSpeechPipeline() { appState.speechSource?.pause(); }
+  function resumeSpeechPipeline() { appState.speechSource?.resume(); }
+
+  function stopSpeechPipeline() {
+    try { appState.speechSource?.stop(); } catch { }
+    appState.speechSource = null;
+    try { appState.micStream?.getTracks().forEach(t => t.stop()); } catch { }
+    appState.micStream = null;
+    abortInFlight();
+  }
+
+  async function startAslPipeline() {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+    appState.camStream = stream;
+    if (videoEl) videoEl.srcObject = stream;
+    if (videoEl) await videoEl.play().catch(() => { });
+  }
+
+  function stopAslPipeline() {
+    try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
+    appState.camStream = null;
+  }
+
+  async function switchMode(next) {
+    if (next === appState.mode) return;
+
+    await stopPipeline();
+    appState.mode = next;
+
+    stopTtsNow();
+
+    updateModeUI();
+    setStatusForState();
+  }
+
+  async function startPipeline() {
+    if (appState.busy || appState.running) return;
+
+    const ok = await ensureAuthForVoiceOrPrompt();
+    if (!ok) {
+      authLoginRedirect();
+      return;
+    }
+
+    const consentGiven = localStorage.getItem('consentAccepted') === 'true';
+    if (!consentGiven) {
+      if (modal) modal.style.display = 'flex';
+      return;
+    }
+
+    try {
+      appState.busy = true;
+      setStatusForState();
+
+      captions.clearAll();
+      dirty = false;
+      abortInFlight();
+      stopAllMedia();
+
+      stopTtsNow();
+
+      if (appState.mode === 'speech') await startSpeechPipeline();
+      else await startAslPipeline();
+
+      appState.running = true;
+      appState.paused = false;
+      appState.sessionStartedAt = new Date().toISOString();
+
+      setStatusForState();
+      playFeedback();
+    } catch (err) {
+      console.error(err);
+      alert('Unable to start: ' + (err?.message || String(err)));
+      await stopPipeline();
+    } finally {
+      appState.busy = false;
+      setStatusForState();
+    }
+  }
+
+  function pausePipeline() {
+    if (!appState.running || appState.paused) return;
+    if (appState.mode === 'speech') pauseSpeechPipeline();
+    appState.paused = true;
+
+    stopTtsNow();
+    setStatusForState();
+  }
+
+  function resumePipeline() {
+    if (!appState.running || !appState.paused) return;
+    if (appState.mode === 'speech') resumeSpeechPipeline();
+    appState.paused = false;
+    setStatusForState();
+  }
+
+  async function stopPipeline() {
+    try {
+      abortInFlight();
+      stopTtsNow();
+
+      if (appState.mode === 'speech') stopSpeechPipeline();
+      else stopAslPipeline();
+    } finally {
+      stopAllMedia();
+      appState.running = false;
+      appState.paused = false;
+      appState.sessionStartedAt = null;
+      setStatusForState();
+      playFeedback();
+    }
+  }
+
+  function saveTranscript() {
+    const text = captions.getText();
+    if (!text.trim()) { alert('Nothing to save yet.'); return; }
+
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const file = `asl_transcript_${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}.txt`;
+
+    const blob = new Blob([text], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file;
+    document.body.appendChild(a);
+    a.click();
+
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 0);
+
+    dirty = false;
+    playFeedback();
+  }
+
+  async function handleStopRequested() {
+    stopTtsNow();
+
+    const text = captions.getText();
+    if (text.trim()) addHistoryEntry(text);
+
+    if (dirty && text.trim()) {
+      const saveIt = confirm('Save transcript before discarding? Click OK to save, Cancel to discard.');
+      if (saveIt) saveTranscript();
+      else {
+        captions.clearAll();
+        dirty = false;
+      }
+    }
+    await stopPipeline();
+  }
+
+  function clearCaptions() {
+    const text = captions.getText();
+    if (!text.trim()) return;
+    if (confirm('Clear captions?')) {
+      captions.clearAll();
+      dirty = false;
+    }
+  }
+
+  // ---- History menu ----
+  if (historyMenuButton && historyMenu) {
+    historyMenuButton.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = !historyMenu.classList.contains('hidden');
+      closeAllMenus();
+      if (!isOpen) historyMenu.classList.remove('hidden');
+    });
+  }
+
+  if (historyClearAllBtn) {
+    historyClearAllBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!confirm('Clear all saved sessions?')) return;
+      saveHistory([]);
+      selectedHistoryId = null;
+      captions.clearAll();
+      renderHistory([]);
+      closeAllMenus();
+    });
+  }
+
+  // ---- Global click to close history menus ----
+  document.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+
+    if (
+      target.closest('#history-menu-button') ||
+      target.closest('#history-menu') ||
+      target.closest('.history-item-menu-button') ||
+      target.closest('.history-item-menu')
+    ) return;
+
+    closeAllMenus();
+  });
+
+  // ---- Controls ----
+  if (startBtn) startBtn.addEventListener('click', startPipeline);
+  if (pauseBtn) pauseBtn.addEventListener('click', pausePipeline);
+  if (resumeBtn) resumeBtn.addEventListener('click', resumePipeline);
+  if (stopBtn) stopBtn.addEventListener('click', handleStopRequested);
+  if (clearBtn) clearBtn.addEventListener('click', clearCaptions);
+  if (saveBtn) saveBtn.addEventListener('click', saveTranscript);
+
+  if (modeAslBtn) modeAslBtn.addEventListener('click', () => switchMode('asl'));
+  if (modeSpeechBtn) modeSpeechBtn.addEventListener('click', () => switchMode('speech'));
+
+  // ---- Consent modal ----
+  if (acceptBtn) {
+    acceptBtn.addEventListener('click', () => {
+      localStorage.setItem('consentAccepted', 'true');
+      if (modal) modal.style.display = 'none';
+      startPipeline();
+    });
+  }
+  if (declineBtn) {
+    declineBtn.addEventListener('click', () => {
+      localStorage.setItem('consentAccepted', 'false');
+      if (modal) modal.style.display = 'none';
+      captions.appendLine('Permission declined. Cannot start.');
+    });
+  }
+
+  // ---- Caption size (scoped) ----
+  applyCaptionSizeFromStorage();
+  if (sizeSlider) {
+    sizeSlider.addEventListener('input', () => {
+      const size = parseInt(sizeSlider.value, 10);
+      captions.setTextSize(size);
+      if (sizeLabel) sizeLabel.textContent = `${size}pt`;
+      localStorage.setItem(scopedKey(KEY_BASE.CAPTION_SIZE), String(size));
+      setStatusForState();
+    });
+  }
+
+  // ---- Language prefs (scoped) ----
+  loadSavedVoiceLangs();
+  updateLanguageUI();
+  persistVoiceLangs();
+
+  if (langFromSel) {
+    langFromSel.addEventListener('change', () => {
+      if (appState.mode !== 'speech') { updateLanguageUI(); return; }
+      const v = (langFromSel.value || '').trim();
+      appState.voiceFromLang = VOICE_LANG_KEYS.has(v) ? v : 'en';
+      persistVoiceLangs();
+      setStatusForState();
+    });
+  }
+
+  if (langToSel) {
+    langToSel.addEventListener('change', () => {
+      if (appState.mode !== 'speech') { updateLanguageUI(); return; }
+      const v = (langToSel.value || '').trim();
+      appState.voiceToLang = VOICE_LANG_KEYS.has(v) ? v : 'en';
+      persistVoiceLangs();
+      setStatusForState();
+    });
+  }
+
+  // ---- TTS toggle (works like a real button) ----
+  setTtsEnabled(loadTtsEnabled(), false);
+  updateTtsButtonUI();
+
+  if (ttsToggleBtn) {
+    wireTap(ttsToggleBtn, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setTtsEnabled(!tts.enabled, true);
+    });
+  }
+
+  // ---- Keyboard shortcuts ----
+  document.addEventListener('keydown', (ev) => {
+    const tag = (ev.target instanceof HTMLElement) ? ev.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+    if (ev.code === 'Space' || ev.key === ' ') {
+      ev.preventDefault();
+      if (!appState.running) startPipeline();
+      else if (appState.paused) resumePipeline();
+      else handleStopRequested();
+    }
+    if (ev.key === 'p' || ev.key === 'P') {
+      if (appState.running && !appState.paused) pausePipeline();
+      else if (appState.running && appState.paused) resumePipeline();
+    }
+    if (ev.key === 'c' || ev.key === 'C') clearCaptions();
+  });
+
+  // ---- Before unload ----
+  window.addEventListener('beforeunload', (e) => {
+    const text = captions.getText();
+    if (text.trim()) addHistoryEntry(text);
+
+    if (appState.running) {
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    }
+  });
+
+  // ---- Initial render ----
+  onAuthScopeMaybeChanged();
+  updateModeUI();
+  setStatusForState();
+  renderHistory(loadHistory());
+});
