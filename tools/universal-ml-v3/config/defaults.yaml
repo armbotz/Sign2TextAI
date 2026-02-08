@@ -12,15 +12,28 @@ training:
   seed: 42
   debug: false
   resume: false
-  num_workers: 4
-  prefetch_factor: 2
 
 data:
-  arrow_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen.arrow"
+  train_arrow_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_train.arrow"
+  val_arrow_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_val.arrow"
   stats_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/stats.json"
+  num_workers: 4
+  prefetch_factor: 2
   tokenizer_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/tokenizer.json" # Not used if pretrained
   pretrained_tokenizer_model: "HuggingFaceTB/SmolLM2-135M-Instruct"
   use_weighted_sampler: false
+
+  augmentation:
+    enabled: true
+    rotate_deg: 5.0
+    scale_noise: 0.1
+    time_mask_prob: 0.1
+    joint_mask_prob: 0.05
+  
+  adapter:
+    name: "RuntimeAdapter"
+    use_mmap: true
+    max_length: 256
 
 processor:
   raw_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen"
