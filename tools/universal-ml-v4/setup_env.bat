@@ -1,6 +1,6 @@
 @echo off
 echo ==================================================
-echo Universal ML v3 - Environment Setup
+echo Universal ML v4 - Environment Setup
 echo ==================================================
 
 :: Check if .venv exists and jump to creation or activation

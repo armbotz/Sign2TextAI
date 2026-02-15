@@ -1,14 +1,5 @@
 # Execution Roadmap
 
-### Agentic Rules
-- **NO PLACEHOLDERS**: Never leave code as `pass` or `# TODO`. If logic is complex, ask the user. If simple, implement it fully.
-- **CONFIG FIRST**: Before implementing a class (e.g., `DeepLearningRunner`), define its configuration schema in `src/core/config.py` and `config/defaults.yaml`. The Config is the contract.
-- **NO MAGIC NUMBERS**: Do not hardcode default values (e.g., `lr=0.001`) in function signatures. Read them from the Config object. The only allowed defaults are `None`.
-- **TEST HIERARCHY**: 1. **Unit Test** (Mocked inputs). 2. **Integration Test** (Real components, Mock data). 3. **Dry Run** (Real components, Real data, 1 batch). Code is not 'Done' until level 3 passes.
-- **STRICT DOCS**: Update `docs/api_reference.md` and `docs/architecture.md` immediately after modifying core components. Do not wait for a 'cleanup' phase.
-- **ASK ON AMBIGUITY**: If a mathematical operation depends on dataset specifics (e.g., Adjacency Matrix construction), STOP and ask the user for the schema/indices.
-- **FILE IMMUTABILITY**: Once a module (e.g., `src/core/registry.py`) is marked 'Complete' in a previous step, do not modify it unless absolutely necessary for a bugfix. Extend, don't rewrite.
-
 ### Implementation Steps
 #### Step 1: Project Initialization & Governance (TASK)
 Setup the repository structure, dependency management, and explicit rules documentation.
