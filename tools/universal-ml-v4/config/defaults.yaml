@@ -1,0 +1,13 @@
+
+system:
+  root: "."
+  num_workers: 0
+  priority: "normal"
+
+data:
+  path: "data"
+  batch_size: 32
+
+training:
+  lr: 0.001
+  epochs: 10

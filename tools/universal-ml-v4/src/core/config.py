@@ -1,41 +1,70 @@
-# Module: Configuration Manager
-# Manages the loading, validation, and merging of configuration files using Pydantic and OmegaConf. Supports variable interpolation.
 
+from typing import List, Dict, Any, Optional
+from pydantic import BaseModel, Field, ValidationError
+from omegaconf import OmegaConf
+import json
+import os
 
-def __init__():
+# --- Configuration Schema ---
+class SystemConfig(BaseModel):
+    root: str = Field(".", description="Root directory")
+    num_workers: int = Field(0, description="Number of dataloader workers")
+    priority: str = Field("normal", description="Process priority")
+
+class DataConfig(BaseModel):
+    path: str = Field(..., description="Path to data")
+    batch_size: int = Field(32, description="Batch size")
+
+class TrainingConfig(BaseModel):
+    lr: float = Field(0.001, description="Learning Rate")
+    epochs: int = Field(10, description="Number of epochs")
+
+class Config(BaseModel):
+    system: SystemConfig = Field(default_factory=SystemConfig)
+    data: DataConfig = Field(..., description="Data Config")
+    training: TrainingConfig = Field(default_factory=TrainingConfig)
+
+# --- Config Manager ---
+
+def load_config(config_path: str, overrides: List[str] = None) -> Config:
     """
-    Initialize the Config Manager. Set up default paths.
-    Returns: None
+    Load YAML config, apply overrides, resolve variables, and validate.
     """
-    # TODO: Implement __init__
-    pass
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"Config file not found: {config_path}")
 
+    # 1. Load YAML via OmegaConf
+    conf = OmegaConf.load(config_path)
 
-def load_config(config_path: str, overrides: list[str] = None):
-    """
-    1. Load YAML.
-    2. Merge CLI overrides.
-    3. Resolve variable interpolation (e.g. ${system.root}).
-    4. Validate against Pydantic model.
-    Returns: Config
-    """
-    # TODO: Implement load_config
-    pass
+    # 2. Merge CLI Overrides
+    if overrides:
+        cli_conf = OmegaConf.from_dotlist(overrides)
+        conf = OmegaConf.merge(conf, cli_conf)
 
+    # 3. Resolve Interpolation (e.g. ${system.root})
+    # OmegaConf does this lazily on access, but we want to resolve before converting to current Pydantic
+    # Converting to container resolves it.
+    resolved_dict = OmegaConf.to_container(conf, resolve=True)
+
+    # 4. Validate against Pydantic Model
+    try:
+        config_obj = Config(**resolved_dict)
+        return config_obj
+    except ValidationError as e:
+        raise e
 
 def export_schema(output_path: str):
     """
-    Generate JSON Schema for UI integration.
-    Returns: None
+    Generate JSON Schema.
     """
-    # TODO: Implement export_schema
-    pass
+    schema = Config.model_json_schema()
+    with open(output_path, 'w') as f:
+        json.dump(schema, f, indent=2)
 
-
-def _resolve_interpolation(conf: Dict):
+def _resolve_interpolation(conf: Dict) -> Dict:
     """
-    Recursively replace ${key} with values from the config itself.
-    Returns: Dict
+    Recursively replace ${key} with values.
+    (Handled by OmegaConf, but keeping function for API compatibility if needed internally)
     """
-    # TODO: Implement _resolve_interpolation
+    # Placeholder if we ever need manual resolution without OmegaConf
     pass
