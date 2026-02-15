@@ -1,20 +1,32 @@
-# Module: Signal Augmentation
-# Applies signal-level noise and masking to keypoints.
+import torch
+import torch.nn as nn
+from typing import Dict, Any
 
+class SignalAugmentation(nn.Module):
+    """
+    Applies signal-level noise and masking to keypoints.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.noise_std = config.get("noise_std", 0.0)
+        self.mask_prob = config.get("mask_prob", 0.0)
 
-def __init__(config: Dict):
-    """
-    Config: `noise_std`, `mask_prob`.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+    def forward(self, keypoints: torch.Tensor) -> torch.Tensor:
+        """
+        Add Gaussian noise. Randomly set some frames/joints to zero (Masking).
+        """
+        if self.noise_std <= 0 and self.mask_prob <= 0:
+            return keypoints
 
+        keypoints = keypoints.clone()
 
-def forward(keypoints: Tensor):
-    """
-    Add Gaussian noise. Randomly set some frames/joints to zero (Masking).
-    Returns: Tensor
-    """
-    # TODO: Implement forward
-    pass
+        if self.noise_std > 0:
+            noise = torch.randn_like(keypoints) * self.noise_std
+            channels_to_noise = min(keypoints.shape[-1], 3)
+            keypoints[..., :channels_to_noise] += noise[..., :channels_to_noise]
+            
+        if self.mask_prob > 0:
+            mask = torch.rand(keypoints.shape[:-1], device=keypoints.device) > self.mask_prob
+            keypoints *= mask.unsqueeze(-1)
+            
+        return keypoints

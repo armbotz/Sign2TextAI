@@ -1,29 +1,32 @@
-# Module: Tokenizer Logic Wrapper
-# Wraps HuggingFace Tokenizers. Handles persistence and special tokens.
+from transformers import AutoTokenizer
+import os
+from typing import List
 
+class TokenizerWrapper:
+    """
+    Wraps HuggingFace Tokenizers. Handles persistence and special tokens.
+    """
+    def __init__(self, model_name: str):
+        """
+        Load HF tokenizer.
+        """
+        self.model_name = model_name
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
 
-def __init__(model_name: str):
-    """
-    Load HF tokenizer.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+    def encode(self, text: str) -> List[int]:
+        """
+        Encode text. Handle empty strings gracefully.
+        """
+        if not text or (isinstance(text, str) and not text.strip()):
+            return []
+        return self.tokenizer.encode(text, add_special_tokens=True)
 
+    def save_pretrained(self, path: str):
+        """
+        Save tokenizer artifacts (vocab.json, merges.txt) to disk.
+        """
+        self.tokenizer.save_pretrained(path)
 
-def encode(text: str):
-    """
-    Encode text. Handle empty strings gracefully.
-    Returns: List[int]
-    """
-    # TODO: Implement encode
-    pass
-
-
-def save_pretrained(path: str):
-    """
-    Save tokenizer artifacts (vocab.json, merges.txt) to disk.
-    Returns: None
-    """
-    # TODO: Implement save_pretrained
-    pass
+    @property
+    def vocab_size(self) -> int:
+        return len(self.tokenizer)
