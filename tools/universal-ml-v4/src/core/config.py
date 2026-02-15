@@ -8,16 +8,18 @@ import os
 # --- Configuration Schema ---
 class SystemConfig(BaseModel):
     root: str = Field(".", description="Root directory")
-    num_workers: int = Field(0, description="Number of dataloader workers")
+    num_workers: int = Field(0, ge=0, description="Number of dataloader workers")
+    persistent_workers: bool = Field(False, description="Keep workers alive")
+    prefetch_factor: int = Field(2, ge=1, description="Prefetch factor")
     priority: str = Field("normal", description="Process priority")
 
 class DataConfig(BaseModel):
     path: str = Field(..., description="Path to data")
-    batch_size: int = Field(32, description="Batch size")
+    batch_size: int = Field(32, gt=0, description="Batch size")
 
 class TrainingConfig(BaseModel):
-    lr: float = Field(0.001, description="Learning Rate")
-    epochs: int = Field(10, description="Number of epochs")
+    lr: float = Field(0.001, gt=0, description="Learning Rate")
+    epochs: int = Field(10, gt=0, description="Number of epochs")
 
 class Config(BaseModel):
     system: SystemConfig = Field(default_factory=SystemConfig)

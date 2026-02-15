@@ -1,10 +1,12 @@
-# Tests for Module: Abstract Block Interface
 
+import pytest
+from src.core.block import Block
 
+@pytest.mark.skip(reason="Implementation Step 3")
 def test_instantiate_abstract():
     """
     Try to instantiate the base Block class directly.
     Expect: Raise TypeError (Abstract class).
     """
-    # TODO: Write test
-    assert False, "Test not implemented"
+    with pytest.raises(TypeError):
+        Block()

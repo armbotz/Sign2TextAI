@@ -79,6 +79,23 @@ def test_missing_required_field():
     finally:
         os.remove(path)
 
+
+
+def test_strict_validation(temp_config_file):
+    """
+    Test bounds checking (e.g. lr > 0).
+    """
+    # Negative LR should fail
+    overrides = ["training.lr=-0.1"]
+    with pytest.raises(ValidationError):
+        load_config(temp_config_file, overrides)
+        
+    # Zero num_workers is allowed (main thread)
+    # But let's say we enforce batch_size > 0
+    overrides = ["data.batch_size=0"]
+    with pytest.raises(ValidationError):
+        load_config(temp_config_file, overrides)
+
 def test_export_json_schema():
     """
     Call export_schema().

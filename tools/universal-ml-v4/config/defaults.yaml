@@ -2,6 +2,8 @@
 system:
   root: "."
   num_workers: 0
+  persistent_workers: False
+  prefetch_factor: 2
   priority: "normal"
 
 data:

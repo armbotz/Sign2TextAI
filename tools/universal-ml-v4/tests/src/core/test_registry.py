@@ -43,3 +43,41 @@ def test_list_registry_keys():
     assert "A" in keys
     assert "B" in keys
     assert len(keys) == 2
+
+def test_auto_discovery():
+    """
+    Test that auto_discover finds and imports modules in a directory.
+    """
+    import sys
+    import shutil
+    import os
+    from src.core.registry import auto_discover, get
+
+    # Create a dummy package structure
+    dummy_pkg = "dummy_pkg_for_test"
+    os.makedirs(dummy_pkg, exist_ok=True)
+    with open(os.path.join(dummy_pkg, "__init__.py"), "w") as f:
+        f.write("")
+    
+    with open(os.path.join(dummy_pkg, "module.py"), "w") as f:
+        f.write("""
+from src.core.registry import register
+@register("test_auto", "AutoDiscoverClass")
+class AutoDiscoverClass: pass
+""")
+    
+    # Add valid src root to auto_discover
+    # We need to make sure the CWD is in sys.path so importlib can find dummy_pkg
+    sys.path.insert(0, os.getcwd())
+    
+    try:
+        auto_discover(os.getcwd(), pattern="dummy_pkg_for_test")
+        
+        # Check if registered
+        cls = get("test_auto", "AutoDiscoverClass")
+        assert cls.__name__ == "AutoDiscoverClass"
+    finally:
+        # Cleanup
+        if os.path.exists(dummy_pkg):
+            shutil.rmtree(dummy_pkg)
+        sys.path.pop(0)
