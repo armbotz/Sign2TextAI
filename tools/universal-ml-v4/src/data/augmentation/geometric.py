@@ -12,8 +12,6 @@ class GeometricAugmentation(nn.Module):
         super().__init__()
         self.rotation_range = config.get("rotation_range", 0.0)  # in degrees
         
-        # scale_range can be a single float 's' (range [1-s, 1+s]) 
-        # or a tuple (min, max)
         scale_param = config.get("scale_range", 0.0)
         if isinstance(scale_param, (int, float)):
             self.scale_range = (1.0 - scale_param, 1.0 + scale_param)
@@ -32,17 +30,28 @@ class GeometricAugmentation(nn.Module):
         keypoints = keypoints.clone()
         
         device = keypoints.device
-        is_batched = keypoints.dim() == 4
-        if not is_batched:
+        
+        # Determine shape and batch size
+        orig_dim = keypoints.dim()
+        if orig_dim == 3:
+            # (T, V, C) -> (1, T, V, C)
             keypoints = keypoints.unsqueeze(0)
+            B = 1
+        elif orig_dim == 4:
+            # (B, T, V, C)
+            B = keypoints.shape[0]
+        else:
+            raise ValueError(f"Expected input of dimension 3 or 4, got {orig_dim}")
             
-        B, T, V, C = keypoints.shape
+        # Current shape is (B, T, V, C)
+        C = keypoints.shape[-1]
         
         # 1. Apply scaling
         if self.scale_range != (1.0, 1.0):
             scales = torch.empty(B, device=device).uniform_(*self.scale_range)
             # Apply to coordinates (assume first 3 are x, y, z)
             channels_to_scale = min(C, 3)
+            # Reshape scales for broadcasting: (B, 1, 1, 1)
             keypoints[:, :, :, :channels_to_scale] *= scales.view(B, 1, 1, 1)
             
         # 2. Apply rotation (Z-axis)
@@ -50,19 +59,19 @@ class GeometricAugmentation(nn.Module):
             angles = torch.empty(B, device=device).uniform_(-self.rotation_range, self.rotation_range)
             angles = angles * math.pi / 180.0
             
-            cos_a = torch.cos(angles).view(B, 1, 1)
-            sin_a = torch.sin(angles).view(B, 1, 1)
+            cos_a = torch.cos(angles).view(B, 1, 1, 1)
+            sin_a = torch.sin(angles).view(B, 1, 1, 1)
             
-            x = keypoints[:, :, :, 0]
-            y = keypoints[:, :, :, 1]
+            x = keypoints[:, :, :, 0:1]
+            y = keypoints[:, :, :, 1:2]
             
             new_x = x * cos_a - y * sin_a
             new_y = x * sin_a + y * cos_a
             
-            keypoints[:, :, :, 0] = new_x
-            keypoints[:, :, :, 1] = new_y
+            keypoints[:, :, :, 0:1] = new_x
+            keypoints[:, :, :, 1:2] = new_y
             
-        if not is_batched:
+        if orig_dim == 3:
             keypoints = keypoints.squeeze(0)
             
         return keypoints

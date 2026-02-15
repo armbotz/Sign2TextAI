@@ -14,6 +14,7 @@ class SignalAugmentation(nn.Module):
     def forward(self, keypoints: torch.Tensor) -> torch.Tensor:
         """
         Add Gaussian noise. Randomly set some frames/joints to zero (Masking).
+        Input: (..., V, C) - works with any number of leading dimensions.
         """
         if self.noise_std <= 0 and self.mask_prob <= 0:
             return keypoints
@@ -26,6 +27,8 @@ class SignalAugmentation(nn.Module):
             keypoints[..., :channels_to_noise] += noise[..., :channels_to_noise]
             
         if self.mask_prob > 0:
+            # Masking joints or frames. 
+            # mask.shape will match all but the last dimension of keypoints.
             mask = torch.rand(keypoints.shape[:-1], device=keypoints.device) > self.mask_prob
             keypoints *= mask.unsqueeze(-1)
             

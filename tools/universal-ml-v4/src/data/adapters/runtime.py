@@ -1,23 +1,69 @@
-# Module: Runtime Data Adapter
-# The logic layer that maps Arrow rows to Tensors, applies the Tokenizer, Scaler, and Augmentations.
+from typing import Dict, Any, List, Optional
+import torch
+import torch.nn as nn
+from src.data.adapters.base import AbstractDataAdapter
+from src.data.tokenizer import TokenizerWrapper
+from src.data.scaler import WelfordScaler
 
+class RuntimeDataAdapter(AbstractDataAdapter):
+    """
+    The logic layer that maps Data rows to Tensors, 
+    applies the Tokenizer, Scaler, and Augmentations.
+    """
+    def __init__(
+        self, 
+        tokenizer: Optional[TokenizerWrapper] = None, 
+        scaler: Optional[WelfordScaler] = None, 
+        augmentations: Optional[List[nn.Module]] = None, 
+        text_augmentations: Optional[Any] = None,
+        config: Optional[Dict[str, Any]] = None
+    ):
+        """
+        Inject dependencies and augmentation modules.
+        """
+        super().__init__(config)
+        self.tokenizer = tokenizer
+        self.scaler = scaler
+        self.augmentations = nn.ModuleList(augmentations) if augmentations else nn.ModuleList()
+        self.text_augmentations = text_augmentations
 
-def __init__(tokenizer: Tokenizer, scaler: Scaler, augmentations: List[nn.Module] = None, config: Dict):
-    """
-    Inject dependencies and augmentation modules.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+    def get_item(self, row: Dict[str, Any]) -> Dict[str, torch.Tensor]:
+        """
+        1. Extract text -> Tokenize (with optional Text Augmentation).
+        2. Extract keypoints -> Scale.
+        3. Apply Geometric/Signal Augmentations.
+        4. Return dict.
+        """
+        # 1. Handle Text
+        text = row.get("text", "")
+        
+        # Apply tokenizer
+        if self.tokenizer:
+            tokens = self.tokenizer.encode(text)
+            # Apply text augmentation if present
+            if self.text_augmentations:
+                tokens = self.text_augmentations.forward(tokens)
+            tokens_tensor = torch.tensor(tokens, dtype=torch.long)
+        else:
+            tokens_tensor = torch.tensor([], dtype=torch.long)
 
+        # 2. Handle Keypoints
+        kp = row.get("keypoints")
+        if not isinstance(kp, torch.Tensor):
+            kp = torch.tensor(kp, dtype=torch.float32)
+        else:
+            kp = kp.to(torch.float32)
 
-def get_item(row: Dict):
-    """
-    1. Extract text -> Tokenize.
-    2. Extract keypoints -> Scale.
-    3. Apply Augmentations (if any).
-    4. Return dict.
-    Returns: Dict[str, Tensor]
-    """
-    # TODO: Implement get_item
-    pass
+        # Apply Scaling
+        if self.scaler:
+            kp = self.scaler.transform(kp)
+
+        # 3. Apply Visual Augmentations (Geometric, Signal)
+        for aug in self.augmentations:
+            kp = aug(kp)
+
+        return {
+            "keypoints": kp,
+            "tokens": tokens_tensor,
+            "text": text # Keep original text for debugging
+        }
