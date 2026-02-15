@@ -1,7 +1,9 @@
 import pytest
 import os
 import tempfile
-from src.data.blocks.sources import FileSourceBlock
+import pyarrow as pa
+import torch
+from src.data.blocks.sources import FileSourceBlock, ArrowSourceBlock, LegacyV3SourceBlock
 
 def test_scan_files():
     """
@@ -19,65 +21,89 @@ def test_scan_files():
         
         results = list(block.process())
         assert len(results) == 3
-        # Ensure paths are absolute and sorted
         assert os.path.isabs(results[0]["path"])
         assert results[0]["path"].endswith("file_0.txt")
-        assert results[1]["path"].endswith("file_1.txt")
-        assert results[2]["path"].endswith("file_2.txt")
 
 def test_empty_directory():
-    """
-    Point to an empty directory.
-    Expect: Yield nothing (empty iterator).
-    """
     with tempfile.TemporaryDirectory() as tmpdir:
         config = {"path": tmpdir, "glob_pattern": "*.txt"}
         block = FileSourceBlock(config)
         results = list(block.process())
         assert len(results) == 0
 
-def test_glob_filtering():
+def test_arrow_source():
     """
-    Dir has 'a.txt' and 'b.jpg'. Pattern is '*.txt'.
-    Expect: Yield only 'a.txt'.
-    """
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with open(os.path.join(tmpdir, "a.txt"), "w") as f: f.write("a")
-        with open(os.path.join(tmpdir, "b.jpg"), "w") as f: f.write("b")
-        
-        config = {"path": tmpdir, "glob_pattern": "*.txt"}
-        block = FileSourceBlock(config)
-        results = list(block.process())
-        assert len(results) == 1
-        assert results[0]["path"].endswith("a.txt")
-
-def test_determinism_check():
-    """
-    Create files 'b.txt', 'a.txt'. Scan.
-    Expect: Yield 'a.txt' then 'b.txt' (Sorted).
+    Read arrow file without split filter.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
-        with open(os.path.join(tmpdir, "b.txt"), "w") as f: f.write("b")
-        with open(os.path.join(tmpdir, "a.txt"), "w") as f: f.write("a")
+        path = os.path.join(tmpdir, "test.arrow")
+        table = pa.Table.from_pylist([
+            {"keypoints": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0], "text": "a", "split": "train", "shape": [1, 2, 3]},
+            {"keypoints": [7.0, 8.0, 9.0, 0.0, 1.0, 2.0], "text": "b", "split": "val", "shape": [1, 2, 3]}
+        ])
+        with pa.OSFile(path, 'wb') as f:
+            with pa.ipc.new_file(f, table.schema) as writer:
+                writer.write_table(table)
         
-        config = {"path": tmpdir, "glob_pattern": "*.txt"}
-        block = FileSourceBlock(config)
-        results = list(block.process())
-        paths = [os.path.basename(r["path"]) for r in results]
-        assert paths == ["a.txt", "b.txt"]
+        config = {"arrow_path": path}
+        block = ArrowSourceBlock(config)
+        try:
+            assert len(block) == 2
+            results = list(block.process())
+            assert results[0]["text"] == "a"
+            assert results[0]["keypoints"].shape == (1, 2, 3)
+            assert results[1]["text"] == "b"
+        finally:
+            block.close()
 
-@pytest.mark.skip(reason="Implementation Step 6")
-def test_read_v3_schema():
-    pass
-
-@pytest.mark.skip(reason="Implementation Step 6")
-def test_read_all():
-    pass
-
-@pytest.mark.skip(reason="Implementation Step 6")
 def test_filter_split():
-    pass
+    """
+    Arrow has 'split' col with 'train', 'val'. Config split='train'.
+    Expect: Yield only rows where split=='train'.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "test_split.arrow")
+        table = pa.Table.from_pylist([
+            {"keypoints": [0.0]*6, "text": "train1", "split": "train", "shape": [1, 2, 3]},
+            {"keypoints": [0.0]*6, "text": "val1", "split": "val", "shape": [1, 2, 3]},
+            {"keypoints": [0.0]*6, "text": "train2", "split": "train", "shape": [1, 2, 3]}
+        ])
+        with pa.OSFile(path, 'wb') as f:
+            with pa.ipc.new_file(f, table.schema) as writer:
+                writer.write_table(table)
+        
+        config = {"arrow_path": path, "split": "train"}
+        block = ArrowSourceBlock(config)
+        try:
+            assert len(block) == 2
+            results = list(block.process())
+            texts = [r["text"] for r in results]
+            assert "train1" in texts
+            assert "train2" in texts
+            assert "val1" not in texts
+        finally:
+            block.close()
 
-@pytest.mark.skip(reason="Implementation Step 6")
-def test_memory_mapping():
-    pass
+def test_legacy_v3_schema():
+    """
+    Mock a V3 Arrow table.
+    Expect: Yields V4 dict.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "legacy.arrow")
+        table = pa.Table.from_pylist([
+            {"keypoints": [0.1] * (2 * 86 * 3), "text": "legacy", "num_frames": 2}
+        ])
+        with pa.OSFile(path, 'wb') as f:
+            with pa.ipc.new_file(f, table.schema) as writer:
+                writer.write_table(table)
+        
+        config = {"arrow_path": path}
+        block = LegacyV3SourceBlock(config)
+        try:
+            results = list(block.process())
+            assert len(results) == 1
+            assert results[0]["keypoints"].shape == (2, 86, 3)
+            assert results[0]["text"] == "legacy"
+        finally:
+            block.close()

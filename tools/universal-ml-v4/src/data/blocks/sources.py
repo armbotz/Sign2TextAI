@@ -1,6 +1,8 @@
 import glob
 import os
 from typing import Dict, Any, Iterator, List, Optional
+import pyarrow as pa
+import torch
 from src.core.block import Block
 from src.core.registry import register
 
@@ -42,35 +44,97 @@ class LegacyV3SourceBlock(Block):
     """
     def __init__(self, config: Dict):
         super().__init__(config)
-        # TODO: Implement LegacyV3SourceBlock init
+        self.arrow_path = config.get("arrow_path")
+        if not self.arrow_path:
+            raise ValueError("LegacyV3SourceBlock requires 'arrow_path' in config.")
+        
+        self.source = pa.memory_map(self.arrow_path)
+        self.reader = pa.ipc.open_file(self.source)
+        self.table = self.reader.read_all()
 
     def process(self, indices: List[int] = None) -> Iterator[Dict]:
         """
-        Yields samples from V3 Arrow file.
+        Yields samples from V3 Arrow file, converting on the fly.
         """
-        # TODO: Implement LegacyV3SourceBlock process
-        yield {}
+        target_indices = indices if indices is not None else range(len(self.table))
+        
+        for i in target_indices:
+            row_dict = self.table.slice(i, 1).to_pydict()
+            kp_flat = row_dict['keypoints'][0]
+            text = row_dict['text'][0]
+            num_frames = row_dict.get('num_frames', [None])[0]
+            
+            kp = torch.tensor(kp_flat)
+            if num_frames:
+                kp = kp.view(num_frames, -1, 3)
+            
+            yield {
+                "keypoints": kp,
+                "text": text,
+                "metadata": {k: v[0] for k, v in row_dict.items() if k not in ['keypoints', 'text']}
+            }
 
     def __len__(self) -> int:
-        # TODO: Implement LegacyV3SourceBlock len
-        return 0
+        return len(self.table)
+
+    def close(self):
+        if hasattr(self, 'source') and self.source:
+            self.source.close()
+            self.source = None
 
 @register("blocks", "ArrowSourceBlock")
 class ArrowSourceBlock(Block):
     """
     Reads from an Apache Arrow file (Memory Mapped).
+    Supports filtering by 'split' column.
     """
     def __init__(self, config: Dict):
         super().__init__(config)
-        # TODO: Implement ArrowSourceBlock init
+        self.arrow_path = config.get("arrow_path")
+        if not self.arrow_path:
+            raise ValueError("ArrowSourceBlock requires 'arrow_path' in config.")
+        
+        self.split = config.get("split")
+        
+        self.source = pa.memory_map(self.arrow_path)
+        self.reader = pa.ipc.open_file(self.source)
+        self.table = self.reader.read_all()
+        
+        self.indices = self._filter_indices()
+
+    def _filter_indices(self) -> List[int]:
+        if self.split and 'split' in self.table.column_names:
+            splits = self.table.column('split').to_pylist()
+            return [i for i, s in enumerate(splits) if s == self.split]
+        return list(range(len(self.table)))
 
     def process(self, indices: List[int] = None) -> Iterator[Dict]:
         """
         Yields rows from the Arrow table.
         """
-        # TODO: Implement ArrowSourceBlock process
-        yield {}
+        target_indices = indices if indices is not None else self.indices
+        
+        for i in target_indices:
+            row_dict = self.table.slice(i, 1).to_pydict()
+            
+            kp_data = row_dict['keypoints'][0]
+            text = row_dict['text'][0]
+            
+            kp = torch.tensor(kp_data)
+            if 'shape' in row_dict:
+                shape = row_dict['shape'][0]
+                kp = kp.view(*shape)
+            
+            yield {
+                "keypoints": kp,
+                "text": text,
+                "metadata": {k: v[0] for k, v in row_dict.items() if k not in ['keypoints', 'text']}
+            }
 
     def __len__(self) -> int:
-        # TODO: Implement ArrowSourceBlock len
-        return 0
+        return len(self.indices)
+
+    def close(self):
+        if hasattr(self, 'source') and self.source:
+            self.source.close()
+            self.source = None
