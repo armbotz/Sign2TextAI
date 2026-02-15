@@ -1,92 +1,76 @@
-# Module: File Source Block
-# A concrete Data Cell that iterates over files matching a pattern. Ensures deterministic order.
+import glob
+import os
+from typing import Dict, Any, Iterator, List, Optional
+from src.core.block import Block
+from src.core.registry import register
 
+@register("blocks", "FileSourceBlock")
+class FileSourceBlock(Block):
+    """
+    A concrete Data Cell that iterates over files matching a pattern. 
+    Ensures deterministic order.
+    """
+    def __init__(self, config: Dict):
+        super().__init__(config)
+        self.path = config.get("path")
+        self.glob_pattern = config.get("glob_pattern", "*")
+        if not self.path:
+            raise ValueError("FileSourceBlock requires 'path' in config")
 
-def __init__(config: Dict):
-    """
-    Config must contain `path` and `glob_pattern`. Initialize the file iterator.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+    def process(self, data: Any = None) -> Iterator[Dict[str, Any]]:
+        """
+        Yields a dictionary {'path': str, 'metadata': dict} for each file found.
+        """
+        files = self._scan_directory(self.path, self.glob_pattern)
+        for f in files:
+            yield {"path": f, "metadata": {}}
 
+    def _scan_directory(self, path: str, pattern: str) -> List[str]:
+        """
+        Helper to perform the glob scan. MUST sort the results to ensure determinism.
+        """
+        full_pattern = os.path.join(path, pattern)
+        files = glob.glob(full_pattern, recursive=True)
+        # Filter out directories
+        files = [f for f in files if os.path.isfile(f)]
+        return sorted(files)
 
-def process(data: Any = None):
+@register("blocks", "LegacyV3SourceBlock")
+class LegacyV3SourceBlock(Block):
     """
-    Yields a dictionary `{'path': str, 'metadata': dict}` for each file found.
-    Returns: Iterator[Dict]
+    Adapts existing V3 Arrow files to the V4 Block interface.
     """
-    # TODO: Implement process
-    pass
+    def __init__(self, config: Dict):
+        super().__init__(config)
+        # TODO: Implement LegacyV3SourceBlock init
 
+    def process(self, indices: List[int] = None) -> Iterator[Dict]:
+        """
+        Yields samples from V3 Arrow file.
+        """
+        # TODO: Implement LegacyV3SourceBlock process
+        yield {}
 
-def _scan_directory(path: str, pattern: str):
-    """
-    Helper to perform the glob scan. MUST sort the results to ensure determinism.
-    Returns: List[str]
-    """
-    # TODO: Implement _scan_directory
-    pass
+    def __len__(self) -> int:
+        # TODO: Implement LegacyV3SourceBlock len
+        return 0
 
+@register("blocks", "ArrowSourceBlock")
+class ArrowSourceBlock(Block):
+    """
+    Reads from an Apache Arrow file (Memory Mapped).
+    """
+    def __init__(self, config: Dict):
+        super().__init__(config)
+        # TODO: Implement ArrowSourceBlock init
 
-def __init__(config: Dict):
-    """
-    Config: `arrow_path`. Open the Arrow file (memory mapped).
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+    def process(self, indices: List[int] = None) -> Iterator[Dict]:
+        """
+        Yields rows from the Arrow table.
+        """
+        # TODO: Implement ArrowSourceBlock process
+        yield {}
 
-
-def process(indices: List[int] = None):
-    """
-    If indices provided, yield those rows. Else yield all. Convert V3 flat schema to V4 nested dict on the fly.
-    Returns: Iterator[Dict]
-    """
-    # TODO: Implement process
-    pass
-
-
-def __len__():
-    """
-    Return total rows in Arrow file.
-    Returns: int
-    """
-    # TODO: Implement __len__
-    pass
-
-
-def __init__(config: Dict):
-    """
-    Config: `arrow_path`, `split` (optional, e.g., 'train'). Open Arrow table.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
-
-
-def process(indices: List[int] = None):
-    """
-    Yields rows from the Arrow table. If `split` was configured, only yields rows where column['split'] matches.
-    Returns: Iterator[Dict]
-    """
-    # TODO: Implement process
-    pass
-
-
-def __len__():
-    """
-    Return count of rows (matching split).
-    Returns: int
-    """
-    # TODO: Implement __len__
-    pass
-
-
-def _filter_indices():
-    """
-    Pre-compute indices that match the requested split.
-    Returns: List[int]
-    """
-    # TODO: Implement _filter_indices
-    pass
+    def __len__(self) -> int:
+        # TODO: Implement ArrowSourceBlock len
+        return 0
