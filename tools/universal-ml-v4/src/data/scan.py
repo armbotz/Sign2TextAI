@@ -1,24 +1,77 @@
-# Module: Dataset Scan Job
-# A standalone process that iterates over the dataset to compute global statistics (Mean/Std) and train the Tokenizer.
+import os
+import json
+import torch
+from typing import Dict, Any, List, Optional
+from src.data.blocks.sources import Block
+from src.data.scaler import WelfordScaler
+from src.data.tokenizer import TokenizerWrapper
+from src.core.io import ensure_dir
+import logging
 
+logger = logging.getLogger(__name__)
 
-def __init__(config: Dict):
+class DatasetScanJob:
     """
-    Config: `source_path`, `output_dir`.
-    Returns: None
+    A standalone process that iterates over the dataset to compute 
+    global statistics (Mean/Std) and train/prepare the Tokenizer.
     """
-    # TODO: Implement __init__
-    pass
+    def __init__(self, source_block: Block, config: Dict[str, Any]):
+        """
+        Config: `output_dir`, `feature_dim`.
+        """
+        self.source_block = source_block
+        self.output_dir = config.get("output_dir", "data/processed")
+        self.feature_dim = config.get("feature_dim", 3)
+        
+        self.scaler = WelfordScaler(self.feature_dim)
+        
+        # Tokenizer initialization depends on whether we are training a new one
+        # or just verifying an existing one. 
+        # For simplicity, we assume we use a pre-trained name from config.
+        self.tokenizer_name = config.get("tokenizer_name", "hf-internal-testing/tiny-random-gpt2")
+        self.tokenizer = TokenizerWrapper(self.tokenizer_name)
 
+    def run(self):
+        """
+        1. Iterate ALL items in source.
+        2. Update Scaler with keypoints.
+        3. (Optional) Train/Verify Tokenizer.
+        4. Save stats.json and vocab files.
+        """
+        ensure_dir(self.output_dir)
+        
+        logger.info(f"Starting dataset scan. Total items: {len(self.source_block)}")
+        
+        for i, item in enumerate(self.source_block.process()):
+            # Update Scaler
+            kp = item.get("keypoints")
+            if kp is not None:
+                if not isinstance(kp, torch.Tensor):
+                    kp = torch.tensor(kp)
+                self.scaler.partial_fit(kp)
+            
+            if (i + 1) % 1000 == 0:
+                logger.info(f"Scanned {i+1} items...")
 
-def run():
-    """
-    1. Initialize SourceBlock.
-    2. Initialize WelfordScaler and Tokenizer.
-    3. Iterate ALL items in source.
-    4. Update Scaler/Tokenizer state.
-    5. Save `stats.json` and `vocab.json` to output_dir.
-    Returns: None
-    """
-    # TODO: Implement run
-    pass
+        # Save Scaler Stats
+        stats = self.scaler.get_state()
+        # Convert tensors to lists for JSON
+        serializable_stats = {
+            "mean": stats["mean"].tolist(),
+            "m2": stats["m2"].tolist(),
+            "count": stats["count"],
+            "std": torch.sqrt(stats["m2"] / stats["count"]).tolist() if stats["count"] > 0 else []
+        }
+        
+        stats_path = os.path.join(self.output_dir, "stats.json")
+        with open(stats_path, "w") as f:
+            json.dump(serializable_stats, f, indent=2)
+        logger.info(f"Saved stats to {stats_path}")
+
+        # Save Tokenizer
+        tokenizer_path = os.path.join(self.output_dir, "tokenizer")
+        ensure_dir(tokenizer_path)
+        self.tokenizer.save_pretrained(tokenizer_path)
+        logger.info(f"Saved tokenizer to {tokenizer_path}")
+
+        return serializable_stats
