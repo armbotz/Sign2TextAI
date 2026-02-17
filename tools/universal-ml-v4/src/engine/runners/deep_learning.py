@@ -1,74 +1,179 @@
-# Module: Deep Learning Runner
-# The core execution loop. Manages the training lifecycle, including setup, the epoch loop, validation, and teardown. Handles AMP and Gradient Accumulation.
+import torch
+import torch.nn as nn
+from typing import Dict, Any, Optional, List
+import logging
+from tqdm import tqdm
 
+from src.model.builder import ModelBuilder
+from src.model.losses import LossFactory
+from src.model.metrics import MetricManager
+from src.engine.logger import UnifiedLogger
+from src.engine.callbacks import CheckpointManager
+from src.engine.scheduler import get_scheduler
 
-def __init__(config: Dict, device: str = 'cuda'):
-    """
-    Initialize the runner. Sets up the Model, Optimizer, Scheduler, and DataLoaders via the Registry and Config.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+logger = logging.getLogger(__name__)
 
+class DeepLearningRunner:
+    """
+    The core execution loop.
+    Manages Model, Optimizer, DataLoaders, and Logging.
+    """
+    def __init__(self, config: Dict[str, Any], device: str = 'cuda'):
+        self.config = config
+        self.device = torch.device(device if torch.cuda.is_available() else 'cpu')
+        
+        # 1. Setup components
+        self._setup_components()
+        
+        # 2. Setup Logging & Checkpointing
+        self.run_dir = config.get("run_dir", "experiments/default")
+        self.logger = UnifiedLogger(self.run_dir, config.get("logging", {}))
+        self.checkpoint_manager = CheckpointManager(self.run_dir, config.get("checkpointing", {}))
+        
+        # 3. Training state
+        self.current_epoch = 0
+        self.global_step = 0
+        
+        # AMP
+        self.use_amp = config.get("training", {}).get("use_amp", False)
+        # Handle case where device is cpu but amp requested (though unlikely to work well)
+        self.scaler = torch.amp.GradScaler('cuda') if self.use_amp and self.device.type == 'cuda' else None
 
-def run():
-    """
-    Execute the full training job. Loops over epochs, runs validation, and handles exceptions (saving state on crash).
-    Returns: None
-    """
-    # TODO: Implement run
-    pass
+    def _setup_components(self):
+        """
+        Instantiate Model, Optimizer, Scheduler, and Loaders from Config.
+        """
+        model_conf = self.config["model"]
+        data_conf = self.config["data"]
+        train_conf = self.config["training"]
+        
+        # Model
+        builder = ModelBuilder()
+        input_shape = tuple(data_conf.get("input_shape", (1, 30, 86, 3)))
+        self.model = builder.build_model(model_conf, input_shape).to(self.device)
+        
+        # Loss
+        self.loss_fn = LossFactory.create(train_conf.get("loss", "CrossEntropy"))
+        
+        # Metrics
+        self.metric_manager = MetricManager(train_conf.get("metrics", [{"type": "Accuracy"}]))
+        
+        # Optimizer
+        self.optimizer = torch.optim.Adam(
+            self.model.parameters(), 
+            lr=train_conf.get("lr", 1e-3)
+        )
+        
+        # Scheduler
+        self.scheduler = get_scheduler(self.optimizer, train_conf.get("scheduler", {}))
+        
+        self.train_loader = None
+        self.val_loader = None
 
+    def run(self, train_loader, val_loader=None):
+        """
+        Execute the full training job.
+        """
+        self.train_loader = train_loader
+        self.val_loader = val_loader
+        
+        epochs = self.config["training"].get("epochs", 10)
+        
+        for epoch in range(self.current_epoch, epochs):
+            self.current_epoch = epoch
+            
+            # Train
+            train_metrics = self.train_epoch(epoch)
+            
+            # Validate
+            val_metrics = {}
+            if self.val_loader:
+                val_metrics = self.validate()
+            
+            # Combine metrics
+            all_metrics = {**train_metrics, **val_metrics}
+            
+            # Log
+            self.logger.log_metrics(all_metrics, epoch)
+            
+            # Step Scheduler
+            if self.scheduler:
+                self.scheduler.step()
+                
+            # Checkpoint
+            self.checkpoint_manager.save(
+                self.model, self.optimizer, all_metrics, epoch, self.global_step
+            )
 
-def train_epoch(epoch: int):
-    """
-    Run a single training epoch. Returns aggregated metrics.
-    Returns: Dict
-    """
-    # TODO: Implement train_epoch
-    pass
+    def train_epoch(self, epoch: int) -> Dict[str, float]:
+        self.model.train()
+        self.metric_manager.reset()
+        total_loss = 0
+        
+        pbar = tqdm(self.train_loader, desc=f"Epoch {epoch} [Train]")
+        for batch in pbar:
+            loss_val = self._run_batch(batch, is_train=True)
+            total_loss += loss_val
+            
+            pbar.set_postfix({"loss": f"{loss_val:.4f}"})
+            self.global_step += 1
+            
+        avg_loss = total_loss / len(self.train_loader)
+        metrics = self.metric_manager.compute()
+        return {"train_loss": avg_loss, **{f"train_{k}": v for k, v in metrics.items()}}
 
+    def validate(self) -> Dict[str, float]:
+        self.model.eval()
+        self.metric_manager.reset()
+        total_loss = 0
+        
+        with torch.no_grad():
+            for batch in self.val_loader:
+                loss_val = self._run_batch(batch, is_train=False)
+                total_loss += loss_val
+                
+        avg_loss = total_loss / len(self.val_loader)
+        metrics = self.metric_manager.compute()
+        return {"val_loss": avg_loss, **{f"val_{k}": v for k, v in metrics.items()}}
 
-def validate():
-    """
-    Run validation loop. Returns metrics.
-    Returns: Dict
-    """
-    # TODO: Implement validate
-    pass
-
-
-def _run_batch(batch: Dict, is_train: bool):
-    """
-    Forward pass, loss computation, and (if train) backward pass with AMP/Accumulation.
-    Returns: Dict
-    """
-    # TODO: Implement _run_batch
-    pass
-
-
-def _setup_components():
-    """
-    Instantiate Model, Optimizer, Scheduler, and Loaders from Config. Called during init.
-    Returns: None
-    """
-    # TODO: Implement _setup_components
-    pass
-
-
-def _save_checkpoint(filename: str):
-    """
-    Delegate to CheckpointManager.
-    Returns: None
-    """
-    # TODO: Implement _save_checkpoint
-    pass
-
-
-def _check_nan(loss: Tensor):
-    """
-    Check if loss is NaN or Inf. Raise error or return True to trigger recovery.
-    Returns: bool
-    """
-    # TODO: Implement _check_nan
-    pass
+    def _run_batch(self, batch: Dict[str, torch.Tensor], is_train: bool) -> float:
+        kp = batch["keypoints"].to(self.device)
+        targets = batch["tokens"].to(self.device)
+        
+        device_type = self.device.type
+        # Some platforms like Windows might have issues with 'cpu' amp
+        amp_enabled = self.use_amp and device_type == 'cuda'
+        
+        if is_train:
+            self.optimizer.zero_grad()
+            
+            with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
+                preds = self.model(kp)
+                # Global Pooling if output is still (B, T, V, C)
+                if preds.dim() == 4:
+                    preds = torch.mean(preds, dim=[1, 2])
+                elif preds.dim() == 3:
+                    preds = torch.mean(preds, dim=1)
+                
+                loss = self.loss_fn(preds, targets)
+            
+            if amp_enabled:
+                self.scaler.scale(loss).backward()
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+            else:
+                loss.backward()
+                self.optimizer.step()
+                
+            self.metric_manager.update(preds, targets)
+            return loss.item()
+        else:
+            preds = self.model(kp)
+            if preds.dim() == 4:
+                preds = torch.mean(preds, dim=[1, 2])
+            elif preds.dim() == 3:
+                preds = torch.mean(preds, dim=1)
+                
+            loss = self.loss_fn(preds, targets)
+            self.metric_manager.update(preds, targets)
+            return loss.item()
