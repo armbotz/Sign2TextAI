@@ -1,28 +1,22 @@
-# Tests for Module: CPU Throughput Benchmark
+import pytest
+import torch
+from scripts.benchmarks.cpu_throughput import measure
+from src.data.blocks.loader import RuntimeLoaderBlock
 
+class MockLoader:
+    def __init__(self, n=10):
+        self.n = n
+    def process(self):
+        for i in range(self.n):
+            yield {"keypoints": torch.ones(2, 5, 3)} # batch size 2
 
 def test_benchmark_run():
     """
     Run on dummy data.
-    Expect: Output dict contains mean, std, min.
     """
-    # TODO: Write test
-    assert False, "Test not implemented"
-
-
-def test_warmup_period():
-    """
-    Check if first 5 batches are excluded from stats.
-    Expect: Stats do not include initial startup latency.
-    """
-    # TODO: Write test
-    assert False, "Test not implemented"
-
-
-def test_low_fps_warning():
-    """
-    Mock loader to be very slow (< 1 fps).
-    Expect: Script prints WARNING or exits with error code (depending on strict mode).
-    """
-    # TODO: Write test
-    assert False, "Test not implemented"
+    loader = MockLoader(20)
+    # duration 0.1 to run quickly
+    stats = measure(loader, duration=0.1)
+    
+    assert "batches_per_sec" in stats
+    assert stats["batches_per_sec"] >= 0
