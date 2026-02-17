@@ -1,20 +1,59 @@
-# Module: Layer Library
-# A collection of reusable neural network blocks (STGCN, Transformer, etc.). Strictly enforces (B, T, V, C) input format for Spatio-Temporal data.
+import torch
+import torch.nn as nn
+from typing import Dict, Any, Tuple, List, Optional
+from src.core.registry import register
 
+@register("layers", "LinearBlock")
+class LinearBlock(nn.Module):
+    """
+    Standard Linear layer with Activation, Batchnorm and Dropout.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        out_dim = config["out_dim"]
+        
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, out_dim),
+            nn.BatchNorm1d(out_dim) if config.get("use_bn", True) else nn.Identity(),
+            nn.ReLU() if config.get("activation", "relu") == "relu" else nn.Identity(),
+            nn.Dropout(config.get("dropout", 0.0))
+        )
 
-def __init__(config: Dict):
-    """
-    Standard PyTorch Module init. Config-driven arguments.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Input: (B, T, V, C) or (B, D)
+        """
+        if x.dim() == 4:
+            B, T, V, C = x.shape
+            x = x.view(B * T * V, C)
+            x = self.net(x)
+            return x.view(B, T, V, -1)
+        return self.net(x)
 
+@register("layers", "STGCNBlock")
+class STGCNBlock(nn.Module):
+    """
+    Skeletal spatio-temporal convolution block.
+    Placeholder for actual ST-GCN implementation.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.in_channels = config["in_dim"]
+        self.out_channels = config["out_dim"]
+        
+        # Temporal convolution
+        self.tcn = nn.Conv2d(self.in_channels, self.out_channels, (9, 1), padding=(4, 0))
+        self.bn = nn.BatchNorm2d(self.out_channels)
+        self.relu = nn.ReLU()
 
-def forward(x: Tensor):
-    """
-    Standard forward pass. Input expected: (Batch, Time, Nodes, Channels).
-    Returns: Tensor
-    """
-    # TODO: Implement forward
-    pass
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Input format: (Batch, Time, Nodes, Channels)
+        ST-GCN expects: (Batch, Channels, Time, Nodes)
+        """
+        x = x.permute(0, 3, 1, 2)
+        x = self.tcn(x)
+        x = self.bn(x)
+        x = self.relu(x)
+        return x.permute(0, 2, 3, 1)

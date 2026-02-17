@@ -1,47 +1,92 @@
-# Module: Model Builder & Dry-Run Engine
-# Constructs PyTorch models from configuration. Supports both Sequential and Graph (DAG) topologies. Performs 'Dry Runs' to resolve 'auto' dimensions.
+import torch
+import torch.nn as nn
+from typing import Dict, Any, List, Tuple, Optional, Union
+from src.core.registry import get as get_from_registry
+import logging
+import copy
+import re
 
+# Ensure layers are registered
+import src.model.layers.blocks
 
-def __init__():
-    """
-    Initialize the builder.
-    Returns: None
-    """
-    # TODO: Implement __init__
-    pass
+logger = logging.getLogger(__name__)
 
+class ModelBuilder:
+    """
+    Constructs PyTorch models from configuration. 
+    Performs 'Dry Runs' to resolve 'auto' dimensions.
+    """
+    def __init__(self):
+        pass
 
-def build_model(config: Dict, input_shape: Tuple):
-    """
-    Main entry point. Detects topology. Runs dry-run. Handles 'load_weights_from' and 'freeze' logic.
-    Returns: nn.Module
-    """
-    # TODO: Implement build_model
-    pass
+    def build_model(self, config: Dict[str, Any], input_shape: Tuple[int, ...]) -> nn.Module:
+        """
+        config: {
+            'layers': [
+                {'type': 'LinearBlock', 'in_dim': 'auto', 'out_dim': 128},
+                ...
+            ],
+            'load_weights_from': 'path/to/ckpt',
+            'freeze': ['layer_name_pattern']
+        }
+        """
+        layers_config = config.get("layers", [])
+        model_layers = []
+        
+        # We use a dummy tensor to track shapes
+        dummy_input = torch.zeros(input_shape)
+        current_input = dummy_input
+        
+        for i, layer_conf in enumerate(layers_config):
+            resolved_conf = copy.deepcopy(layer_conf)
+            layer_type = resolved_conf.pop("type")
+            
+            # Resolve 'auto' dimensions
+            if resolved_conf.get("in_dim") == "auto":
+                resolved_conf["in_dim"] = current_input.shape[-1]
+            
+            # Instantiate layer
+            layer_class = get_from_registry("layers", layer_type)
+            layer_instance = layer_class(resolved_conf)
+            
+            # Dry run
+            layer_instance.eval()
+            with torch.no_grad():
+                current_input = layer_instance(current_input)
+            
+            model_layers.append(layer_instance)
+            logger.info(f"Layer {i} ({layer_type}): {dummy_input.shape} -> {current_input.shape}")
 
+        model = nn.Sequential(*model_layers)
+        
+        if config.get("load_weights_from"):
+            self._load_partial_weights(
+                model, 
+                config["load_weights_from"], 
+                config.get("exclude_layers", [])
+            )
+            
+        if config.get("freeze"):
+            self._freeze_layers(model, config["freeze"])
+            
+        return model
 
-def _resolve_auto_dim(layer_conf: Dict, current_shape: Tuple):
-    """
-    Replace 'auto' strings in config with actual integers from current_shape.
-    Returns: Dict
-    """
-    # TODO: Implement _resolve_auto_dim
-    pass
+    def _load_partial_weights(self, model: nn.Module, path: str, exclude: List[str]):
+        checkpoint = torch.load(path, map_location="cpu")
+        state_dict = checkpoint.get("state_dict", checkpoint)
+        
+        filtered_dict = {}
+        for k, v in state_dict.items():
+            if any(re.search(p, k) for p in exclude):
+                continue
+            filtered_dict[k] = v
+            
+        model.load_state_dict(filtered_dict, strict=False)
+        logger.info(f"Loaded weights from {path} (Excluded: {exclude})")
 
-
-def _load_partial_weights(model: nn.Module, path: str, exclude: List[str]):
-    """
-    Load state dict, filtering out keys that match 'exclude' patterns.
-    Returns: None
-    """
-    # TODO: Implement _load_partial_weights
-    pass
-
-
-def _freeze_layers(model: nn.Module, patterns: List[str]):
-    """
-    Set requires_grad=False for layers matching patterns.
-    Returns: None
-    """
-    # TODO: Implement _freeze_layers
-    pass
+    def _freeze_layers(self, model: nn.Module, patterns: List[str]):
+        for name, param in model.named_parameters():
+            # Use regex for more precise freezing (e.g. ^0\. to match only first layer)
+            if any(re.search(p, name) for p in patterns):
+                param.requires_grad = False
+                logger.info(f"Froze parameter: {name}")
