@@ -1,6 +1,6 @@
 import pytest
 import torch
-from src.model.metrics import Accuracy, MetricManager
+from src.model.metrics import Accuracy, TopKAccuracy, MetricManager
 
 def test_accuracy_calculation():
     """
@@ -20,6 +20,28 @@ def test_accuracy_calculation():
     acc.update(preds, targets)
     val = acc.compute()
     assert val == pytest.approx(0.5)
+
+def test_top_k_accuracy():
+    """
+    Check if target is in top 2.
+    """
+    metric = TopKAccuracy({"k": 2})
+    # Target 2 is at index 2 (prob 0.2), top 2 are indices 0, 1
+    preds = torch.tensor([
+        [0.5, 0.3, 0.2] # Top 2: [0, 1]. Target 2: NO
+    ])
+    targets = torch.tensor([2])
+    metric.update(preds, targets)
+    assert metric.compute() == 0.0
+    
+    metric.reset()
+    # Target 1 is at index 1 (prob 0.3), top 2 are indices 0, 1
+    preds = torch.tensor([
+        [0.5, 0.3, 0.2] # Top 2: [0, 1]. Target 1: YES
+    ])
+    targets = torch.tensor([1])
+    metric.update(preds, targets)
+    assert metric.compute() == 1.0
 
 def test_metric_manager():
     config = [{"type": "Accuracy"}]

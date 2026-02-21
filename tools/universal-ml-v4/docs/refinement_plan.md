@@ -16,19 +16,20 @@ This plan addresses the critiques in `docs/verification_report.md` and outlines 
 - [x] **`src/model/losses.py`**: Fixed bare `except:` to `except Exception:`.
 - [x] **`tests/scripts`**: Fixed `PYTHONPATH` issues in subprocess tests.
 
-## Phase 2: ASL Specialization (Word-Level Classifier) - NEXT
+## Phase 2: ASL Specialization (Word-Level Classifier) - COMPLETED
 
 ### 2.1 Metrics & Vocabulary
-- [ ] **`src/model/metrics.py`**: Implement `TopKAccuracy` metric.
-- [ ] **Gloss Vocabulary**: Create a "Gloss Tokenizer" (Simple Word-to-ID mapping) for ASL Citizen classification.
+- [x] **`src/model/metrics.py`**: Implemented `TopKAccuracy` metric.
+- [x] **Gloss Vocabulary**: Created `GlossTokenizer` (Simple Word-to-ID mapping) in `src/data/tokenizer.py`.
 
 ### 2.2 Visualization
-- [ ] **Skeleton Connections**: Define the 86-point MediaPipe connection list based on `docs/data/data_documentation.md`.
+- [x] **Skeleton Connections**: Defined 86-point MediaPipe connections in `config/connections.yaml`.
 
 ### 2.3 MLP Test Run
-- [ ] **`config/asl_mlp_test.yaml`**: Create a configuration for a simple MLP classifier using the real paths from documentation.
+- [x] **`config/asl_mlp_test.yaml`**: Created a configuration for a simple MLP classifier using real paths.
+- [x] **Optimization Verify**: Added `test_batch_overfit` to verify the runner can actually train models.
 
-## Phase 3: Pre-training & Fine-tuning (Seq2Seq) - HOLD
+## Phase 3: Pre-training & Fine-tuning (Seq2Seq) - NEXT
 
 ### 3.1 Model Suggestion
 - **Proposed Architecture**: ST-GCN + Transformer Decoder.
@@ -39,11 +40,6 @@ This plan addresses the critiques in `docs/verification_report.md` and outlines 
 - [ ] **`src/engine/runners/deep_learning.py`**: Enhance for translation tasks.
 - [ ] **`src/inference/predictor.py`**: Implement sequence decoding logic.
 
-## Information Provided in `data_documentation.md` (Checked)
-- [x] **86-point MediaPipe Index Mapping**: Detailed ranges provided (Pose 0-32, Face 33-500, etc.)
-- [x] **Data Paths**: Real paths for How2Sign and ASL Citizen parquets established.
-- [ ] **86-point Adjacency Matrix**: Need to derive the connections for the 86 selected indices specifically.
-
 ## Timeline
-1. **Current**: Phase 1 finished and verified.
-2. **Next Action**: Implement Phase 2 (Metrics, Vocab, MLP Config).
+1. **Current**: Phase 1 & 2 finished and verified.
+2. **Next Action**: User to run MLP test or proceed to Phase 3.

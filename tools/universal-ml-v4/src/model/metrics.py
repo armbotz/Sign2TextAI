@@ -38,6 +38,38 @@ class Accuracy(AbstractMetric):
         self.correct = 0
         self.total = 0
 
+@register("metrics", "TopKAccuracy")
+class TopKAccuracy(AbstractMetric):
+    def __init__(self, config: Dict[str, Any]):
+        self.k = config.get("k", 5)
+        self.correct = 0
+        self.total = 0
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        # preds: (B, C) or (B, T, C)
+        # targets: (B) or (B, T)
+        if preds.dim() == 3:
+            # Flatten B and T
+            preds = preds.reshape(-1, preds.shape[-1])
+            targets = targets.reshape(-1)
+            
+        _, top_k_indices = preds.topk(self.k, dim=-1)
+        
+        # Expand targets to match top_k_indices shape: (N, K)
+        correct_mask = top_k_indices.eq(targets.unsqueeze(-1).expand_as(top_k_indices))
+        
+        self.correct += correct_mask.sum().item()
+        self.total += targets.numel()
+
+    def compute(self) -> float:
+        if self.total == 0:
+            return 0.0
+        return self.correct / self.total
+
+    def reset(self):
+        self.correct = 0
+        self.total = 0
+
 class MetricManager:
     """
     Orchestrates multiple metrics.

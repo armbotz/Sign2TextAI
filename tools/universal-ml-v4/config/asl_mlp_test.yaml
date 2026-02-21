@@ -1,0 +1,50 @@
+# ASL Citizen MLP Test Configuration
+name: "asl_citizen_mlp_v1"
+run_dir: "experiments/asl_mlp_test"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+
+data:
+  # Real paths from docs/data/data_documentation.md
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_val.arrow"
+  input_shape: [32, 30, 86, 3] # [B, T, V, C]
+  tokenizer_name: "hf-internal-testing/tiny-random-gpt2" # Placeholder until vocab is built
+
+training:
+  lr: 0.001
+  epochs: 5
+  batch_size: 32
+  use_amp: true
+  loss: "CrossEntropy"
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "cosine"
+    warmup_steps: 100
+
+model:
+  layers:
+    - type: "LinearBlock"
+      in_dim: 3 # Per node/frame
+      out_dim: 128
+      dropout: 0.1
+    - type: "LinearBlock"
+      in_dim: "auto"
+      out_dim: 256
+    - type: "LinearBlock"
+      in_dim: "auto"
+      out_dim: 2731 # Num unique glosses in ASL Citizen
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3
