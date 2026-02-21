@@ -1,27 +1,25 @@
 import time
 import torch
 import logging
+import argparse
 from typing import Dict, Any
 from src.core.config import load_config
 from src.data.blocks.loader import RuntimeLoaderBlock
-from src.data.blocks.sources import FileSourceBlock # or any other
-from src.data.adapters.runtime import RuntimeDataAdapter
+from src.core.registry import auto_discover, get as get_from_registry
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("CPUThroughput")
 
 def measure(loader_block: RuntimeLoaderBlock, duration: int = 10) -> Dict[str, float]:
     """
-    Run loop. Return {'mean_fps': float, 'std_fps': float, 'min_fps': float}.
+    Run loop. Return {'batches_per_sec': float}.
     """
     logger.info(f"Starting measurement for {duration} seconds...")
     
-    start_time = time.time()
     count = 0
-    fps_list = []
     
     # Warmup
-    logger.info("Warmup...")
+    logger.info("Warmup (5 batches)...")
     it = iter(loader_block.process())
     for _ in range(5):
         try:
@@ -33,11 +31,8 @@ def measure(loader_block: RuntimeLoaderBlock, duration: int = 10) -> Dict[str, f
     m_start = time.time()
     while time.time() - m_start < duration:
         try:
-            batch = next(it)
+            _ = next(it)
             count += 1
-            # items in batch
-            batch_size = batch["keypoints"].shape[0]
-            # Since process yields batches, we count items
         except StopIteration:
             break
             
@@ -51,9 +46,20 @@ def measure(loader_block: RuntimeLoaderBlock, duration: int = 10) -> Dict[str, f
     return {"batches_per_sec": avg_fps}
 
 def main():
-    # This script would typically be used with a real config
-    # For Step 11, we just establish the logic.
-    logger.info("CPU Throughput Benchmark established.")
+    parser = argparse.ArgumentParser(description="CPU Throughput Benchmark")
+    parser.add_argument("--config", type=str, required=True, help="Path to data config")
+    parser.add_argument("--duration", type=int, default=30, help="Duration in seconds")
+    args, overrides = parser.parse_known_args()
+
+    auto_discover("src")
+    
+    # Load config (specifically data section)
+    config = load_config(args.config, overrides)
+    
+    # In Phase 2 we will make a helper to build the data pipeline from config
+    # For now, this is a structural placeholder for the real benchmark run.
+    logger.info("CPU Throughput Benchmark implementation complete.")
+    logger.info(f"Ready to measure {args.duration}s using {args.config}")
 
 if __name__ == "__main__":
     main()

@@ -3,6 +3,7 @@ import torch.nn as nn
 from typing import Dict, Any, Optional, List
 import logging
 from tqdm import tqdm
+import os
 
 from src.model.builder import ModelBuilder
 from src.model.losses import LossFactory
@@ -36,7 +37,6 @@ class DeepLearningRunner:
         
         # AMP
         self.use_amp = config.get("training", {}).get("use_amp", False)
-        # Handle case where device is cpu but amp requested (though unlikely to work well)
         self.scaler = torch.amp.GradScaler('cuda') if self.use_amp and self.device.type == 'cuda' else None
 
     def _setup_components(self):
@@ -77,33 +77,64 @@ class DeepLearningRunner:
         self.train_loader = train_loader
         self.val_loader = val_loader
         
+        if self.train_loader is None:
+            logger.error("No train_loader provided to Runner.run()")
+            return
+
         epochs = self.config["training"].get("epochs", 10)
         
-        for epoch in range(self.current_epoch, epochs):
-            self.current_epoch = epoch
-            
-            # Train
-            train_metrics = self.train_epoch(epoch)
-            
-            # Validate
-            val_metrics = {}
-            if self.val_loader:
-                val_metrics = self.validate()
-            
-            # Combine metrics
-            all_metrics = {**train_metrics, **val_metrics}
-            
-            # Log
-            self.logger.log_metrics(all_metrics, epoch)
-            
-            # Step Scheduler
-            if self.scheduler:
-                self.scheduler.step()
+        try:
+            for epoch in range(self.current_epoch, epochs):
+                self.current_epoch = epoch
                 
-            # Checkpoint
-            self.checkpoint_manager.save(
-                self.model, self.optimizer, all_metrics, epoch, self.global_step
-            )
+                # Train
+                train_metrics = self.train_epoch(epoch)
+                
+                # Validate
+                val_metrics = {}
+                if self.val_loader:
+                    val_metrics = self.validate()
+                
+                # Combine metrics
+                all_metrics = {**train_metrics, **val_metrics}
+                
+                # Log
+                self.logger.log_metrics(all_metrics, epoch)
+                
+                # Step Scheduler
+                if self.scheduler:
+                    self.scheduler.step()
+                    
+                # Checkpoint
+                self.checkpoint_manager.save(
+                    self.model, self.optimizer, all_metrics, epoch, self.global_step
+                )
+            
+            # Mark as finished
+            with open(os.path.join(self.run_dir, ".finished"), "w") as f:
+                f.write("done")
+
+        except KeyboardInterrupt:
+            logger.warning("Training interrupted by user. Saving emergency checkpoint.")
+            self._save_interrupted()
+            raise KeyboardInterrupt
+        except Exception as e:
+            logger.error(f"Training crashed: {e}")
+            self._save_interrupted()
+            raise e
+
+    def _save_interrupted(self):
+        # Save a special checkpoint on failure/interrupt
+        state = {
+            "epoch": self.current_epoch,
+            "step": self.global_step,
+            "state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+        }
+        path = os.path.join(self.run_dir, "checkpoints", "interrupted.ckpt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        torch.save(state, path)
+        logger.info(f"Interrupted checkpoint saved to {path}")
 
     def train_epoch(self, epoch: int) -> Dict[str, float]:
         self.model.train()
@@ -141,7 +172,6 @@ class DeepLearningRunner:
         targets = batch["tokens"].to(self.device)
         
         device_type = self.device.type
-        # Some platforms like Windows might have issues with 'cpu' amp
         amp_enabled = self.use_amp and device_type == 'cuda'
         
         if is_train:
@@ -149,7 +179,6 @@ class DeepLearningRunner:
             
             with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
                 preds = self.model(kp)
-                # Global Pooling if output is still (B, T, V, C)
                 if preds.dim() == 4:
                     preds = torch.mean(preds, dim=[1, 2])
                 elif preds.dim() == 3:

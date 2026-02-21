@@ -55,5 +55,5 @@ class LossFactory:
         try:
             loss_cls = get_from_registry("losses", name)
             return loss_cls(params or {})
-        except:
-            raise ValueError(f"Unknown loss type: {name}")
+        except Exception as e:
+            raise ValueError(f"Unknown loss type: {name}. Error: {e}")

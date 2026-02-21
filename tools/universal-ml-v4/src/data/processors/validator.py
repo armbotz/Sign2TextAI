@@ -1,6 +1,7 @@
 import pyarrow as pa
 import torch
 import logging
+import math
 from typing import Dict, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -30,14 +31,21 @@ class DataValidator:
                 # 1. NaN check
                 if not self.allow_nans:
                     kp_data = row.get("keypoints", [[]])[0]
-                    if any(v is None for v in kp_data):
-                         logger.error(f"Row {i} contains null values.")
-                         return False
+                    # Check for None, NaN (float) or NaN (tensor)
+                    for val in kp_data:
+                        if val is None:
+                            logger.error(f"Row {i} contains None value.")
+                            return False
+                        if isinstance(val, float) and math.isnan(val):
+                            logger.error(f"Row {i} contains NaN float.")
+                            return False
+                        if torch.is_tensor(val) and torch.isnan(val).any():
+                            logger.error(f"Row {i} contains NaN tensor.")
+                            return False
                 
-                # 2. Shape check (if shape info is available)
+                # 2. Shape check
                 if self.expected_shape and "shape" in row:
                     actual_shape = row["shape"][0]
-                    # Compare non-dynamic dimensions
                     for dim_idx, expected_dim in enumerate(self.expected_shape):
                         if expected_dim != -1 and actual_shape[dim_idx] != expected_dim:
                             logger.error(f"Row {i} shape mismatch. Expected {self.expected_shape}, got {actual_shape}")
