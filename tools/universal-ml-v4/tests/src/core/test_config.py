@@ -14,7 +14,8 @@ def temp_config_file():
         root: "/tmp"
         num_workers: 4
     data:
-        path: "${system.root}/data"
+        train_path: "${system.root}/train.arrow"
+        val_path: "${system.root}/val.arrow"
     training:
         lr: 0.01
     """
@@ -45,14 +46,14 @@ def test_nested_override(temp_config_file):
 
 def test_variable_interpolation(temp_config_file):
     """
-    Config has `root: /tmp` and `path: ${system.root}/data`. Load it.
-    Expect: `path` resolves to `/tmp/data`.
+    Config has `root: /tmp` and `train_path: ${system.root}/train.arrow`. Load it.
+    Expect: `train_path` resolves to `/tmp/train.arrow`.
     """
     config = load_config(temp_config_file)
     # Note: OmegaConf resolution happens at access time or can be resolved.
     # Our load_config should resolve it.
-    # On Windows /tmp might be messy but let's check string equality
-    assert config.data.path == "/tmp/data"
+    assert config.data.train_path == "/tmp/train.arrow"
+    assert config.data.val_path == "/tmp/val.arrow"
 
 def test_validation_error(temp_config_file):
     """

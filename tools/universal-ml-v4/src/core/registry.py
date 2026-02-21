@@ -72,27 +72,26 @@ def auto_discover(src_root: str, pattern: str = "src"):
     import sys
     import os
     
-    # Ensure root is in path
-    if src_root not in sys.path:
-        sys.path.insert(0, src_root)
+    # Ensure CWD is in path so 'src.xxx' imports work
+    cwd = os.getcwd()
+    if cwd not in sys.path:
+        sys.path.insert(0, cwd)
 
     for root, dirs, files in os.walk(src_root):
         for file in files:
             if file.endswith(".py") and not file.startswith("__"):
-                # Construct module path
-                rel_path = os.path.relpath(os.path.join(root, file), src_root)
+                # Construct module path relative to CWD so it matches normal imports
+                # e.g. "src/data/adapters/runtime.py" -> "src.data.adapters.runtime"
+                rel_path = os.path.relpath(os.path.join(root, file), cwd)
                 module_name = rel_path.replace(os.sep, ".")[:-3]  # remove .py
-                
-                # Check if it matches pattern (e.g. only inside 'src')
-                # If pattern is provided, we only import if the module name starts with it or path contains it
-                if pattern and pattern not in module_name.split(".")[0]:
-                     # Special case: if we are testing with a dummy pkg in root, allow it
-                     pass
+
+                # Skip modules already imported to avoid duplicate registration
+                if module_name in sys.modules:
+                    continue
 
                 try:
                     importlib.import_module(module_name)
-                except ImportError as e:
-                    # Depending on strictness, we might log warning
+                except ImportError:
                     pass
-                except Exception as e:
+                except Exception:
                     pass

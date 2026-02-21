@@ -1,12 +1,13 @@
 
 from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, ConfigDict
 from omegaconf import OmegaConf
 import json
 import os
 
 # --- Configuration Schema ---
 class SystemConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
     root: str = Field(".", description="Root directory")
     num_workers: int = Field(0, ge=0, description="Number of dataloader workers")
     persistent_workers: bool = Field(False, description="Keep workers alive")
@@ -14,17 +15,57 @@ class SystemConfig(BaseModel):
     priority: str = Field("normal", description="Process priority")
 
 class DataConfig(BaseModel):
-    path: str = Field(..., description="Path to data")
+    model_config = ConfigDict(extra="allow")
+    train_path: str = Field(..., description="Path to training arrow file")
+    val_path: str = Field(..., description="Path to validation arrow file")
+    input_shape: Optional[List[Any]] = Field(None, description="Expected input shape [B, T, V, C]")
+    tokenizer_name: Optional[str] = Field(None, description="HF tokenizer model name")
     batch_size: int = Field(32, gt=0, description="Batch size")
 
+class SchedulerConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: str = Field("cosine", description="Scheduler type")
+    warmup_steps: int = Field(0, ge=0, description="Warmup steps")
+
+class MetricConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: str = Field(..., description="Metric type name")
+    k: Optional[int] = Field(None, description="K for top-k metrics")
+
 class TrainingConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
     lr: float = Field(0.001, gt=0, description="Learning Rate")
     epochs: int = Field(10, gt=0, description="Number of epochs")
+    batch_size: int = Field(32, gt=0, description="Batch size")
+    use_amp: bool = Field(False, description="Use automatic mixed precision")
+    loss: str = Field("CrossEntropy", description="Loss function name")
+    metrics: List[MetricConfig] = Field(default_factory=list, description="Metric configs")
+    scheduler: Optional[SchedulerConfig] = Field(None, description="LR scheduler config")
+
+class ModelConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    layers: List[Dict[str, Any]] = Field(default_factory=list, description="Model layer configs")
+
+class LoggingConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    use_tensorboard: bool = Field(False, description="Enable TensorBoard logging")
+
+class CheckpointConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    monitor_metric: str = Field("val_loss", description="Metric to monitor")
+    monitor_mode: str = Field("min", description="min or max")
+    save_top_k: int = Field(1, ge=1, description="Number of best checkpoints to keep")
 
 class Config(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    name: str = Field("default", description="Experiment name")
+    run_dir: str = Field("experiments/default", description="Run output directory")
     system: SystemConfig = Field(default_factory=SystemConfig)
     data: DataConfig = Field(..., description="Data Config")
     training: TrainingConfig = Field(default_factory=TrainingConfig)
+    model: ModelConfig = Field(default_factory=ModelConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    checkpointing: CheckpointConfig = Field(default_factory=CheckpointConfig)
 
 # --- Config Manager ---
 

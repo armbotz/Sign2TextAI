@@ -8,11 +8,16 @@ system:
   priority: "high"
 
 data:
-  # Paths match verification report and data_documentation.md
-  train_path: "data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
-  val_path: "data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  # Arrow output paths (absolute — centralized under Sign2TextAI/data/)
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
   input_shape: [null, 30, 86, 3] # [B, T, V, C] - Null batch for flexible inference
-  tokenizer_name: "hf-internal-testing/tiny-random-gpt2" 
+  tokenizer_name: "hf-internal-testing/tiny-random-gpt2"
+  # Raw data paths
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]  # Merge these into one training arrow file
 
 training:
   lr: 0.001

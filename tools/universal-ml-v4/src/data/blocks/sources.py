@@ -87,6 +87,7 @@ class ArrowSourceBlock(Block):
     """
     Reads from an Apache Arrow file (Memory Mapped).
     Supports filtering by 'split' column.
+    Picklable for multi-worker DataLoader (re-opens file in each worker).
     """
     def __init__(self, config: Dict):
         super().__init__(config)
@@ -95,12 +96,28 @@ class ArrowSourceBlock(Block):
             raise ValueError("ArrowSourceBlock requires 'arrow_path' in config.")
         
         self.split = config.get("split")
-        
+        self._open_file()
+
+    def _open_file(self):
+        """Open the Arrow file and read the table. Called in __init__ and __setstate__."""
         self.source = pa.memory_map(self.arrow_path)
         self.reader = pa.ipc.open_file(self.source)
         self.table = self.reader.read_all()
-        
         self.indices = self._filter_indices()
+
+    def __getstate__(self):
+        """Exclude unpicklable PyArrow objects from pickle state."""
+        state = self.__dict__.copy()
+        state.pop("source", None)
+        state.pop("reader", None)
+        state.pop("table", None)
+        state.pop("indices", None)
+        return state
+
+    def __setstate__(self, state):
+        """Re-open the Arrow file in the worker process."""
+        self.__dict__.update(state)
+        self._open_file()
 
     def _filter_indices(self) -> List[int]:
         if self.split and 'split' in self.table.column_names:

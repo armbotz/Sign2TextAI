@@ -44,7 +44,20 @@ def prepare_data_if_missing(config):
     
     if not os.path.exists(train_path) or not os.path.exists(val_path):
         logger.info("Arrow files missing. Running ASLProcessor...")
-        processor = ASLProcessor() # Uses defaults or could be configured
+        processor_config = {
+            "num_workers": config.system.num_workers,
+        }
+        # Pass raw data paths from config if available
+        if hasattr(config.data, "raw_keypoints_dir") and config.data.raw_keypoints_dir:
+            processor_config["raw_keypoints_dir"] = config.data.raw_keypoints_dir
+        if hasattr(config.data, "csv_splits_dir") and config.data.csv_splits_dir:
+            processor_config["csv_splits_dir"] = config.data.csv_splits_dir
+        if hasattr(config.data, "arrow_output_dir") and config.data.arrow_output_dir:
+            processor_config["output_dir"] = config.data.arrow_output_dir
+        if hasattr(config.data, "combine_splits_for_train") and config.data.combine_splits_for_train:
+            processor_config["combine_splits_for_train"] = list(config.data.combine_splits_for_train)
+
+        processor = ASLProcessor(processor_config)
         processor.process()
     else:
         logger.info("Training-ready data found. Skipping ETL.")

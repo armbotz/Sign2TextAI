@@ -33,8 +33,9 @@ class ModelBuilder:
         layers_config = config.get("layers", [])
         model_layers = []
         
-        # We use a dummy tensor to track shapes
-        dummy_input = torch.zeros(input_shape)
+        # We use a dummy tensor to track shapes (replace None/null dims with 1)
+        concrete_shape = [s if s is not None else 1 for s in input_shape]
+        dummy_input = torch.zeros(concrete_shape)
         current_input = dummy_input
         
         for i, layer_conf in enumerate(layers_config):
