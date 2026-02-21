@@ -158,10 +158,12 @@ class DeepLearningRunner:
         self.metric_manager.reset()
         total_loss = 0
         
+        pbar = tqdm(self.val_loader, desc=f"Epoch {self.current_epoch} [Val]")
         with torch.no_grad():
-            for batch in self.val_loader:
+            for batch in pbar:
                 loss_val = self._run_batch(batch, is_train=False)
                 total_loss += loss_val
+                pbar.set_postfix({"loss": f"{loss_val:.4f}"})
                 
         avg_loss = total_loss / len(self.val_loader)
         metrics = self.metric_manager.compute()
@@ -169,7 +171,7 @@ class DeepLearningRunner:
 
     def _run_batch(self, batch: Dict[str, torch.Tensor], is_train: bool) -> float:
         kp = batch["keypoints"].to(self.device)
-        targets = batch["tokens"].to(self.device)
+        targets = batch["class_id"].to(self.device)
         
         device_type = self.device.type
         amp_enabled = self.use_amp and device_type == 'cuda'

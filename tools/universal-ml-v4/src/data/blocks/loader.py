@@ -81,7 +81,8 @@ class RuntimeLoaderBlock(Block):
             num_workers=self.num_workers,
             collate_fn=collate_fn,
             pin_memory=self.pin_memory,
-            persistent_workers=self.num_workers > 0
+            persistent_workers=config.get("persistent_workers", self.num_workers > 0),
+            prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
         )
 
     def process(self, data: Any = None) -> Iterator[Dict[str, Any]]:

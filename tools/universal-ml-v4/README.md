@@ -12,19 +12,24 @@ A modular, config-driven machine learning pipeline for skeletal pose data, desig
 ## Quick Start
 
 ### 1. Installation
-```bash
-pip install -e .
+```powershell
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -e ".[dev]"
 ```
 
-### 2. Prepare Data
-```bash
-python scripts/train.py --config config/prep_data.yaml
+### 2. Run Training (ASL Citizen MLP Test)
+```powershell
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_mlp_test.yaml
 ```
+> On first run, the ASL Processor will convert raw Parquet keypoints → Arrow format (~10-15 min with 4 workers).
+> Subsequent runs skip this step if Arrow files already exist.
 
-### 3. Run Training
-```bash
-python scripts/train.py --config config/baseline.yaml
+### 3. Monitor with TensorBoard
+```powershell
+.venv\Scripts\tensorboard --logdir experiments/asl_mlp_test
 ```
+Then open http://localhost:6006 in your browser.
 
 ### 4. Run Benchmarks
 ```bash

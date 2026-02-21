@@ -57,3 +57,41 @@ class STGCNBlock(nn.Module):
         x = self.bn(x)
         x = self.relu(x)
         return x.permute(0, 2, 3, 1)
+
+
+@register("layers", "GlobalPoolBlock")
+class GlobalPoolBlock(nn.Module):
+    """
+    Reduces spatial/temporal dimensions via global pooling.
+
+    Transforms [B, T, V, C] → [B, C] so the classification head
+    only projects a C-dim vector to num_classes, avoiding a massive
+    [B, T, V, num_classes] intermediate tensor.
+
+    Config options:
+        mode: "mean" (default), "max", or "flatten"
+        dims: list of dims to pool (default: [1, 2] for T and V)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.mode = config.get("mode", "mean")
+        self.dims = config.get("dims", [1, 2])  # Pool T and V by default
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Input:  (B, T, V, C) or (B, T, C) or any shape
+        Output: (B, C) after pooling over specified dims
+        """
+        if self.mode == "mean":
+            return torch.mean(x, dim=self.dims)
+        elif self.mode == "max":
+            # Pool sequentially for multi-dim max
+            result = x
+            for d in sorted(self.dims, reverse=True):
+                result = torch.max(result, dim=d).values
+            return result
+        elif self.mode == "flatten":
+            # Flatten all pooled dims into one and keep batch
+            return x.flatten(start_dim=1)
+        else:
+            raise ValueError(f"Unknown pool mode: {self.mode}. Use 'mean', 'max', or 'flatten'.")

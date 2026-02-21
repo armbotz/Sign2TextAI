@@ -27,6 +27,7 @@ dependencies = [
     "mediapipe==0.10.21",
     "tokenizers",
     "transformers",
+    "tensorboard",
 ]
 
 [project.optional-dependencies]

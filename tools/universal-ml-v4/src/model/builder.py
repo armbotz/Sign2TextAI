@@ -52,11 +52,11 @@ class ModelBuilder:
             
             # Dry run
             layer_instance.eval()
-            with torch.no_grad():
-                current_input = layer_instance(current_input)
+            prev_shape = current_input.shape
+            current_input = layer_instance(current_input)
             
             model_layers.append(layer_instance)
-            logger.info(f"Layer {i} ({layer_type}): {dummy_input.shape} -> {current_input.shape}")
+            logger.info(f"Layer {i} ({layer_type}): {prev_shape} -> {current_input.shape}")
 
         model = nn.Sequential(*model_layers)
         

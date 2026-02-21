@@ -64,8 +64,13 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         for aug in self.augmentations:
             kp = aug(kp)
 
+        # 4. Extract class_id for classification (from metadata)
+        metadata = row.get("metadata", {})
+        class_id = metadata.get("class_id", -1)
+
         return {
             "keypoints": kp,
             "tokens": tokens_tensor,
+            "class_id": torch.tensor(class_id, dtype=torch.long),
             "text": text # Keep original text for debugging
         }

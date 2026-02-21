@@ -104,9 +104,16 @@ def main():
         adapter = RuntimeDataAdapter(tokenizer=tokenizer)
         
         loader_block_cls = get_from_registry("blocks", "RuntimeLoaderBlock")
+        loader_config = {
+            "batch_size": config.training.batch_size,
+            "num_workers": config.system.num_workers,
+            "persistent_workers": getattr(config.system, "persistent_workers", True),
+            "pin_memory": True,
+            "prefetch_factor": getattr(config.system, "prefetch_factor", 2),
+        }
         train_loader_block = loader_block_cls(
-            train_source, adapter, 
-            {"batch_size": config.training.batch_size, "num_workers": config.system.num_workers}
+            train_source, adapter,
+            {**loader_config, "shuffle": True}
         )
         
         # Build Val Loader
@@ -115,8 +122,8 @@ def main():
             "split": "val"
         })
         val_loader_block = loader_block_cls(
-            val_source, adapter, 
-            {"batch_size": config.training.batch_size, "num_workers": config.system.num_workers, "shuffle": False}
+            val_source, adapter,
+            {**loader_config, "shuffle": False}
         )
         
     except Exception as e:

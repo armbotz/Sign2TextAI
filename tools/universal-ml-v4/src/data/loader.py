@@ -41,7 +41,10 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
         padded_tokens = torch.tensor([])
         token_mask = torch.tensor([])
 
-    # 3. Metadata
+    # 3. Collate class_id for classification
+    class_ids = torch.stack([item["class_id"] for item in batch]) if "class_id" in batch[0] else torch.tensor([])
+
+    # 4. Metadata
     metadata = [item.get("metadata", {}) for item in batch]
     # Add text for reference
     texts = [item.get("text", "") for item in batch]
@@ -51,6 +54,7 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
         "kp_mask": kp_mask,
         "tokens": padded_tokens,
         "token_mask": token_mask,
+        "class_id": class_ids,
         "text": texts,
         "metadata": metadata
     }

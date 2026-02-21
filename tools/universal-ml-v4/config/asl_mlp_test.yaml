@@ -22,7 +22,7 @@ data:
 training:
   lr: 0.001
   epochs: 5
-  batch_size: 32
+  batch_size: 128 
   use_amp: true
   loss: "CrossEntropy"
   metrics:
@@ -42,9 +42,11 @@ model:
     - type: "LinearBlock"
       in_dim: "auto"
       out_dim: 256
+    - type: "GlobalPoolBlock"   # [B, T, V, 256] → [B, 256] (pool before classify)
+      mode: "mean"
     - type: "LinearBlock"
       in_dim: "auto"
-      out_dim: 2731 
+      out_dim: 2731
 
 logging:
   use_tensorboard: true
