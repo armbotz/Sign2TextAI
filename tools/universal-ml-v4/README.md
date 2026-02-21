@@ -27,9 +27,14 @@ $env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_m
 
 ### 3. Monitor with TensorBoard
 ```powershell
-.venv\Scripts\tensorboard --logdir experiments/asl_mlp_test
+# View ALL experiments (grouped by date/version):
+.venv\Scripts\tensorboard --logdir experiments/
+# Or a specific day:
+.venv\Scripts\tensorboard --logdir experiments/2026-02-20/
 ```
 Then open http://localhost:6006 in your browser.
+
+> Each training run creates a unique folder: `experiments/YYYY-MM-DD/name_vNNN/`
 
 ### 4. Run Benchmarks
 ```bash

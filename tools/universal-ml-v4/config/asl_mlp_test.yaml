@@ -12,7 +12,8 @@ data:
   train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
   val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
   input_shape: [null, 30, 86, 3] # [B, T, V, C] - Null batch for flexible inference
-  tokenizer_name: "hf-internal-testing/tiny-random-gpt2"
+  task_mode: "classification"  # "classification" = skip tokenizer, "seq2seq" = use tokenizer
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M"  # Reserved for future seq2seq
   # Raw data paths
   raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
   csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
@@ -21,8 +22,10 @@ data:
 
 training:
   lr: 0.001
-  epochs: 5
-  batch_size: 128 
+  epochs: 50
+  batch_size: 128
+  sampler: "bucket"            # BucketSampler groups similar-length sequences
+  max_vram_tokens: 16000       # budget cap: batch_size × max_T_in_batch
   use_amp: true
   loss: "CrossEntropy"
   metrics:

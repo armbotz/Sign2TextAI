@@ -2,17 +2,17 @@ import torch
 from torch.utils.data import Sampler
 from typing import List, Dict, Any, Tuple, Iterator, Union
 import random
+import numpy as np
 
 def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
     """
     Pad sequences to max length in batch. Stack tensors.
-    Expected batch item keys: 'keypoints', 'tokens'
+    Uses efficient padding for variable-length keypoint sequences.
     """
     if not batch:
         return {}
 
     # 1. Collate Keypoints (Time, Nodes, Channels)
-    # Different samples might have different Time dimensions
     kp_list = [item["keypoints"] for item in batch]
     max_kp_time = max(kp.shape[0] for kp in kp_list)
     nodes = kp_list[0].shape[1]
@@ -38,15 +38,14 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
             padded_tokens[i, :l] = tokens
             token_mask[i, :l] = True
     else:
-        padded_tokens = torch.tensor([])
-        token_mask = torch.tensor([])
+        padded_tokens = torch.tensor([], dtype=torch.long)
+        token_mask = torch.tensor([], dtype=torch.bool)
 
     # 3. Collate class_id for classification
     class_ids = torch.stack([item["class_id"] for item in batch]) if "class_id" in batch[0] else torch.tensor([])
 
     # 4. Metadata
     metadata = [item.get("metadata", {}) for item in batch]
-    # Add text for reference
     texts = [item.get("text", "") for item in batch]
 
     return {
@@ -76,7 +75,6 @@ class StitchingSampler(Sampler):
             
         i = 0
         while i < len(indices):
-            # Decide whether to stitch
             if random.random() < self.stitch_prob and i + 1 < len(indices):
                 yield (indices[i], indices[i+1])
                 i += 2
@@ -86,3 +84,97 @@ class StitchingSampler(Sampler):
 
     def __len__(self) -> int:
         return self.dataset_len
+
+
+class BucketSampler(Sampler):
+    """
+    Groups samples by similar sequence length to minimize padding waste.
+    Ported from v2's HybridBucketSampler.
+    
+    Strategy:
+    1. Split indices into locality chunks
+    2. Sort within each chunk by length (local bucketing)
+    3. Create batches from sorted sequences (minimal padding)
+    4. Shuffle batches across chunks (macro-shuffle for diversity)
+    
+    Optional max_vram_tokens budget: dynamically caps batch_size x max_T
+    to prevent OOM on long-sequence batches.
+    """
+    def __init__(
+        self, 
+        lengths: np.ndarray,
+        batch_size: int,
+        shuffle: bool = True,
+        max_vram_tokens: int = None,
+        locality_chunk_size: int = 5000,
+    ):
+        self.lengths = np.asarray(lengths, dtype=np.int64)
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+        self.max_vram_tokens = max_vram_tokens
+        self.locality_chunk_size = locality_chunk_size
+        self.num_samples = len(self.lengths)
+        
+        # Pre-compute batches for __len__
+        self._batches = None
+        self._build_batches()
+
+    def _build_batches(self):
+        """Build batch index lists using bucketing strategy."""
+        all_indices = list(range(self.num_samples))
+        
+        # Split into locality chunks
+        chunks = [
+            all_indices[i:i + self.locality_chunk_size] 
+            for i in range(0, len(all_indices), self.locality_chunk_size)
+        ]
+        
+        # Shuffle chunks (macro-shuffle)
+        if self.shuffle:
+            random.shuffle(chunks)
+        
+        batches = []
+        for chunk in chunks:
+            # Sort within chunk by length (bucketing)
+            chunk.sort(key=lambda i: self.lengths[i])
+            
+            if self.max_vram_tokens:
+                # Dynamic batching: cap batch_size x max_T
+                current_batch = []
+                max_len_in_batch = 0
+                
+                for idx in chunk:
+                    seq_len = int(self.lengths[idx])
+                    next_max_len = max(max_len_in_batch, seq_len)
+                    next_count = len(current_batch) + 1
+                    cost = next_count * next_max_len
+                    
+                    if cost > self.max_vram_tokens or next_count > self.batch_size:
+                        if current_batch:
+                            batches.append(current_batch)
+                        current_batch = [idx]
+                        max_len_in_batch = seq_len
+                    else:
+                        current_batch.append(idx)
+                        max_len_in_batch = next_max_len
+                
+                if current_batch:
+                    batches.append(current_batch)
+            else:
+                # Static batching with sorted indices
+                for i in range(0, len(chunk), self.batch_size):
+                    batch = chunk[i:i + self.batch_size]
+                    batches.append(batch)
+        
+        self._batches = batches
+    
+    def __iter__(self) -> Iterator[List[int]]:
+        # Rebuild each epoch for different chunk shuffling
+        self._build_batches()
+        for batch in self._batches:
+            yield batch
+    
+    def __len__(self) -> int:
+        if self._batches is None:
+            self._build_batches()
+        return len(self._batches)

@@ -11,6 +11,10 @@ class RuntimeDataAdapter(AbstractDataAdapter):
     """
     The logic layer that maps Data rows to Tensors, 
     applies the Tokenizer, Scaler, and Augmentations.
+    
+    task_mode controls tokenization:
+      - "classification": skip tokenizer (uses class_id from metadata)
+      - "seq2seq": run tokenizer on text (for sentence-level translation)
     """
     def __init__(
         self, 
@@ -18,20 +22,23 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         scaler: Optional[WelfordScaler] = None, 
         augmentations: Optional[List[nn.Module]] = None, 
         text_augmentations: Optional[Any] = None,
-        config: Optional[Dict[str, Any]] = None
+        config: Optional[Dict[str, Any]] = None,
+        task_mode: str = None,
     ):
         """
         Inject dependencies and augmentation modules.
+        task_mode: "classification" or "seq2seq". If None, auto-detects.
         """
         super().__init__(config)
         self.tokenizer = tokenizer
         self.scaler = scaler
         self.augmentations = nn.ModuleList(augmentations) if augmentations else nn.ModuleList()
         self.text_augmentations = text_augmentations
+        self.task_mode = task_mode or "classification"
 
     def get_item(self, row: Dict[str, Any]) -> Dict[str, torch.Tensor]:
         """
-        1. Extract text -> Tokenize (with optional Text Augmentation).
+        1. Extract text -> Tokenize (only in seq2seq mode).
         2. Extract keypoints -> Scale.
         3. Apply Geometric/Signal Augmentations.
         4. Return dict.
@@ -39,10 +46,9 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         # 1. Handle Text
         text = row.get("text", "")
         
-        # Apply tokenizer
-        if self.tokenizer:
+        # Only tokenize in seq2seq mode
+        if self.task_mode == "seq2seq" and self.tokenizer:
             tokens = self.tokenizer.encode(text)
-            # Apply text augmentation if present
             if self.text_augmentations:
                 tokens = self.text_augmentations.forward(tokens)
             tokens_tensor = torch.tensor(tokens, dtype=torch.long)

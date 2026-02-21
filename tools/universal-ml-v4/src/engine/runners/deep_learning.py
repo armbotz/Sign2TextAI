@@ -95,6 +95,12 @@ class DeepLearningRunner:
                 if self.val_loader:
                     val_metrics = self.validate()
                 
+                # Log VRAM usage
+                if self.device.type == 'cuda':
+                    peak_mb = torch.cuda.max_memory_allocated(self.device) / 1024**2
+                    logger.info(f"Peak VRAM: {peak_mb:.0f} MB")
+                    torch.cuda.reset_peak_memory_stats(self.device)
+                
                 # Combine metrics
                 all_metrics = {**train_metrics, **val_metrics}
                 

@@ -3,7 +3,9 @@ import random
 import numpy as np
 import torch
 import os
+import glob
 import logging
+from datetime import datetime
 from src.core.config import load_config
 from src.core.system import set_high_priority
 from src.engine.runners.deep_learning import DeepLearningRunner
@@ -13,6 +15,49 @@ from src.data.processors.asl import ASLProcessor
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("TrainScript")
+
+def _resolve_run_dir(config) -> str:
+    """
+    Generate a unique experiment directory: experiments/YYYY-MM-DD/name_vNNN
+    
+    Auto-increments the version number by scanning existing folders.
+    Each run gets its own TensorBoard logs to prevent overlap.
+    """
+    base_dir = getattr(config, "run_dir", "experiments/default")
+    # Extract experiment name from the base_dir or config name
+    exp_name = getattr(config, "name", os.path.basename(base_dir))
+    
+    # Date folder
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    date_dir = os.path.join("experiments", date_str)
+    os.makedirs(date_dir, exist_ok=True)
+    
+    # Find next iteration: scan for existing name_vNNN folders
+    existing = glob.glob(os.path.join(date_dir, f"{exp_name}_v*"))
+    if existing:
+        # Extract version numbers
+        versions = []
+        for path in existing:
+            folder_name = os.path.basename(path)
+            try:
+                v_str = folder_name.split("_v")[-1]
+                versions.append(int(v_str))
+            except (ValueError, IndexError):
+                continue
+        next_version = max(versions) + 1 if versions else 1
+    else:
+        next_version = 1
+    
+    run_dir = os.path.join(date_dir, f"{exp_name}_v{next_version:03d}")
+    os.makedirs(run_dir, exist_ok=True)
+    
+    logger.info(f"=" * 60)
+    logger.info(f"  Experiment: {exp_name}")
+    logger.info(f"  Run:        v{next_version:03d}")
+    logger.info(f"  Directory:  {run_dir}")
+    logger.info(f"=" * 60)
+    
+    return run_dir
 
 def _setup_reproducibility(seed: int):
     """
@@ -82,48 +127,64 @@ def main():
         logger.error(f"Failed to load/validate config: {e}")
         return
 
+    # 4.5. Resolve unique experiment directory
+    run_dir = _resolve_run_dir(config)
+    config.run_dir = run_dir
+
     # 5. Data Prep (Blocker 1 & 2)
     prepare_data_if_missing(config)
 
     # 6. Instantiate Data Pipeline (Blocker 3)
     # Using Registry to build the loader
     try:
-        # Build Train Loader
+        # Build Train Source
         train_source = get_from_registry("blocks", "ArrowSourceBlock")({
             "arrow_path": config.data.train_path,
             "split": "train"
         })
         
-        # Simple Adapter for now
-        adapter_cls = get_from_registry("adapters", "RuntimeDataAdapter") # If we register it
-        # Since RuntimeDataAdapter is a class not in registry yet, we import directly or register it
+        # Detect task mode: classification (word-level) or seq2seq (sentence-level)
+        task_mode = getattr(config.data, "task_mode", "classification")
+        
+        # Only instantiate tokenizer for seq2seq mode
         from src.data.adapters.runtime import RuntimeDataAdapter
-        from src.data.tokenizer import TokenizerWrapper
+        if task_mode == "seq2seq":
+            from src.data.tokenizer import TokenizerWrapper
+            tokenizer = TokenizerWrapper(config.data.tokenizer_name)
+        else:
+            tokenizer = None
+            logger.info(f"Task mode: {task_mode} — skipping tokenizer")
         
-        tokenizer = TokenizerWrapper(config.data.tokenizer_name)
-        adapter = RuntimeDataAdapter(tokenizer=tokenizer)
+        adapter = RuntimeDataAdapter(tokenizer=tokenizer, task_mode=task_mode)
         
+        # Loader config with performance settings
         loader_block_cls = get_from_registry("blocks", "RuntimeLoaderBlock")
+        train_conf = getattr(config, "training", None)
+        sampler_type = getattr(train_conf, "sampler", "bucket") if train_conf else "bucket"
+        max_vram_tokens = getattr(train_conf, "max_vram_tokens", None) if train_conf else None
+        
         loader_config = {
             "batch_size": config.training.batch_size,
             "num_workers": config.system.num_workers,
             "persistent_workers": getattr(config.system, "persistent_workers", True),
             "pin_memory": True,
             "prefetch_factor": getattr(config.system, "prefetch_factor", 2),
+            "sampler": sampler_type,
+            "max_vram_tokens": max_vram_tokens,
         }
         train_loader_block = loader_block_cls(
             train_source, adapter,
             {**loader_config, "shuffle": True}
         )
         
-        # Build Val Loader
+        # Build Val Loader (no bucket sampling needed for val — sequential)
         val_source = get_from_registry("blocks", "ArrowSourceBlock")({
             "arrow_path": config.data.val_path,
             "split": "val"
         })
         val_loader_block = loader_block_cls(
             val_source, adapter,
-            {**loader_config, "shuffle": False}
+            {**loader_config, "shuffle": False, "sampler": "default"}
         )
         
     except Exception as e:

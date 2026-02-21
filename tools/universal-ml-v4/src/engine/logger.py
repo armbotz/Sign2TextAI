@@ -45,7 +45,8 @@ class UnifiedLogger:
         self.backends.append(ConsoleBackend())
         
         if config.get("use_tensorboard", True) and TENSORBOARD_AVAILABLE:
-            self.backends.append(TensorBoardBackend(log_dir))
+            tb_log_dir = os.path.join(log_dir, "logs")
+            self.backends.append(TensorBoardBackend(tb_log_dir))
         elif config.get("use_tensorboard", True) and not TENSORBOARD_AVAILABLE:
             logging.warning("TensorBoard is enabled in config but 'tensorboard' package is missing.")
 

@@ -4,7 +4,7 @@ from typing import Dict, Any, Iterator, List, Optional, Union, Tuple
 from src.core.block import Block
 from src.core.registry import register
 from src.data.adapters.base import AbstractDataAdapter
-from src.data.loader import collate_fn, StitchingSampler
+from src.data.loader import collate_fn, StitchingSampler, BucketSampler
 
 class BlockDataset(Dataset):
     """
@@ -54,6 +54,10 @@ class BlockDataset(Dataset):
 class RuntimeLoaderBlock(Block):
     """
     Wraps a Source Block and an Adapter into a PyTorch DataLoader.
+    
+    Supports two sampler modes:
+      - "bucket": BucketSampler (groups similar-length sequences, minimizes padding)
+      - "default": StitchingSampler (random sampling with optional stitching)
     """
     def __init__(self, source_block: Block, adapter: AbstractDataAdapter, config: Dict[str, Any]):
         super().__init__(config)
@@ -65,25 +69,46 @@ class RuntimeLoaderBlock(Block):
         self.stitch_prob = config.get("stitch_prob", 0.0)
         self.shuffle = config.get("shuffle", True)
         self.pin_memory = config.get("pin_memory", False)
+        sampler_type = config.get("sampler", "default")
 
         self.dataset = BlockDataset(self.source_block, self.adapter)
         
-        self.sampler = StitchingSampler(
-            len(self.dataset), 
-            stitch_prob=self.stitch_prob, 
-            shuffle=self.shuffle
-        )
-        
-        self.loader = DataLoader(
-            self.dataset,
-            batch_size=self.batch_size,
-            sampler=self.sampler,
-            num_workers=self.num_workers,
-            collate_fn=collate_fn,
-            pin_memory=self.pin_memory,
-            persistent_workers=config.get("persistent_workers", self.num_workers > 0),
-            prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
-        )
+        # Choose sampler based on config
+        if sampler_type == "bucket" and hasattr(source_block, "lengths"):
+            max_vram_tokens = config.get("max_vram_tokens", None)
+            self.sampler = BucketSampler(
+                lengths=source_block.lengths,
+                batch_size=self.batch_size,
+                shuffle=self.shuffle,
+                max_vram_tokens=max_vram_tokens,
+            )
+            # BucketSampler yields lists of indices (batch_sampler), 
+            # so DataLoader uses batch_sampler instead of sampler + batch_size
+            self.loader = DataLoader(
+                self.dataset,
+                batch_sampler=self.sampler,
+                num_workers=self.num_workers,
+                collate_fn=collate_fn,
+                pin_memory=self.pin_memory,
+                persistent_workers=config.get("persistent_workers", self.num_workers > 0),
+                prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
+            )
+        else:
+            self.sampler = StitchingSampler(
+                len(self.dataset), 
+                stitch_prob=self.stitch_prob, 
+                shuffle=self.shuffle
+            )
+            self.loader = DataLoader(
+                self.dataset,
+                batch_size=self.batch_size,
+                sampler=self.sampler,
+                num_workers=self.num_workers,
+                collate_fn=collate_fn,
+                pin_memory=self.pin_memory,
+                persistent_workers=config.get("persistent_workers", self.num_workers > 0),
+                prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
+            )
 
     def process(self, data: Any = None) -> Iterator[Dict[str, Any]]:
         """
