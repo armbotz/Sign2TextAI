@@ -4,7 +4,9 @@ import torch.nn as nn
 from src.data.adapters.base import AbstractDataAdapter
 from src.data.tokenizer import TokenizerWrapper
 from src.data.scaler import WelfordScaler
+from src.core.registry import register
 
+@register("adapters", "RuntimeDataAdapter")
 class RuntimeDataAdapter(AbstractDataAdapter):
     """
     The logic layer that maps Data rows to Tensors, 

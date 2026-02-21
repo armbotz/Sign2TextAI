@@ -1,114 +1,127 @@
-# Deep Verification Report: Steps 8–17
+# Verification Report — Critical Blockers
 
-## Test Suite Summary
+Reviewed by a second agent after data pipeline reorganization. These issues **must** be resolved before `scripts/train.py` can run.
+
+---
+
+## BLOCKER 1: Config Points to Deleted Paths
+
+The config `config/asl_mlp_test.yaml` references arrow files that **no longer exist**:
+
+```yaml
+# BROKEN — data/processed/ was deleted during reorganization
+train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_train.arrow"
+val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_val.arrow"
 ```
-101 passed, 4 failed, 1 skipped
+
+**Current data locations** (see `docs/data/data_documentation.md` for full details):
+
+| Asset | Path |
+|:---|:---|
+| ASL Citizen raw keypoints | `data/keypoints/asl_citizen/all/` (83,399 parquet files) |
+| ASL Citizen CSV splits | `data/ASLCitizen/ASL_Citizen/splits/{train,val,test}.csv` |
+| How2Sign raw keypoints | `data/keypoints/how2sign/{train,val}/` (2,213 + 132 parquets) |
+| How2Sign CSV | `data/How2Sign/{train,val}_raw_videos/how2sign_gloss_{train,val}.csv` |
+| Arrow output dir (empty) | `data/training_ready/asl_citizen_arrow/` |
+
+**Fix**: Config paths must point to the new `data/training_ready/asl_citizen_arrow/` directory, and the arrow files must be **generated first** by a working processor (see Blocker 2).
+
+---
+
+## BLOCKER 2: `ASLProcessor` Does NOT Convert Raw Keypoints to Arrow
+
+The current `src/data/processors/asl.py` is a **generic parquet-to-arrow copier**. It reads pre-flattened parquet shards via `pd.read_parquet()` and writes them as Arrow. 
+
+**It does NOT handle the actual raw keypoint format.** The raw parquets in `data/keypoints/asl_citizen/all/` have this **nested struct schema**:
+
 ```
-The **4 failures** are all in `tests/scripts/test_train.py` and `tests/scripts/test_sweep.py` — CLI subprocess tests that fail because `PYTHONPATH` isn't set in the subprocess environment. **All module logic tests pass.**
+frame_index: uint32
+timestamp:   float32
+pose:        list<struct<x, y, z: float16, visibility: float16>>   # 33 landmarks
+face:        list<struct<x, y, z: float16>>                        # 468 landmarks  
+left_hand:   list<struct<x, y, z: float16>>                        # 21 landmarks (or empty [])
+right_hand:  list<struct<x, y, z: float16>>                        # 21 landmarks (or empty [])
+```
+
+The processor needs to do ALL of this to produce training-ready data:
+
+1. **Read CSV splits** → get `{Video file → Gloss}` mapping per split
+2. **For each video in the CSV**, load the matching `.parquet` from `data/keypoints/asl_citizen/all/`
+3. **Extract nested structs** → concatenate pose(33) + face(468) + left_hand(21) + right_hand(21) = 543 landmarks per frame
+4. **Select 86 landmarks** using the indices from `docs/data/data_documentation.md` Section 3 (8 pose + 36 face + 42 hands)
+5. **Zero-fill empty hands** — when `left_hand` or `right_hand` is `[]` (undetected), fill with zeros (do NOT forward-fill, see hand detection rates in data doc)
+6. **Flatten to tensor** → shape `(T, 86, 3)` per video (or `(T, 258)` if fully flat)
+7. **Write Arrow file** with columns: `video_id` (string), `gloss` (string), `keypoints` (list of float), `length` (int32), `split` (string)
+8. **Cache check** — if arrow files already exist in `data/training_ready/asl_citizen_arrow/`, skip regeneration
+
+### Key Reference: The 86-Point Selection
+
+The exact indices are documented in `docs/data/data_documentation.md` Section 3 and originally defined in `tools/universal-ml-v3/src/data/constants.py`. The flattening convention is:
+
+```
+Flattened 0–32:    Pose (33 total, select indices [11,12,13,14,15,16,23,24])
+Flattened 33–500:  Face (468 total, select 36 specific indices — see data doc)
+Flattened 501–521: Left Hand (21, select ALL)
+Flattened 522–542: Right Hand (21, select ALL)
+```
+
+### Key Reference: Empty Hand Handling
+
+- How2Sign hand detection: ~87-88%
+- ASL Citizen hand detection: ~27-38% (many frames have `[]` for hands)
+- Strategy: **zero-fill** empty landmarks, do NOT forward-fill (causes "floating hand" artifacts)
 
 ---
 
-## 🔴 Mock / Placeholder Code Found
+## BLOCKER 3: Training Script Data Loading Not Wired
 
-These are implementations that are **not real** — they exist as stubs or structural placeholders.
+`scripts/train.py` calls:
 
-| File | Issue | Severity |
-|---|---|---|
-| [train.py#L54-60](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/scripts/train.py#L54-L60) | Runner instantiation is **commented out** with a `logger.info("Runner would start here")` stub. | 🔴 **HIGH** — Script can't actually train. |
-| [sweep.py#L12-19](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/scripts/sweep.py#L12-L19) | Uses `JobSchedulerStub` — a dummy class that just logs job names. The real `JobScheduler` in `queue.py` exists but isn't wired in. | 🔴 **HIGH** — `sweep.py` doesn't actually orchestrate. |
-| [sweep.py#L32-34](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/scripts/sweep.py#L32-L34) | `_filter_completed_jobs` returns jobs unchanged — no skip logic. | 🟡 MEDIUM |
-| [cpu_throughput.py#L53-57](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/scripts/benchmarks/cpu_throughput.py#L53-L57) | `main()` just logs a message. The `measure()` function is real but isn't called. | 🟡 MEDIUM |
-| [aug_strategy_compare.py#L30-36](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/scripts/benchmarks/aug_strategy_compare.py#L30-L36) | `main()` just logs a message. The `measure_strategy()` function is real but isn't called. | 🟡 MEDIUM |
+```python
+runner.run(train_loader=None, val_loader=None)
+```
 
----
+Passing `None` loaders means no data flows into the model. The script needs to:
 
-## 🟡 Generic Code Needing ASL-Specific Specialization
-
-These modules are **real implementations** but currently use generic/placeholder values. You'll need to customize them for ASL → English word-level training.
-
-### 1. Model Architecture — `STGCNBlock` is a Placeholder
-[blocks.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/model/layers/blocks.py)
-- `STGCNBlock` has **no graph convolution** — it's a temporal `Conv2d` only. No adjacency matrix, no graph reasoning.
-- For ASL, you need a real ST-GCN (or similar) with the **86-point MediaPipe skeleton adjacency matrix**.
-- `LinearBlock` is real and functional.
-
-### 2. Metrics — Only `Accuracy` Registered
-[metrics.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/model/metrics.py)
-- Only `Accuracy` exists. For ASL word-level classification you'll likely want:
-  - **Top-K Accuracy** (Top-5 for large vocab)
-  - **Per-class Precision/Recall** (to catch rare signs)
-  - Possibly **Confusion Matrix** logging
-
-### 3. Loss — Hardcoded Options
-[losses.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/model/losses.py)
-- `LossFactory` supports `CrossEntropy`, `MSE`, `LabelSmoothing`, and registry-based custom losses.
-- For ASL word-level classification, `CrossEntropy` or `LabelSmoothing` works fine ✅
-- Bare `except:` on line 58 should be `except Exception:` (code quality)
-
-### 4. Runner — Classification-Only Forward Pass
-[deep_learning.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/engine/runners/deep_learning.py)
-- `_run_batch` uses `targets = batch["tokens"]` as classification labels and does **global average pooling** to reduce `(B, T, V, C)` → `(B, C)`.
-- This works for **word-level classification** (single gloss per video) ✅
-- But it **won't work for seq2seq** (sentence-level translation). That would need a decoder loop.
-- **Missing from spec**: Gradient Accumulation and OOM recovery logic.
-- **Missing**: `interrupted.ckpt` save on KeyboardInterrupt.
-
-### 5. Inference — Single-Class Decoding
-[predictor.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/inference/predictor.py)
-- `predict_batch` uses `argmax(preds, dim=-1)` → single class prediction.
-- This matches word-level classification ✅ but not seq2seq.
-
-### 6. ASL Processor — Generic Parquet Copier
-[asl.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/data/processors/asl.py)
-- `ASLProcessor.process` simply reads Parquet shards and writes them as Arrow **without any transformation**.
-- No keypoint extraction, no gloss/label column mapping, no schema enforcement.
-- For real use, it needs to know your actual Parquet schema (column names for keypoints, glosses, splits).
-
-### 7. Data Validator — Incomplete NaN Check
-[validator.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/data/processors/validator.py)
-- Checks for Python `None` values, **not** `float('nan')` or `torch.isnan()`.
-- Shape check only works if the Arrow file has a `shape` column.
-
-### 8. Visualization — No Skeleton Connections Defined
-[plotter.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/visualization/plotter.py)
-- `PosePlotter` defaults to `connections = []` — no lines drawn without config.
-- For ASL, you'll need the **86-point MediaPipe skeleton connection list**.
-
-### 9. Tokenizer — Uses Tiny Test Model
-[scan.py](file:///g:/PythonProjects/_for_classes/Sign2TextAI/tools/universal-ml-v4/src/data/scan.py)
-- `DatasetScanJob` defaults to `hf-internal-testing/tiny-random-gpt2` tokenizer.
-- For ASL word-level, you probably want a **simple word→ID mapping** (gloss vocabulary), not a GPT-2 subword tokenizer.
+1. Run the `ASLProcessor` (or check cache) to produce arrow files
+2. Instantiate `RuntimeLoaderBlock` or equivalent with the arrow file paths
+3. Pass real `DataLoader` objects to `runner.run()`
 
 ---
 
-## ✅ Fully Implemented & Real Code (No Issues)
+## BLOCKER 4: No `DeepLearningRunner` Exists
 
-| Step | Module | Status |
-|---|---|---|
-| 8 | `PosePlotter` + `GIFMaker` | ✅ Real OpenCV/imageio code |
-| 9 | `RuntimeLoaderBlock` + `StitchingSampler` + `collate_fn` | ✅ Real DataLoader with padding/masking |
-| 9 | `ThroughputProbeBlock` | ✅ Real passthrough timer |
-| 10 | `DatasetScanJob` | ✅ Real Welford scan + tokenizer save |
-| 13 | `ModelBuilder` (auto-dimensioning, partial weights, freeze) | ✅ Real dry-run builder |
-| 13 | `LossFactory` + `CompositeLoss` | ✅ Real weighted multi-loss |
-| 14 | `CheckpointManager` (best/last tracking) | ✅ Real |
-| 14 | `UnifiedLogger` (Console + TensorBoard) | ✅ Real multi-backend |
-| 14 | `WarmupScheduler` + `get_scheduler` | ✅ Real cosine/multistep + warmup |
-| 14 | `DeepLearningRunner` (full train/val loop with AMP) | ✅ Real training loop |
-| 15 | `JobScheduler` (dependency resolution, strict mode) | ✅ Real (in `queue.py`) |
-| 16 | `InferencePredictor` | ✅ Real (classification-style) |
-| 16 | `ModelExporter` (ONNX export) | ✅ Real |
+The training script imports:
+
+```python
+from src.engine.runners.deep_learning import DeepLearningRunner
+```
+
+Verify this module actually exists and implements a working training loop with:
+- Loss computation
+- Backpropagation  
+- Metric tracking
+- Checkpoint saving
+- AMP support (config has `use_amp: true`)
 
 ---
 
-## 🔧 Action Items for ASL Word-Level Training
+## Summary for the Implementing Agent
 
-Priority order for getting to a working ASL training run:
+Before training can run, the execution order must be:
 
-1. **Wire `train.py`** to actually instantiate `DeepLearningRunner` (uncomment + connect loaders)
-2. **Define ASL config** in `defaults.yaml`: skeleton connections, tokenizer=gloss vocab, model layers
-3. **Implement real `STGCNBlock`** with 86-point adjacency matrix (or use a simpler architecture first)
-4. **Create gloss vocabulary** mapping (word → integer ID) instead of GPT-2 tokenizer
-5. **Add Top-K Accuracy** metric
-6. **Fix CLI test failures** (set `PYTHONPATH` in subprocess env)
-7. **Fix `DataValidator`** NaN detection to use `math.isnan()` or tensor checks
+```
+1. Build ASLCitizenProcessor that reads raw keypoint parquets + CSVs
+   → selects 86 landmarks → zero-fills empty hands → writes arrow files
+   → outputs to data/training_ready/asl_citizen_arrow/
+
+2. Fix config paths to point to new arrow file locations
+
+3. Wire data loading in train.py (processor → loader → runner)
+
+4. Verify DeepLearningRunner exists and works
+
+5. THEN run: scripts/train.py --config config/asl_mlp_test.yaml
+```
+
+Read `docs/data/data_documentation.md` — it is the **single source of truth** for all data schemas, paths, landmark indices, and analysis results.

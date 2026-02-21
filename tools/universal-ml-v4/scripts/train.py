@@ -7,7 +7,8 @@ import logging
 from src.core.config import load_config
 from src.core.system import set_high_priority
 from src.engine.runners.deep_learning import DeepLearningRunner
-from src.core.registry import auto_discover
+from src.core.registry import auto_discover, get as get_from_registry
+from src.data.processors.asl import ASLProcessor
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -21,7 +22,6 @@ def _setup_reproducibility(seed: int):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    # Ensure deterministic behavior if possible
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     logger.info(f"Reproducibility seed set to: {seed}")
@@ -32,9 +32,22 @@ def _parse_args():
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
     
-    # Allow for dot-list overrides
     args, overrides = parser.parse_known_args()
     return args, overrides
+
+def prepare_data_if_missing(config):
+    """
+    Runs the ASLProcessor if arrow files don't exist.
+    """
+    train_path = config.data.train_path
+    val_path = config.data.val_path
+    
+    if not os.path.exists(train_path) or not os.path.exists(val_path):
+        logger.info("Arrow files missing. Running ASLProcessor...")
+        processor = ASLProcessor() # Uses defaults or could be configured
+        processor.process()
+    else:
+        logger.info("Training-ready data found. Skipping ETL.")
 
 def main():
     args, overrides = _parse_args()
@@ -50,26 +63,63 @@ def main():
     
     # 4. Load Config
     try:
-        # Pydantic validation happens here
         config = load_config(args.config, overrides)
         logger.info(f"Config loaded and validated from {args.config}")
     except Exception as e:
         logger.error(f"Failed to load/validate config: {e}")
         return
 
-    # 5. Instantiate Runner
+    # 5. Data Prep (Blocker 1 & 2)
+    prepare_data_if_missing(config)
+
+    # 6. Instantiate Data Pipeline (Blocker 3)
+    # Using Registry to build the loader
     try:
-        # Convert Pydantic model to dict for the runner if needed, 
-        # or update runner to accept the object. 
-        # Current runner expects a dict.
+        # Build Train Loader
+        train_source = get_from_registry("blocks", "ArrowSourceBlock")({
+            "arrow_path": config.data.train_path,
+            "split": "train"
+        })
+        
+        # Simple Adapter for now
+        adapter_cls = get_from_registry("adapters", "RuntimeDataAdapter") # If we register it
+        # Since RuntimeDataAdapter is a class not in registry yet, we import directly or register it
+        from src.data.adapters.runtime import RuntimeDataAdapter
+        from src.data.tokenizer import TokenizerWrapper
+        
+        tokenizer = TokenizerWrapper(config.data.tokenizer_name)
+        adapter = RuntimeDataAdapter(tokenizer=tokenizer)
+        
+        loader_block_cls = get_from_registry("blocks", "RuntimeLoaderBlock")
+        train_loader_block = loader_block_cls(
+            train_source, adapter, 
+            {"batch_size": config.training.batch_size, "num_workers": config.system.num_workers}
+        )
+        
+        # Build Val Loader
+        val_source = get_from_registry("blocks", "ArrowSourceBlock")({
+            "arrow_path": config.data.val_path,
+            "split": "val"
+        })
+        val_loader_block = loader_block_cls(
+            val_source, adapter, 
+            {"batch_size": config.training.batch_size, "num_workers": config.system.num_workers, "shuffle": False}
+        )
+        
+    except Exception as e:
+        logger.error(f"Failed to build data pipeline: {e}")
+        return
+
+    # 7. Instantiate Runner
+    try:
         config_dict = config.model_dump()
         runner = DeepLearningRunner(config_dict)
         
-        # 6. Run
-        # Note: Loader instantiation logic will be refined in Phase 2
-        # For now, we assume the runner might handle its own loaders or they are passed.
-        # In a fully modular setup, we'd build the loaders here via Registry.
-        runner.run(train_loader=None, val_loader=None)
+        # 8. Run (Blocker 3)
+        runner.run(
+            train_loader=train_loader_block.loader, 
+            val_loader=val_loader_block.loader
+        )
         
     except Exception as e:
         logger.error(f"Execution failed: {e}")

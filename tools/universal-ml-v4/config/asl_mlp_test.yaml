@@ -8,11 +8,11 @@ system:
   priority: "high"
 
 data:
-  # Real paths from docs/data/data_documentation.md
-  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_train.arrow"
-  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_val.arrow"
-  input_shape: [32, 30, 86, 3] # [B, T, V, C]
-  tokenizer_name: "hf-internal-testing/tiny-random-gpt2" # Placeholder until vocab is built
+  # Paths match verification report and data_documentation.md
+  train_path: "data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 30, 86, 3] # [B, T, V, C] - Null batch for flexible inference
+  tokenizer_name: "hf-internal-testing/tiny-random-gpt2" 
 
 training:
   lr: 0.001
@@ -31,7 +31,7 @@ training:
 model:
   layers:
     - type: "LinearBlock"
-      in_dim: 3 # Per node/frame
+      in_dim: 3 
       out_dim: 128
       dropout: 0.1
     - type: "LinearBlock"
@@ -39,7 +39,7 @@ model:
       out_dim: 256
     - type: "LinearBlock"
       in_dim: "auto"
-      out_dim: 2731 # Num unique glosses in ASL Citizen
+      out_dim: 2731 
 
 logging:
   use_tensorboard: true
