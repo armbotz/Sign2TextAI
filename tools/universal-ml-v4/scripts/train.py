@@ -155,7 +155,38 @@ def main():
             tokenizer = None
             logger.info(f"Task mode: {task_mode} — skipping tokenizer")
         
-        adapter = RuntimeDataAdapter(tokenizer=tokenizer, task_mode=task_mode)
+        # Load Augmentations from config
+        augmentations = []
+        if hasattr(config.data, "augmentations"):
+            for aug_conf in config.data.augmentations:
+                aug_type = aug_conf["type"]
+                aug_cls = get_from_registry("augmentation", aug_type)
+                augmentations.append(aug_cls(aug_conf))
+            logger.info(f"Loaded {len(augmentations)} augmentations for training")
+
+        # Pose Normalization (config toggle: data.normalize)
+        from src.data.normalizer import PoseNormalizer
+
+        use_normalize = getattr(config.data, "normalize", False)
+        normalizer = PoseNormalizer() if use_normalize else None
+        if normalizer:
+            logger.info("PoseNormalizer enabled: shoulder centering + per-sample standardization")
+        else:
+            logger.info("PoseNormalizer disabled (set data.normalize: true to enable)")
+
+        # Adapters: Train gets augmentations, Val is clean. Both get normalizer.
+        train_adapter = RuntimeDataAdapter(
+            tokenizer=tokenizer, 
+            normalizer=normalizer,
+            task_mode=task_mode,
+            augmentations=augmentations
+        )
+        val_adapter = RuntimeDataAdapter(
+            tokenizer=tokenizer, 
+            normalizer=normalizer,
+            task_mode=task_mode,
+            augmentations=None
+        )
         
         # Loader config with performance settings
         loader_block_cls = get_from_registry("blocks", "RuntimeLoaderBlock")
@@ -171,9 +202,10 @@ def main():
             "prefetch_factor": getattr(config.system, "prefetch_factor", 2),
             "sampler": sampler_type,
             "max_vram_tokens": max_vram_tokens,
+            "drop_last": getattr(train_conf, "drop_last", False),
         }
         train_loader_block = loader_block_cls(
-            train_source, adapter,
+            train_source, train_adapter,
             {**loader_config, "shuffle": True}
         )
         
@@ -183,7 +215,7 @@ def main():
             "split": "val"
         })
         val_loader_block = loader_block_cls(
-            val_source, adapter,
+            val_source, val_adapter,
             {**loader_config, "shuffle": False, "sampler": "default"}
         )
         

@@ -1,16 +1,15 @@
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Callable
 import torch
 import torch.nn as nn
 from src.data.adapters.base import AbstractDataAdapter
 from src.data.tokenizer import TokenizerWrapper
-from src.data.scaler import WelfordScaler
 from src.core.registry import register
 
 @register("adapters", "RuntimeDataAdapter")
 class RuntimeDataAdapter(AbstractDataAdapter):
     """
     The logic layer that maps Data rows to Tensors, 
-    applies the Tokenizer, Scaler, and Augmentations.
+    applies the Normalizer, and Augmentations.
     
     task_mode controls tokenization:
       - "classification": skip tokenizer (uses class_id from metadata)
@@ -19,7 +18,7 @@ class RuntimeDataAdapter(AbstractDataAdapter):
     def __init__(
         self, 
         tokenizer: Optional[TokenizerWrapper] = None, 
-        scaler: Optional[WelfordScaler] = None, 
+        normalizer: Optional[Callable] = None, 
         augmentations: Optional[List[nn.Module]] = None, 
         text_augmentations: Optional[Any] = None,
         config: Optional[Dict[str, Any]] = None,
@@ -27,11 +26,12 @@ class RuntimeDataAdapter(AbstractDataAdapter):
     ):
         """
         Inject dependencies and augmentation modules.
+        normalizer: callable (e.g. PoseNormalizer) that takes (T,V,C) and returns (T,V,C).
         task_mode: "classification" or "seq2seq". If None, auto-detects.
         """
         super().__init__(config)
         self.tokenizer = tokenizer
-        self.scaler = scaler
+        self.normalizer = normalizer
         self.augmentations = nn.ModuleList(augmentations) if augmentations else nn.ModuleList()
         self.text_augmentations = text_augmentations
         self.task_mode = task_mode or "classification"
@@ -62,9 +62,9 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         else:
             kp = kp.to(torch.float32)
 
-        # Apply Scaling
-        if self.scaler:
-            kp = self.scaler.transform(kp)
+        # Apply Normalization (centering + per-sample standardization)
+        if self.normalizer:
+            kp = self.normalizer(kp)
 
         # 3. Apply Visual Augmentations (Geometric, Signal)
         for aug in self.augmentations:

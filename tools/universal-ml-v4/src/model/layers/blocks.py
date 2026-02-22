@@ -22,76 +22,257 @@ class LinearBlock(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Input: (B, T, V, C) or (B, D)
+        Input: (B, T, V, C) or (B, T, D) or (B, D)
         """
         if x.dim() == 4:
             B, T, V, C = x.shape
             x = x.view(B * T * V, C)
             x = self.net(x)
             return x.view(B, T, V, -1)
+        elif x.dim() == 3:
+            B, T, D = x.shape
+            x = x.view(B * T, D)
+            x = self.net(x)
+            return x.view(B, T, -1)
         return self.net(x)
+
+@register("layers", "GCNConv")
+class GCNConv(nn.Module):
+    """
+    Spatial Graph Convolutional layer.
+    Computes Y = Sum_k (A_k @ X @ W_k) where k is the number of partitioning subsets.
+    """
+    def __init__(self, in_channels: int, out_channels: int, A: torch.Tensor):
+        super().__init__()
+        self.register_buffer('A', A) # (K, V, V)
+        self.num_subset = A.shape[0]
+        
+        # We use a 1x1 conv trick to mix K chunks and project to out_channels
+        self.conv = nn.Conv2d(
+            in_channels * self.num_subset,
+            out_channels,
+            kernel_size=1
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Input x: (N, C, T, V)
+        Output:  (N, C_out, T, V)
+        """
+        N, C, T, V = x.size()
+        A = self.A
+        
+        # Spatial filtering: (K, V, W) x (N, C, T, W) -> (N, K, C, T, V)
+        # Using standard AX order: node v receives from neighbors w
+        x_stack = torch.einsum('kvw, nctw -> nkctv', A, x)
+        
+        # Reshape to (N, K*C, T, V) for 1x1 conv
+        x_stack = x_stack.contiguous().view(N, self.num_subset * C, T, V)
+        
+        return self.conv(x_stack)
 
 @register("layers", "STGCNBlock")
 class STGCNBlock(nn.Module):
     """
-    Skeletal spatio-temporal convolution block.
-    Placeholder for actual ST-GCN implementation.
+    Spatio-Temporal Graph Convolutional Block.
+    
+    Structure:
+    1. Spatial GCN
+    2. Temporal Conv (with stride support for downsampling)
+    3. Residual Connection
+    
+    Input format: (Batch, Time, Nodes, Channels)
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
-        self.in_channels = config["in_dim"]
-        self.out_channels = config["out_dim"]
+        in_channels = config["in_dim"]
+        out_channels = config["out_dim"]
+        stride = config.get("stride", 1)
+        dropout = config.get("dropout", 0.0)
         
-        # Temporal convolution
-        self.tcn = nn.Conv2d(self.in_channels, self.out_channels, (9, 1), padding=(4, 0))
-        self.bn = nn.BatchNorm2d(self.out_channels)
-        self.relu = nn.ReLU()
+        # Load Graph Topology
+        from src.model.layers.graph import Graph
+        layout = config.get("graph_layout", "mediapipe86")
+        strategy = config.get("graph_strategy", "spatial")
+        self.graph = Graph(layout=layout, strategy=strategy)
+        A = self.graph.get_adjacency_matrix()
+
+        # 1. Spatial GCN
+        self.gcn = GCNConv(in_channels, out_channels, A)
+        
+        # 2. Temporal TCN
+        padding = ((config.get("kernel_size", 9) - 1) // 2, 0)
+        self.tcn = nn.Sequential(
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(
+                out_channels,
+                out_channels,
+                (config.get("kernel_size", 9), 1),
+                (stride, 1),
+                padding,
+            ),
+            nn.BatchNorm2d(out_channels),
+            nn.Dropout(dropout, inplace=True)
+        )
+
+        # 3. Residual
+        if stride != 1 or in_channels != out_channels:
+            self.residual = nn.Sequential(
+                nn.Conv2d(in_channels, out_channels, kernel_size=1, stride=(stride, 1)),
+                nn.BatchNorm2d(out_channels),
+            )
+        else:
+            self.residual = nn.Identity()
+            
+        self.relu = nn.ReLU(inplace=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Input format: (Batch, Time, Nodes, Channels)
-        ST-GCN expects: (Batch, Channels, Time, Nodes)
+        Input: (B, T, V, C)
+        Output: (B, T/stride, V, C_out)
         """
+        # Convert to (Batch, Channels, Time, Nodes)
         x = x.permute(0, 3, 1, 2)
+        
+        # Residual branch
+        res = self.residual(x)
+        
+        # Spatial GCN
+        x = self.gcn(x)
+        
+        # Temporal TCN
         x = self.tcn(x)
-        x = self.bn(x)
-        x = self.relu(x)
+        
+        # Sum + ReLU
+        x = self.relu(x + res)
+        
+        # Convert back to (Batch, Time, Nodes, Channels)
         return x.permute(0, 2, 3, 1)
 
 
-@register("layers", "GlobalPoolBlock")
-class GlobalPoolBlock(nn.Module):
+@register("layers", "SpatialFlattenBlock")
+class SpatialFlattenBlock(nn.Module):
     """
-    Reduces spatial/temporal dimensions via global pooling.
-
-    Transforms [B, T, V, C] → [B, C] so the classification head
-    only projects a C-dim vector to num_classes, avoiding a massive
-    [B, T, V, num_classes] intermediate tensor.
-
-    Config options:
-        mode: "mean" (default), "max", or "flatten"
-        dims: list of dims to pool (default: [1, 2] for T and V)
+    Flattens spatial dimensions: (B, T, V, C) -> (B, T, V*C).
+    Used to bridge ST-GCN and Transformer/Conformer layers.
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
-        self.mode = config.get("mode", "mean")
-        self.dims = config.get("dims", [1, 2])  # Pool T and V by default
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Input:  (B, T, V, C) or (B, T, C) or any shape
-        Output: (B, C) after pooling over specified dims
-        """
+        if x.dim() != 4:
+            return x
+        B, T, V, C = x.shape
+        return x.reshape(B, T, V * C)
+
+class PositionalEncoding(nn.Module):
+    def __init__(self, d_model: int, max_len: int = 5000):
+        super().__init__()
+        pe = torch.zeros(max_len, d_model)
+        position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
+        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
+        pe = pe.unsqueeze(0)
+        self.register_buffer('pe', pe)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, D)
+        return x + self.pe[:, :x.size(1)]
+
+import math
+
+@register("layers", "ConformerBlock")
+class ConformerBlock(nn.Module):
+    """
+    Simplified Conformer Block (CNN + Transformer hybrid).
+    
+    Structure:
+    1. Multi-Head Attention
+    2. Depthwise Convolution
+    3. Feed Forward
+    
+    Input/Output: (Batch, Time, Dim)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        d_model = config["in_dim"]
+        nhead = config.get("num_heads", 4)
+        dropout = config.get("dropout", 0.1)
+        
+        # 1. Attention
+        self.attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout, batch_first=True)
+        self.norm1 = nn.LayerNorm(d_model)
+        
+        # 2. Convolution Module (Depthwise)
+        kernel_size = config.get("cnn_kernel_size", 31)
+        self.conv = nn.Sequential(
+            nn.Conv1d(d_model, d_model * 2, 1),
+            nn.GLU(dim=1),
+            nn.Conv1d(d_model, d_model, kernel_size, padding=(kernel_size - 1) // 2, groups=d_model),
+            nn.BatchNorm1d(d_model),
+            nn.ReLU(),
+            nn.Conv1d(d_model, d_model, 1),
+            nn.Dropout(dropout)
+        )
+        self.norm2 = nn.LayerNorm(d_model)
+        
+        # 3. Feed Forward
+        ff_dim = config.get("ff_dim", d_model * 4)
+        self.ff = nn.Sequential(
+            nn.Linear(d_model, ff_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(ff_dim, d_model),
+            nn.Dropout(dropout)
+        )
+        self.norm3 = nn.LayerNorm(d_model)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Pre-norm architecture
+        
+        # 1. Attention
+        x_norm = self.norm1(x)
+        attn_out, _ = self.attn(x_norm, x_norm, x_norm)
+        x = x + attn_out
+        
+        # 2. Conv
+        x_norm = self.norm2(x).transpose(1, 2) # (B, D, T)
+        conv_out = self.conv(x_norm).transpose(1, 2) # (B, T, D)
+        x = x + conv_out
+        
+        # 3. Feed Forward
+        ff_out = self.ff(self.norm3(x))
+        x = x + ff_out
+        
+        return x
+
+@register("layers", "PositionalEncoding")
+class PositionalEncodingLayer(nn.Module):
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.pe = PositionalEncoding(config["in_dim"], config.get("max_len", 5000))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.pe(x)
+
+@register("layers", "GlobalPoolBlock")
+class GlobalPoolBlock(nn.Module):
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.mode = config.get("mode", "mean")
+        self.dims = config.get("dims", [1, 2])
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.mode == "mean":
             return torch.mean(x, dim=self.dims)
         elif self.mode == "max":
-            # Pool sequentially for multi-dim max
             result = x
             for d in sorted(self.dims, reverse=True):
                 result = torch.max(result, dim=d).values
             return result
         elif self.mode == "flatten":
-            # Flatten all pooled dims into one and keep batch
             return x.flatten(start_dim=1)
         else:
-            raise ValueError(f"Unknown pool mode: {self.mode}. Use 'mean', 'max', or 'flatten'.")
+            raise ValueError(f"Unknown pool mode: {self.mode}")

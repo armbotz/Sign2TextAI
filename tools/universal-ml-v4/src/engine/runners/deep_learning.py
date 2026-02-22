@@ -61,11 +61,12 @@ class DeepLearningRunner:
         # Optimizer
         self.optimizer = torch.optim.Adam(
             self.model.parameters(), 
-            lr=train_conf.get("lr", 1e-3)
+            lr=train_conf.get("lr", 1e-3),
+            weight_decay=train_conf.get("weight_decay", 0.0)
         )
         
-        # Scheduler
-        self.scheduler = get_scheduler(self.optimizer, train_conf.get("scheduler", {}))
+        # Scheduler will be initialized in run() after loader is available
+        self.scheduler = None
         
         self.train_loader = None
         self.val_loader = None
@@ -82,6 +83,19 @@ class DeepLearningRunner:
             return
 
         epochs = self.config["training"].get("epochs", 10)
+        
+        # 4. Late-bind Scheduler (optional per-batch stepping)
+        # We can now calculate total_steps because we have the loader
+        steps_per_epoch = len(self.train_loader)
+        total_steps = epochs * steps_per_epoch
+        
+        train_conf = self.config["training"]
+        self.scheduler = get_scheduler(
+            self.optimizer, 
+            train_conf.get("scheduler", {}), 
+            total_steps=total_steps
+        )
+        logger.info(f"Scheduler initialized with {total_steps} total steps ({steps_per_epoch} steps/epoch)")
         
         try:
             for epoch in range(self.current_epoch, epochs):
@@ -107,10 +121,6 @@ class DeepLearningRunner:
                 # Log
                 self.logger.log_metrics(all_metrics, epoch)
                 
-                # Step Scheduler
-                if self.scheduler:
-                    self.scheduler.step()
-                    
                 # Checkpoint
                 self.checkpoint_manager.save(
                     self.model, self.optimizer, all_metrics, epoch, self.global_step
@@ -154,6 +164,10 @@ class DeepLearningRunner:
             
             pbar.set_postfix({"loss": f"{loss_val:.4f}"})
             self.global_step += 1
+            
+            # Step Scheduler per Batch
+            if self.scheduler:
+                self.scheduler.step()
             
         avg_loss = total_loss / len(self.train_loader)
         metrics = self.metric_manager.compute()

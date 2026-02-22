@@ -2,7 +2,9 @@ import torch
 import torch.nn as nn
 import math
 from typing import Dict, Any, Tuple, Union
+from src.core.registry import register
 
+@register("augmentation", "GeometricAugmentation")
 class GeometricAugmentation(nn.Module):
     """
     Applies spatial transformations (Rotation, Scaling) to pose keypoints. 

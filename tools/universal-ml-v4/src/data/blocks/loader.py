@@ -69,6 +69,7 @@ class RuntimeLoaderBlock(Block):
         self.stitch_prob = config.get("stitch_prob", 0.0)
         self.shuffle = config.get("shuffle", True)
         self.pin_memory = config.get("pin_memory", False)
+        self.drop_last = config.get("drop_last", False)
         sampler_type = config.get("sampler", "default")
 
         self.dataset = BlockDataset(self.source_block, self.adapter)
@@ -81,6 +82,7 @@ class RuntimeLoaderBlock(Block):
                 batch_size=self.batch_size,
                 shuffle=self.shuffle,
                 max_vram_tokens=max_vram_tokens,
+                drop_last=self.drop_last,
             )
             # BucketSampler yields lists of indices (batch_sampler), 
             # so DataLoader uses batch_sampler instead of sampler + batch_size
@@ -106,6 +108,7 @@ class RuntimeLoaderBlock(Block):
                 num_workers=self.num_workers,
                 collate_fn=collate_fn,
                 pin_memory=self.pin_memory,
+                drop_last=self.drop_last,
                 persistent_workers=config.get("persistent_workers", self.num_workers > 0),
                 prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
             )

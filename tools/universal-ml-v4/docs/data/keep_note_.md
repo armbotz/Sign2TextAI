@@ -1,0 +1,1 @@
+The welford scalar fitting is done on all points, not per each of the 86 points.If using it, might want to consider updating it to do per 86 points.

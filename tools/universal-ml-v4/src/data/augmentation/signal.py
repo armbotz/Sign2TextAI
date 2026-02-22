@@ -1,7 +1,9 @@
 import torch
 import torch.nn as nn
 from typing import Dict, Any
+from src.core.registry import register
 
+@register("augmentation", "SignalAugmentation")
 class SignalAugmentation(nn.Module):
     """
     Applies signal-level noise and masking to keypoints.

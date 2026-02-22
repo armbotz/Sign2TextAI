@@ -107,12 +107,14 @@ class BucketSampler(Sampler):
         shuffle: bool = True,
         max_vram_tokens: int = None,
         locality_chunk_size: int = 5000,
+        drop_last: bool = False,
     ):
         self.lengths = np.asarray(lengths, dtype=np.int64)
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.max_vram_tokens = max_vram_tokens
         self.locality_chunk_size = locality_chunk_size
+        self.drop_last = drop_last
         self.num_samples = len(self.lengths)
         
         # Pre-compute batches for __len__
@@ -159,11 +161,14 @@ class BucketSampler(Sampler):
                         max_len_in_batch = next_max_len
                 
                 if current_batch:
-                    batches.append(current_batch)
+                    if not self.drop_last or len(current_batch) > 1:
+                        batches.append(current_batch)
             else:
                 # Static batching with sorted indices
                 for i in range(0, len(chunk), self.batch_size):
                     batch = chunk[i:i + self.batch_size]
+                    if self.drop_last and len(batch) <= 1:
+                        continue
                     batches.append(batch)
         
         self._batches = batches

@@ -23,18 +23,20 @@ class WarmupScheduler(LRScheduler):
             self.base_scheduler.step(epoch)
             self._last_lr = self.base_scheduler.get_last_lr()
 
-def get_scheduler(optimizer: torch.optim.Optimizer, config: Dict[str, Any]):
+def get_scheduler(optimizer: torch.optim.Optimizer, config: Dict[str, Any], total_steps: int = None):
     """
     Instantiate scheduler from config.
+    total_steps: Total training steps (epochs * steps_per_epoch).
     """
     s_type = config.get("type", "cosine")
     
     if s_type == "cosine":
-        base_scheduler = CosineAnnealingLR(optimizer, T_max=config.get("epochs", 10))
+        # If total_steps provided, use it for T_max (per-batch stepping)
+        t_max = total_steps if total_steps is not None else config.get("epochs", 10)
+        base_scheduler = CosineAnnealingLR(optimizer, T_max=t_max)
     elif s_type == "multistep":
         base_scheduler = MultiStepLR(optimizer, milestones=config.get("milestones", [5, 8]))
     else:
-        # Fallback to identity if unknown
         return None
         
     warmup_steps = config.get("warmup_steps", 0)

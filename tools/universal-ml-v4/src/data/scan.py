@@ -25,11 +25,13 @@ class DatasetScanJob:
         
         self.scaler = WelfordScaler(self.feature_dim)
         
-        # Tokenizer initialization depends on whether we are training a new one
-        # or just verifying an existing one. 
-        # For simplicity, we assume we use a pre-trained name from config.
-        self.tokenizer_name = config.get("tokenizer_name", "hf-internal-testing/tiny-random-gpt2")
-        self.tokenizer = TokenizerWrapper(self.tokenizer_name)
+        # Tokenizer initialization is optional — only needed for seq2seq tasks.
+        # For classification, we only need scaler stats.
+        self.tokenizer_name = config.get("tokenizer_name", None)
+        if self.tokenizer_name:
+            self.tokenizer = TokenizerWrapper(self.tokenizer_name)
+        else:
+            self.tokenizer = None
 
     def run(self):
         """
@@ -68,10 +70,11 @@ class DatasetScanJob:
             json.dump(serializable_stats, f, indent=2)
         logger.info(f"Saved stats to {stats_path}")
 
-        # Save Tokenizer
-        tokenizer_path = os.path.join(self.output_dir, "tokenizer")
-        ensure_dir(tokenizer_path)
-        self.tokenizer.save_pretrained(tokenizer_path)
-        logger.info(f"Saved tokenizer to {tokenizer_path}")
+        # Save Tokenizer (only if initialized)
+        if self.tokenizer:
+            tokenizer_path = os.path.join(self.output_dir, "tokenizer")
+            ensure_dir(tokenizer_path)
+            self.tokenizer.save_pretrained(tokenizer_path)
+            logger.info(f"Saved tokenizer to {tokenizer_path}")
 
         return serializable_stats
