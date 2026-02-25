@@ -43,58 +43,88 @@ FACE_SELECT = sorted([
 ])
 
 # Output layout: [8 pose, 36 face, 21 left_hand, 21 right_hand] = 86 landmarks
-# Each landmark has 3 coordinates (x, y, z)
+# Raw extraction: 3 coordinates (x, y, z) + confidence
+# Final output: 7 channels (x, y, z, vx, vy, vz, confidence)
 NUM_POSE = len(POSE_SELECT)      # 8
 NUM_FACE = len(FACE_SELECT)      # 36
 NUM_HAND = 21
 NUM_LANDMARKS = NUM_POSE + NUM_FACE + NUM_HAND * 2  # 86
+NUM_CHANNELS = 7  # x, y, z, vx, vy, vz, confidence
 
 assert NUM_LANDMARKS == 86, f"Expected 86 landmarks, got {NUM_LANDMARKS}"
 
 
 def _extract_keypoints_native(parquet_path: str) -> np.ndarray:
     """
-    Extract (T, 86, 3) keypoints from a per-video parquet using native PyArrow ops.
+    Extract (T, 86, 7) feature tensor from a per-video parquet.
 
-    Uses combine_chunks().flatten() to access struct fields as flat numpy arrays,
-    avoiding Python dict materialization entirely for ~5x speedup over to_pylist().
-    All groups use offset-based extraction to handle variable-length lists per frame.
+    Channels: [x, y, z, vx, vy, vz, confidence]
+    - vx/vy/vz: frame-to-frame velocity (vectorized np.diff)
+    - confidence: pose visibility for body landmarks, 1.0 for face/hands
 
-    Returns: np.ndarray of shape (T, 86, 3), dtype float32
+    Returns: np.ndarray of shape (T, 86, 7), dtype float32
     """
     table = pq.read_table(parquet_path)
     nf = len(table)
-    result = np.zeros((nf, NUM_LANDMARKS, 3), dtype=np.float32)
+    coords = np.zeros((nf, NUM_LANDMARKS, 3), dtype=np.float32)
+    confidence = np.ones((nf, NUM_LANDMARKS), dtype=np.float32)
 
-    # --- Pose (8 selected from 33) ---
+    # --- Pose (8 selected from 33) — has visibility ---
     _extract_landmark_group(
-        table.column("pose"), result, nf,
+        table.column("pose"), coords, nf,
         select_indices=POSE_SELECT, max_landmarks=33,
-        out_offset=0
+        out_offset=0, confidence_out=confidence,
+        has_visibility=True
     )
 
-    # --- Face (36 selected from 468) ---
+    # --- Face (36 selected from 468) — no visibility, confidence=1.0 when present ---
     _extract_landmark_group(
-        table.column("face"), result, nf,
+        table.column("face"), coords, nf,
         select_indices=FACE_SELECT, max_landmarks=468,
-        out_offset=NUM_POSE  # 8
+        out_offset=NUM_POSE,  # 8
+        confidence_out=confidence, has_visibility=False
     )
 
-    # --- Left Hand (all 21) ---
+    # --- Left Hand (all 21) — no visibility, confidence=1.0 when present ---
     _extract_landmark_group(
-        table.column("left_hand"), result, nf,
+        table.column("left_hand"), coords, nf,
         select_indices=None, max_landmarks=NUM_HAND,
-        out_offset=NUM_POSE + NUM_FACE  # 44
+        out_offset=NUM_POSE + NUM_FACE,  # 44
+        confidence_out=confidence, has_visibility=False
     )
 
-    # --- Right Hand (all 21) ---
+    # --- Right Hand (all 21) — no visibility, confidence=1.0 when present ---
     _extract_landmark_group(
-        table.column("right_hand"), result, nf,
+        table.column("right_hand"), coords, nf,
         select_indices=None, max_landmarks=NUM_HAND,
-        out_offset=NUM_POSE + NUM_FACE + NUM_HAND  # 65
+        out_offset=NUM_POSE + NUM_FACE + NUM_HAND,  # 65
+        confidence_out=confidence, has_visibility=False
     )
 
-    return result
+    return _compute_motion_features(coords, confidence)
+
+
+def _compute_motion_features(coords: np.ndarray, confidence: np.ndarray) -> np.ndarray:
+    """
+    Compute 7-channel features from raw coordinates + confidence.
+
+    Input:
+        coords:     (T, 86, 3) — raw x, y, z
+        confidence:  (T, 86)    — visibility for pose, 1.0 for face/hands
+
+    Output:
+        (T, 86, 7) — [x, y, z, vx, vy, vz, confidence]
+    """
+    T = coords.shape[0]
+
+    # Velocity: vectorized frame difference, padded with 0 at t=0
+    vel = np.zeros_like(coords)  # (T, 86, 3)
+    if T > 1:
+        vel[1:] = coords[1:] - coords[:-1]  # (T-1, 86, 3)
+
+    # Stack all channels: [x, y, z, vx, vy, vz, confidence]
+    conf = confidence[..., np.newaxis]  # (T, 86, 1)
+    return np.concatenate([coords, vel, conf], axis=-1).astype(np.float32)  # (T, 86, 7)
 
 
 def _extract_landmark_group(
@@ -103,36 +133,50 @@ def _extract_landmark_group(
     nf: int,
     select_indices: list,
     max_landmarks: int,
-    out_offset: int
+    out_offset: int,
+    confidence_out: np.ndarray = None,
+    has_visibility: bool = False,
 ):
     """
-    Extract landmarks from a PyArrow list<struct{x,y,z}> column using offsets.
-    Handles variable-length lists per frame (e.g. some frames have 0 face landmarks).
-    
+    Extract landmarks from a PyArrow list<struct{x,y,z[,visibility]}> column.
+    Handles variable-length lists per frame.
+
     Args:
-        col: ChunkedArray of list<struct{x,y,z}>
+        col: ChunkedArray of list<struct{x,y,z}> or list<struct{x,y,z,visibility}>
         result: output array (T, 86, 3) to write into
         nf: number of frames
         select_indices: if not None, select only these indices from each frame's landmarks.
-                        if None, take all landmarks (up to max_landmarks).
         max_landmarks: maximum number of landmarks expected per frame
         out_offset: starting column index in the output array
+        confidence_out: (T, 86) array to write confidence into
+        has_visibility: if True, extract the 'visibility' struct field
     """
     arr = col.combine_chunks()
     offsets = arr.offsets.to_numpy()
     flat = arr.flatten()
 
     if len(flat) == 0:
-        return  # All frames are empty
+        # Mark confidence as 0 for missing landmarks
+        if confidence_out is not None:
+            n_out = len(select_indices) if select_indices else max_landmarks
+            confidence_out[:, out_offset:out_offset + n_out] = 0.0
+        return
 
     fx = flat.field("x").to_numpy(zero_copy_only=False).astype(np.float32)
     fy = flat.field("y").to_numpy(zero_copy_only=False).astype(np.float32)
     fz = flat.field("z").to_numpy(zero_copy_only=False).astype(np.float32)
+    fv = None
+    if has_visibility:
+        fv = flat.field("visibility").to_numpy(zero_copy_only=False).astype(np.float32)
 
     for i in range(nf):
         start, end = offsets[i], offsets[i + 1]
         n = end - start  # number of landmarks in this frame
         if n == 0:
+            # No landmarks detected this frame — confidence=0
+            if confidence_out is not None:
+                n_out = len(select_indices) if select_indices else max_landmarks
+                confidence_out[i, out_offset:out_offset + n_out] = 0.0
             continue
 
         if select_indices is not None:
@@ -143,21 +187,32 @@ def _extract_landmark_group(
                     result[i, out_offset + k, 0] = fx[pos]
                     result[i, out_offset + k, 1] = fy[pos]
                     result[i, out_offset + k, 2] = fz[pos]
+                    if fv is not None and confidence_out is not None:
+                        confidence_out[i, out_offset + k] = fv[pos]
+                else:
+                    if confidence_out is not None:
+                        confidence_out[i, out_offset + k] = 0.0
         else:
             # Take all landmarks (hands: all 21)
             take = min(n, max_landmarks)
             result[i, out_offset:out_offset + take, 0] = fx[start:start + take]
             result[i, out_offset:out_offset + take, 1] = fy[start:start + take]
             result[i, out_offset:out_offset + take, 2] = fz[start:start + take]
+            if fv is not None and confidence_out is not None:
+                confidence_out[i, out_offset:out_offset + take] = fv[start:start + take]
+            # Mark un-detected landmarks as confidence=0
+            if confidence_out is not None and take < max_landmarks:
+                confidence_out[i, out_offset + take:out_offset + max_landmarks] = 0.0
 
 
 def _process_single_file(args):
-    """Worker function for multiprocessing. Returns (video_file, gloss, kp, shape) or None."""
+    """Worker function for multiprocessing. Returns (video_file, gloss, kp_bytes, shape) or None."""
     parquet_path, video_file, gloss = args
     try:
-        kp = _extract_keypoints_native(parquet_path)
-        return (video_file, gloss, kp.flatten().tolist(), list(kp.shape))
+        kp = _extract_keypoints_native(parquet_path)  # (T, 86, 7)
+        return (video_file, gloss, kp.tobytes(), list(kp.shape))
     except Exception as e:
+        logger.debug(f"Error processing {parquet_path}: {e}")
         return None
 
 
@@ -169,8 +224,8 @@ class ASLProcessor(AbstractDataProcessor):
     Produces Arrow files with columns:
         - video_id: str
         - text: str (gloss label — named 'text' for ArrowSourceBlock compatibility)
-        - keypoints: list<float> (flattened T*86*3)
-        - shape: list<int> [T, 86, 3]
+        - keypoints: list<float> (flattened T*86*7)
+        - shape: list<int> [T, 86, 7]
         - class_id: int (gloss → integer class mapping)
         - split: str
     """
@@ -311,10 +366,11 @@ class ASLProcessor(AbstractDataProcessor):
             return
 
         # Arrow schema for chunked writing
+        # keypoints stored as binary blob for zero-copy reads via np.frombuffer()
         schema = pa.schema([
             ("video_id", pa.utf8()),
             ("text", pa.utf8()),
-            ("keypoints", pa.list_(pa.float32())),
+            ("keypoints", pa.large_binary()),
             ("shape", pa.list_(pa.int32())),
             ("class_id", pa.int32()),
             ("split", pa.utf8()),
@@ -340,7 +396,7 @@ class ASLProcessor(AbstractDataProcessor):
             batch = pa.record_batch({
                 "video_id": video_ids,
                 "text": texts,
-                "keypoints": pa.array(keypoints_flat, type=pa.list_(pa.float32())),
+                "keypoints": pa.array(keypoints_flat, type=pa.large_binary()),
                 "shape": pa.array(shapes, type=pa.list_(pa.int32())),
                 "class_id": pa.array(class_ids, type=pa.int32()),
                 "split": splits_col,
@@ -366,46 +422,50 @@ class ASLProcessor(AbstractDataProcessor):
         with pa.OSFile(output_path, "wb") as f:
             with pa.ipc.new_file(f, schema) as writer:
 
-                # Process in chunks to cap memory usage
-                for chunk_start in range(0, len(work_items), CHUNK_SIZE):
-                    chunk = work_items[chunk_start:chunk_start + CHUNK_SIZE]
+                # Persistent pool — workers stay alive across all chunks
+                pool = ProcessPoolExecutor(max_workers=self.num_workers) if self.num_workers > 1 else None
 
-                    if self.num_workers > 1:
-                        # Multiprocessing: submit ONLY this chunk
-                        with ProcessPoolExecutor(max_workers=self.num_workers) as executor:
-                            results = list(executor.map(_process_single_file, chunk))
-                        for result in results:
-                            if result is None:
-                                errored += 1
-                                continue
-                            vf, gl, kp, sh = result
-                            video_ids.append(vf)
-                            texts.append(gl)
-                            keypoints_flat.append(kp)
-                            shapes.append(sh)
-                            class_ids.append(gloss_to_id.get(gl, -1))
-                            splits_col.append(split_name)
-                        del results  # Free worker results immediately
-                    else:
-                        # Sequential path
-                        for parquet_path, video_file, gloss in chunk:
-                            try:
-                                kp = _extract_keypoints_native(parquet_path)
-                                video_ids.append(video_file)
-                                texts.append(gloss)
-                                keypoints_flat.append(kp.flatten().tolist())
-                                shapes.append(list(kp.shape))
-                                class_ids.append(gloss_to_id.get(gloss, -1))
+                try:
+                    for chunk_start in range(0, len(work_items), CHUNK_SIZE):
+                        chunk = work_items[chunk_start:chunk_start + CHUNK_SIZE]
+
+                        if pool is not None:
+                            results = list(pool.map(_process_single_file, chunk))
+                            for result in results:
+                                if result is None:
+                                    errored += 1
+                                    continue
+                                vf, gl, kp, sh = result
+                                video_ids.append(vf)
+                                texts.append(gl)
+                                keypoints_flat.append(kp)
+                                shapes.append(sh)
+                                class_ids.append(gloss_to_id.get(gl, -1))
                                 splits_col.append(split_name)
-                            except Exception as e:
-                                logger.error(f"Error processing {parquet_path}: {e}")
-                                errored += 1
+                            del results  # Free worker results immediately
+                        else:
+                            # Sequential path
+                            for parquet_path, video_file, gloss in chunk:
+                                try:
+                                    kp = _extract_keypoints_native(parquet_path)
+                                    video_ids.append(video_file)
+                                    texts.append(gloss)
+                                    keypoints_flat.append(kp.tobytes())
+                                    shapes.append(list(kp.shape))
+                                    class_ids.append(gloss_to_id.get(gloss, -1))
+                                    splits_col.append(split_name)
+                                except Exception as e:
+                                    logger.error(f"Error processing {parquet_path}: {e}")
+                                    errored += 1
 
-                    # Flush this chunk to disk and free memory
-                    _flush_chunk(writer)
-                    logger.info(
-                        f"  [{split_name}] {total_written}/{len(work_items)} written to disk"
-                    )
+                        # Flush this chunk to disk and free memory
+                        _flush_chunk(writer)
+                        logger.info(
+                            f"  [{split_name}] {total_written}/{len(work_items)} written to disk"
+                        )
+                finally:
+                    if pool is not None:
+                        pool.shutdown(wait=False)
 
         logger.info(
             f"Wrote {total_written} items to {output_path} "

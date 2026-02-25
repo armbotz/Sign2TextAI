@@ -114,7 +114,7 @@ class ArrowSourceBlock(Block):
         self._cache_columns()
 
     def _cache_columns(self):
-        """Cache text, class_id, and shapes to avoid per-row to_pydict() calls."""
+        """Cache lightweight columns for O(1) access. Keypoints read on-demand via np.frombuffer()."""
         import numpy as np
         
         # Cache text column
@@ -140,7 +140,7 @@ class ArrowSourceBlock(Block):
             self._shape_cache = [None] * len(self.indices)
             self._lengths = np.zeros(len(self.indices), dtype=np.int32)
         
-        # Cache the keypoints column reference for fast access
+        # Keep keypoints column reference for binary blob reads
         self._kp_column = self.table.column('keypoints')
 
     @property
@@ -176,27 +176,25 @@ class ArrowSourceBlock(Block):
 
     def process(self, indices: List[int] = None) -> Iterator[Dict]:
         """
-        Yields rows from the Arrow table.
-        Uses numpy extraction for keypoints (zero-copy where possible).
+        Yields rows with keypoints read as binary blobs.
+        np.frombuffer() is near-zero-copy — no Python float objects created.
         """
         import numpy as np
         
         target_indices = indices if indices is not None else range(len(self.indices))
         
         for local_idx in target_indices:
-            # Get the actual table row index
             table_idx = self.indices[local_idx]
             
-            # Extract keypoints via numpy (avoids Python list overhead)
-            kp_arrow = self._kp_column[table_idx]
-            kp_flat = np.array(kp_arrow.as_py(), dtype=np.float32)
+            # Binary blob → numpy: one memcpy, zero Python objects
+            kp_blob = self._kp_column[table_idx].as_py()
+            kp = np.frombuffer(kp_blob, dtype=np.float32).copy()
             
-            # Reshape if shape info available
             shape = self._shape_cache[local_idx]
             if shape:
-                kp_flat = kp_flat.reshape(*shape)
+                kp = kp.reshape(*shape)
             
-            kp = torch.from_numpy(kp_flat)
+            kp = torch.from_numpy(kp)
             
             yield {
                 "keypoints": kp,

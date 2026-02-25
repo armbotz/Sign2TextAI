@@ -39,6 +39,29 @@ class DeepLearningRunner:
         self.use_amp = config.get("training", {}).get("use_amp", False)
         self.scaler = torch.amp.GradScaler('cuda') if self.use_amp and self.device.type == 'cuda' else None
 
+    def load_checkpoint(self, checkpoint_path: str):
+        """
+        Load weights, optimizer state, and training progress from a .ckpt file.
+        """
+        if not os.path.exists(checkpoint_path):
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
+
+        logger.info(f"Loading checkpoint from {checkpoint_path}")
+        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        
+        # Load weights
+        self.model.load_state_dict(checkpoint['state_dict'])
+        
+        # Load optimizer state
+        if 'optimizer_state_dict' in checkpoint:
+            self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        
+        # Restore progress
+        self.current_epoch = checkpoint.get('epoch', 0) + 1  # Start from next epoch
+        self.global_step = checkpoint.get('step', 0)
+        
+        logger.info(f"Resuming from epoch {self.current_epoch}, step {self.global_step}")
+
     def _setup_components(self):
         """
         Instantiate Model, Optimizer, Scheduler, and Loaders from Config.
@@ -51,6 +74,10 @@ class DeepLearningRunner:
         builder = ModelBuilder()
         input_shape = tuple(data_conf.get("input_shape", (1, 30, 86, 3)))
         self.model = builder.build_model(model_conf, input_shape).to(self.device)
+        
+        # Log parameter count
+        total_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+        logger.info(f"Model built with {total_params:,} trainable parameters")
         
         # Loss
         self.loss_fn = LossFactory.create(train_conf.get("loss", "CrossEntropy"))
@@ -90,12 +117,14 @@ class DeepLearningRunner:
         total_steps = epochs * steps_per_epoch
         
         train_conf = self.config["training"]
-        self.scheduler = get_scheduler(
+        scheduler_result = get_scheduler(
             self.optimizer, 
             train_conf.get("scheduler", {}), 
             total_steps=total_steps
         )
-        logger.info(f"Scheduler initialized with {total_steps} total steps ({steps_per_epoch} steps/epoch)")
+        self.scheduler, self.scheduler_steps_on_epoch = scheduler_result
+        logger.info(f"Scheduler initialized: {type(self.scheduler).__name__} "
+                    f"({'epoch-level' if self.scheduler_steps_on_epoch else f'{total_steps} total steps'})")
         
         try:
             for epoch in range(self.current_epoch, epochs):
@@ -117,6 +146,16 @@ class DeepLearningRunner:
                 
                 # Combine metrics
                 all_metrics = {**train_metrics, **val_metrics}
+                
+                # Step epoch-level scheduler (plateau) with val_loss
+                if self.scheduler and self.scheduler_steps_on_epoch:
+                    val_loss = val_metrics.get("val_loss", train_metrics.get("train_loss", 0))
+                    self.scheduler.step(val_loss)
+                
+                # Log current LR
+                if self.optimizer.param_groups:
+                    current_lr = self.optimizer.param_groups[0]['lr']
+                    all_metrics['lr'] = current_lr
                 
                 # Log
                 self.logger.log_metrics(all_metrics, epoch)
@@ -165,8 +204,8 @@ class DeepLearningRunner:
             pbar.set_postfix({"loss": f"{loss_val:.4f}"})
             self.global_step += 1
             
-            # Step Scheduler per Batch
-            if self.scheduler:
+            # Step per-batch scheduler (cosine, multistep) — NOT plateau
+            if self.scheduler and not self.scheduler_steps_on_epoch:
                 self.scheduler.step()
             
         avg_loss = total_loss / len(self.train_loader)

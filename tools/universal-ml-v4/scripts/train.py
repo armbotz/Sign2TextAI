@@ -73,24 +73,28 @@ def _setup_reproducibility(seed: int):
 
 def _parse_args():
     parser = argparse.ArgumentParser(description="Universal ML v4 Training Script")
-    parser.add_argument("--config", type=str, required=True, help="Path to config YAML")
+    parser.add_argument("--config", type=str, required=True, help="Path to experiment YAML config")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
-    parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
+    parser.add_argument("--device", type=str, default="cuda", help="Target device (cuda/cpu)")
+    parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint (.ckpt) to resume from")
     
     args, overrides = parser.parse_known_args()
     return args, overrides
 
 def prepare_data_if_missing(config):
     """
-    Runs the ASLProcessor if arrow files don't exist.
+    Runs the ASLProcessor if arrow files don't exist or force_reprocess is set.
     """
     train_path = config.data.train_path
     val_path = config.data.val_path
+    force = getattr(config.data, "force_reprocess", False)
     
-    if not os.path.exists(train_path) or not os.path.exists(val_path):
-        logger.info("Arrow files missing. Running ASLProcessor...")
+    if force or not os.path.exists(train_path) or not os.path.exists(val_path):
+        reason = "force_reprocess=true" if force else "Arrow files missing"
+        logger.info(f"{reason}. Running ASLProcessor...")
         processor_config = {
             "num_workers": config.system.num_workers,
+            "force_reprocess": True,
         }
         # Pass raw data paths from config if available
         if hasattr(config.data, "raw_keypoints_dir") and config.data.raw_keypoints_dir:
@@ -109,6 +113,7 @@ def prepare_data_if_missing(config):
 
 def main():
     args, overrides = _parse_args()
+    resume_path = args.resume
     
     # 1. Auto-discover components
     auto_discover("src")
@@ -130,6 +135,13 @@ def main():
     # 4.5. Resolve unique experiment directory
     run_dir = _resolve_run_dir(config)
     config.run_dir = run_dir
+
+    # 4.6. Limit PyTorch VRAM reservation (before any CUDA ops)
+    vram_fraction = getattr(config.system, "vram_fraction", None)
+    if vram_fraction and torch.cuda.is_available():
+        torch.cuda.set_per_process_memory_fraction(float(vram_fraction))
+        total_vram_mb = torch.cuda.get_device_properties(0).total_memory / 1024**2
+        logger.info(f"VRAM limited to {vram_fraction*100:.0f}% ({total_vram_mb * vram_fraction:.0f}/{total_vram_mb:.0f} MB)")
 
     # 5. Data Prep (Blocker 1 & 2)
     prepare_data_if_missing(config)
@@ -165,14 +177,17 @@ def main():
             logger.info(f"Loaded {len(augmentations)} augmentations for training")
 
         # Pose Normalization (config toggle: data.normalize)
+        # Values: false/off, "center_only", "full" (or true = "center_only")
         from src.data.normalizer import PoseNormalizer
 
-        use_normalize = getattr(config.data, "normalize", False)
-        normalizer = PoseNormalizer() if use_normalize else None
-        if normalizer:
-            logger.info("PoseNormalizer enabled: shoulder centering + per-sample standardization")
+        normalize_cfg = getattr(config.data, "normalize", False)
+        normalizer = None
+        if normalize_cfg:
+            mode = normalize_cfg if isinstance(normalize_cfg, str) else "center_only"
+            normalizer = PoseNormalizer(mode=mode)
+            logger.info(f"PoseNormalizer enabled (mode={mode})")
         else:
-            logger.info("PoseNormalizer disabled (set data.normalize: true to enable)")
+            logger.info("PoseNormalizer disabled (set data.normalize to 'center_only' or 'full')")
 
         # Adapters: Train gets augmentations, Val is clean. Both get normalizer.
         train_adapter = RuntimeDataAdapter(
@@ -197,9 +212,9 @@ def main():
         loader_config = {
             "batch_size": config.training.batch_size,
             "num_workers": config.system.num_workers,
-            "persistent_workers": getattr(config.system, "persistent_workers", True),
-            "pin_memory": True,
-            "prefetch_factor": getattr(config.system, "prefetch_factor", 2),
+            "persistent_workers": getattr(train_conf, "persistent_workers", True),
+            "pin_memory": getattr(train_conf, "pin_memory", True),
+            "prefetch_factor": getattr(train_conf, "prefetch_factor", 2),
             "sampler": sampler_type,
             "max_vram_tokens": max_vram_tokens,
             "drop_last": getattr(train_conf, "drop_last", False),
@@ -228,6 +243,10 @@ def main():
         config_dict = config.model_dump()
         runner = DeepLearningRunner(config_dict)
         
+        # Resume if requested
+        if resume_path:
+            runner.load_checkpoint(resume_path)
+            
         # 8. Run (Blocker 3)
         runner.run(
             train_loader=train_loader_block.loader, 

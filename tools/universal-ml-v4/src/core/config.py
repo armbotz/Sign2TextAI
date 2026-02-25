@@ -1,5 +1,5 @@
 
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 from pydantic import BaseModel, Field, ValidationError, ConfigDict
 from omegaconf import OmegaConf
 import json
@@ -38,7 +38,7 @@ class TrainingConfig(BaseModel):
     epochs: int = Field(10, gt=0, description="Number of epochs")
     batch_size: int = Field(32, gt=0, description="Batch size")
     use_amp: bool = Field(False, description="Use automatic mixed precision")
-    loss: str = Field("CrossEntropy", description="Loss function name")
+    loss: Union[str, Dict[str, Any]] = Field("CrossEntropy", description="Loss function name or config dict")
     metrics: List[MetricConfig] = Field(default_factory=list, description="Metric configs")
     scheduler: Optional[SchedulerConfig] = Field(None, description="LR scheduler config")
 

@@ -46,17 +46,20 @@ class GeometricAugmentation(nn.Module):
             raise ValueError(f"Expected input of dimension 3 or 4, got {orig_dim}")
             
         # Current shape is (B, T, V, C)
+        # C=3: [x, y, z]  or  C=7: [x, y, z, vx, vy, vz, confidence]
         C = keypoints.shape[-1]
         
-        # 1. Apply scaling
+        # 1. Apply scaling to position (x,y,z) and velocity (vx,vy,vz)
         if self.scale_range != (1.0, 1.0):
             scales = torch.empty(B, device=device).uniform_(*self.scale_range)
-            # Apply to coordinates (assume first 3 are x, y, z)
-            channels_to_scale = min(C, 3)
-            # Reshape scales for broadcasting: (B, 1, 1, 1)
-            keypoints[:, :, :, :channels_to_scale] *= scales.view(B, 1, 1, 1)
+            s = scales.view(B, 1, 1, 1)
+            # Scale position channels (0,1,2)
+            keypoints[:, :, :, :3] *= s
+            # Scale velocity channels (3,4,5) if present — velocity is in same units as position
+            if C >= 6:
+                keypoints[:, :, :, 3:6] *= s
             
-        # 2. Apply rotation (Z-axis)
+        # 2. Apply rotation (Z-axis) to position (x,y) and velocity (vx,vy)
         if self.rotation_range > 0:
             angles = torch.empty(B, device=device).uniform_(-self.rotation_range, self.rotation_range)
             angles = angles * math.pi / 180.0
@@ -64,14 +67,18 @@ class GeometricAugmentation(nn.Module):
             cos_a = torch.cos(angles).view(B, 1, 1, 1)
             sin_a = torch.sin(angles).view(B, 1, 1, 1)
             
-            x = keypoints[:, :, :, 0:1]
-            y = keypoints[:, :, :, 1:2]
+            # Rotate position (x, y)
+            x = keypoints[:, :, :, 0:1].clone()
+            y = keypoints[:, :, :, 1:2].clone()
+            keypoints[:, :, :, 0:1] = x * cos_a - y * sin_a
+            keypoints[:, :, :, 1:2] = x * sin_a + y * cos_a
             
-            new_x = x * cos_a - y * sin_a
-            new_y = x * sin_a + y * cos_a
-            
-            keypoints[:, :, :, 0:1] = new_x
-            keypoints[:, :, :, 1:2] = new_y
+            # Rotate velocity (vx, vy) with same angle — velocity is a vector
+            if C >= 5:
+                vx = keypoints[:, :, :, 3:4].clone()
+                vy = keypoints[:, :, :, 4:5].clone()
+                keypoints[:, :, :, 3:4] = vx * cos_a - vy * sin_a
+                keypoints[:, :, :, 4:5] = vx * sin_a + vy * cos_a
             
         if orig_dim == 3:
             keypoints = keypoints.squeeze(0)

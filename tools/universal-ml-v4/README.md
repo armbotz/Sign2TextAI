@@ -18,12 +18,18 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-### 2. Run Training (ASL Citizen MLP Test)
+### 2. Run Training
 ```powershell
-$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_mlp_test.yaml
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_signnet_v3.yaml
 ```
-> On first run, the ASL Processor will convert raw Parquet keypoints → Arrow format (~10-15 min with 4 workers).
-> Subsequent runs skip this step if Arrow files already exist.
+> On first run, the ASL Processor will convert raw Parquet keypoints → Arrow format (~10-15 min with 4 workers). Subsequent runs skip this if Arrow files exist.
+
+### 3. Resume Training
+If training is interrupted or you want to extend a run from a specific checkpoint:
+```powershell
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_signnet_v3.yaml --resume experiments/2026-02-25/asl_signnet_v3_v001/checkpoints/best.ckpt
+```
+Restores model weights, optimizer state, and picks up from the last saved epoch.
 
 ### 3. Monitor with TensorBoard
 ```powershell
