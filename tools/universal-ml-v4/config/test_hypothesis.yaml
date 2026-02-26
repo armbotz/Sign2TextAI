@@ -1,0 +1,84 @@
+# Minimal 1-layer GCN → Classification
+# Purpose: Test if training speed is compute-bound by removing most of the model.
+# If this is 3x faster → compute-bound. If similar speed → data-loading-bound.
+
+name: "test_hypothesis"
+run_dir: "experiments/test_hypothesis"
+
+system:
+  root: "."
+  num_workers: 6
+  priority: "high"
+  vram_fraction: 0.8 
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 7] 
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"
+  force_reprocess: false
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+
+training:
+  lr: 0.001
+  weight_decay: 0.001
+  epochs: 3           # Just enough to measure speed
+  batch_size: 128
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 8000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.1
+  metrics:
+    - type: "Accuracy"
+  scheduler:
+    type: "plateau"
+    factor: 0.8
+    patience: 5
+    min_lr: 0.00001
+
+model:
+  layers:
+    # 1. Tiny stem
+    - type: "LinearBlock"
+      in_dim: 7 
+      out_dim: 64
+      dropout: 0.1
+
+    # 2. Single STGCN layer (stride=2 to halve T)
+    - type: "STGCNBlock"
+      in_dim: 64
+      out_dim: 64
+      stride: 2
+      dropout: 0.1
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+    # 3. Pool everything → classify
+    - type: "GlobalPoolBlock" 
+      mode: "mean"
+      dims: [1, 2]       # Pool T and V → (B, 64)
+      
+    - type: "LinearBlock"
+      in_dim: 64
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 1

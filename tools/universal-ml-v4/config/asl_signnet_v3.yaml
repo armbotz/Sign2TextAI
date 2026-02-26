@@ -8,7 +8,7 @@ system:
   root: "."
   num_workers: 6
   priority: "high"
-  vram_fraction: 0.7 
+  vram_fraction: 0.8 
 
 data:
   train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
@@ -33,12 +33,15 @@ data:
 
 training:
   lr: 0.0005
-  weight_decay: 0.002 # Increased from 0.001 for the 300 epoch run
+  weight_decay: 0.001 # Increased from 0.001 for the 300 epoch run
   epochs: 300
-  batch_size: 64
+  logical_batch_size: 64    # gradient accumulation target (optimizer step every ~256 samples)
+  physical_batch_size: 128   # max samples per GPU forward pass
+  batch_size: 128            # legacy fallback (= physical)
+  gradient_clip_val: 1.0     # max gradient norm (stabilizes grad accumulation)
   drop_last: true 
   sampler: "bucket"
-  max_vram_tokens: 12000 
+  max_vram_tokens: 8000 
   use_amp: true
   pin_memory: true
   prefetch_factor: 3
@@ -58,20 +61,32 @@ training:
 
 model:
   layers:
-    # 1. Stem
+    # 1. MLP Stem — projects raw coordinates into richer features before GCN
     - type: "LinearBlock"
       in_dim: 7 
+      out_dim: 32
+      activation: "gelu"
+      dropout: 0.1
+    
+    - type: "LinearBlock"
+      in_dim: 32
       out_dim: 64
+      activation: "gelu"
       dropout: 0.2
     
-    # 2. ST-GCN Stage (Deeper v3)
+    # 2. BTVC → BCTV format conversion (one permute instead of 6)
+    - type: "PermuteBlock"
+      order: [0, 3, 1, 2]   # (B,T,V,C) → (B,C,T,V)
+
+    # 2. ST-GCN Stage (all in NCTV — zero permutations between layers)
     - type: "STGCNBlock"
       in_dim: 64
       out_dim: 128
-      stride: 2 
+      stride: 2
       dropout: 0.3
       graph_layout: "mediapipe86"
       graph_strategy: "spatial"
+      internal_format: "nctv"
     
     - type: "STGCNBlock"
       in_dim: 128
@@ -80,25 +95,30 @@ model:
       dropout: 0.3
       graph_layout: "mediapipe86"
       graph_strategy: "spatial"
+      internal_format: "nctv"
 
-    - type: "STGCNBlock"
-      in_dim: 256
-      out_dim: 256 
-      stride: 1  # No further reduction, just deeper reasoning
-      dropout: 0.3
-      graph_layout: "mediapipe86"
-      graph_strategy: "spatial"
+    # - type: "STGCNBlock"
+    #   in_dim: 256
+    #   out_dim: 256 
+    #   stride: 1
+    #   dropout: 0.3
+    #   graph_layout: "mediapipe86"
+    #   graph_strategy: "spatial"
+    #   internal_format: "nctv"
 
-    # 3. Information Bottleneck (Spatial Pooling)
-    - type: "GlobalPoolBlock" 
-      mode: "mean"
-      dims: [2] 
+    # 3. BCTV → BTVC format conversion back
+    - type: "PermuteBlock"
+      order: [0, 2, 3, 1]   # (B,C,T,V) → (B,T,V,C)
+
+    # 4. Spatial Attention Pooling (learns finger > shoulder weighting)
+    - type: "SpatialAttentionPool"
+      in_dim: 256             # (B,T,V=86,C=256) → (B,T,C=256)
     
     - type: "LinearBlock" 
       in_dim: 256
       out_dim: 256 
-      dropout: 0.3 # Bottleneck dropout
-    
+      dropout: 0.3          # Bottleneck dropout
+
     - type: "PositionalEncoding"
       in_dim: 256
     

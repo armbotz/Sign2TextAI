@@ -1,0 +1,152 @@
+# ASL Citizen SignNet-v3 (Enhanced Capacity + Regularization)
+# Targeted dropout on spatial->temporal bottleneck + Deeper Spatial GCN stage.
+
+name: "asl_signnet_v3"
+run_dir: "experiments/asl_signnet_v3"
+
+system:
+  root: "."
+  num_workers: 6
+  priority: "high"
+  vram_fraction: 0.8 
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 7] 
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"
+  force_reprocess: false
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+  
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+
+training:
+  lr: 0.0005
+  weight_decay: 0.001 # 
+  epochs: 300
+  logical_batch_size: 128    # gradient accumulation target (optimizer step every ~128 samples)
+  physical_batch_size: 128   # max samples per GPU forward pass
+  batch_size: 128            # legacy fallback (= physical)
+  gradient_clip_val: 1.0     # max gradient norm (stabilizes grad accumulation)
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 8000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.05
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "plateau"
+    factor: 0.8
+    patience: 5
+    min_lr: 0.00001
+
+model:
+  layers:
+    # 1. MLP Stem — projects raw coordinates into richer features before GCN
+    - type: "LinearBlock"
+      in_dim: 7 
+      out_dim: 32
+      activation: "gelu"
+      dropout: 0.1
+    
+    - type: "LinearBlock"
+      in_dim: 32
+      out_dim: 64
+      activation: "gelu"
+      dropout: 0.2
+    
+    # 2. BTVC → BCTV format conversion (one permute instead of 6)
+    - type: "PermuteBlock"
+      order: [0, 3, 1, 2]   # (B,T,V,C) → (B,C,T,V)
+
+    # 2. ST-GCN Stage (all in NCTV — zero permutations between layers)
+    - type: "STGCNBlock"
+      in_dim: 64
+      out_dim: 128
+      stride: 2
+      dropout: 0.1
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+      internal_format: "nctv"
+    
+    - type: "STGCNBlock"
+      in_dim: 128
+      out_dim: 256 
+      stride: 2 
+      dropout: 0.1
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+      internal_format: "nctv"
+
+    # - type: "STGCNBlock"
+    #   in_dim: 256
+    #   out_dim: 256 
+    #   stride: 1
+    #   dropout: 0.3
+    #   graph_layout: "mediapipe86"
+    #   graph_strategy: "spatial"
+    #   internal_format: "nctv"
+
+    # 3. BCTV → BTVC format conversion back
+    - type: "PermuteBlock"
+      order: [0, 2, 3, 1]   # (B,C,T,V) → (B,T,V,C)
+
+    # 4. Spatial Attention Pooling (learns finger > shoulder weighting)
+    - type: "SpatialAttentionPool"
+      in_dim: 256             # (B,T,V=86,C=256) → (B,T,C=256)
+    
+    # - type: "LinearBlock" 
+    #   in_dim: 256
+    #   out_dim: 256 
+    #   dropout: 0.2          # Bottleneck dropout
+
+    - type: "PositionalEncoding"
+      in_dim: 256
+    
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+    
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+
+    # 4. Classification Head
+    - type: "GlobalPoolBlock" 
+      mode: "mean"
+      dims: [1] 
+      
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3

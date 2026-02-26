@@ -68,7 +68,7 @@ def _setup_reproducibility(seed: int):
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.benchmark = False  # Must be False with dynamic batch sizes (BucketSampler)
     logger.info(f"Reproducibility seed set to: {seed}")
 
 def _parse_args():
@@ -208,9 +208,12 @@ def main():
         train_conf = getattr(config, "training", None)
         sampler_type = getattr(train_conf, "sampler", "bucket") if train_conf else "bucket"
         max_vram_tokens = getattr(train_conf, "max_vram_tokens", None) if train_conf else None
+        # Resolve batch sizes (backward-compatible)
+        physical_bs = getattr(train_conf, "physical_batch_size", None) or config.training.batch_size
+        logical_bs = getattr(train_conf, "logical_batch_size", None) or config.training.batch_size
         
         loader_config = {
-            "batch_size": config.training.batch_size,
+            "batch_size": physical_bs,  # BucketSampler uses physical batch size
             "num_workers": config.system.num_workers,
             "persistent_workers": getattr(train_conf, "persistent_workers", True),
             "pin_memory": getattr(train_conf, "pin_memory", True),
@@ -242,6 +245,9 @@ def main():
     try:
         config_dict = config.model_dump()
         runner = DeepLearningRunner(config_dict)
+        
+        # Move augmentations to GPU for batched processing
+        runner.set_augmentations(augmentations)
         
         # Resume if requested
         if resume_path:

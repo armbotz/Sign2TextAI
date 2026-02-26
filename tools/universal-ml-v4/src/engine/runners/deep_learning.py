@@ -79,24 +79,63 @@ class DeepLearningRunner:
         total_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         logger.info(f"Model built with {total_params:,} trainable parameters")
         
+        # torch.compile for kernel fusion (Triton backend — Linux only)
+        import platform
+        if self.device.type == 'cuda' and platform.system() != 'Windows':
+            try:
+                self.model = torch.compile(self.model)
+                logger.info("Model compiled with torch.compile (inductor backend)")
+            except Exception as e:
+                logger.warning(f"torch.compile failed, falling back to eager mode: {e}")
+        elif self.device.type == 'cuda':
+            logger.info("torch.compile skipped (Triton not available on Windows)")
+        
         # Loss
         self.loss_fn = LossFactory.create(train_conf.get("loss", "CrossEntropy"))
         
         # Metrics
         self.metric_manager = MetricManager(train_conf.get("metrics", [{"type": "Accuracy"}]))
         
-        # Optimizer
+        # Batch size resolution (backward-compatible)
+        legacy_bs = train_conf.get("batch_size", 32)
+        self.logical_batch_size = train_conf.get("logical_batch_size", None) or legacy_bs
+        self.physical_batch_size = train_conf.get("physical_batch_size", None) or legacy_bs
+        self.use_grad_accum = self.logical_batch_size > self.physical_batch_size
+        self.gradient_clip_val = train_conf.get("gradient_clip_val", 0.0)
+        
+        if self.use_grad_accum:
+            logger.info(f"Gradient accumulation enabled: "
+                       f"logical_bs={self.logical_batch_size}, physical_bs={self.physical_batch_size}")
+        else:
+            logger.info(f"Batch size: {self.logical_batch_size} (no gradient accumulation)")
+        if self.gradient_clip_val > 0:
+            logger.info(f"Gradient clipping enabled: max_norm={self.gradient_clip_val}")
+        
+        # Optimizer (fused=True for single-kernel parameter updates on CUDA)
+        use_fused = self.device.type == 'cuda'
         self.optimizer = torch.optim.Adam(
             self.model.parameters(), 
             lr=train_conf.get("lr", 1e-3),
-            weight_decay=train_conf.get("weight_decay", 0.0)
+            weight_decay=train_conf.get("weight_decay", 0.0),
+            fused=use_fused
         )
+        if use_fused:
+            logger.info("Using fused Adam optimizer")
         
         # Scheduler will be initialized in run() after loader is available
         self.scheduler = None
         
         self.train_loader = None
         self.val_loader = None
+        
+        # GPU augmentations (set externally via set_augmentations)
+        self.augmentations = torch.nn.ModuleList()
+
+    def set_augmentations(self, augmentations):
+        """Move augmentation modules to the model device for GPU-batched processing."""
+        if augmentations:
+            self.augmentations = torch.nn.ModuleList(augmentations).to(self.device)
+            logger.info(f"GPU augmentations loaded: {[type(a).__name__ for a in self.augmentations]}")
 
     def run(self, train_loader, val_loader=None):
         """
@@ -136,7 +175,9 @@ class DeepLearningRunner:
                 # Validate
                 val_metrics = {}
                 if self.val_loader:
+                    torch.cuda.empty_cache()
                     val_metrics = self.validate()
+                    torch.cuda.empty_cache()
                 
                 # Log VRAM usage
                 if self.device.type == 'cuda':
@@ -196,20 +237,101 @@ class DeepLearningRunner:
         self.metric_manager.reset()
         total_loss = 0
         
+        # Timing diagnostics
+        import time
+        total_data_wait = 0.0
+        total_compute = 0.0
+        batch_count = 0
+        batch_sizes = []
+        logical_steps = 0
+        
+        num_batches = len(self.train_loader)
         pbar = tqdm(self.train_loader, desc=f"Epoch {epoch} [Train]")
+        t_batch_end = time.perf_counter()
+        
+        # Log epoch info once
+        if epoch == 0:
+            logger.info(f"[BatchInfo] Total physical batches/epoch: {num_batches} | "
+                       f"Dataset size: {len(self.train_loader.dataset)} samples | "
+                       f"logical_bs={self.logical_batch_size}, physical_bs={self.physical_batch_size}")
+        
+        # Gradient accumulation state
+        accumulated_samples = 0
+        self.optimizer.zero_grad()
+        
         for batch in pbar:
-            loss_val = self._run_batch(batch, is_train=True)
+            t_data_ready = time.perf_counter()
+            data_wait = t_data_ready - t_batch_end
+            
+            # Track physical batch size
+            phys_bs = batch["keypoints"].shape[0]
+            seq_len = batch["keypoints"].shape[1]
+            batch_sizes.append((phys_bs, seq_len))
+            
+            # Forward + backward (no optimizer step)
+            # Scale loss so gradients are averaged over the logical batch
+            scale = phys_bs / self.logical_batch_size if self.use_grad_accum else 1.0
+            loss_val = self._forward_backward(batch, scale)
+            accumulated_samples += phys_bs
+            
+            # Optimizer step when logical batch is full or last batch
+            batch_count += 1
+            is_last = (batch_count == num_batches)
+            if accumulated_samples >= self.logical_batch_size or is_last:
+                # Unscale before clipping when using AMP
+                if self.use_amp:
+                    self.scaler.unscale_(self.optimizer)
+                
+                # Gradient clipping (after unscale, before step)
+                if self.gradient_clip_val > 0:
+                    torch.nn.utils.clip_grad_norm_(
+                        self.model.parameters(), self.gradient_clip_val
+                    )
+                
+                if self.use_amp:
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                else:
+                    self.optimizer.step()
+                self.optimizer.zero_grad()
+                accumulated_samples = 0
+                logical_steps += 1
+                
+                # Step per-batch scheduler on LOGICAL steps (cosine, multistep) — NOT plateau
+                if self.scheduler and not self.scheduler_steps_on_epoch:
+                    self.scheduler.step()
+            
+            t_compute_done = time.perf_counter()
+            compute_time = t_compute_done - t_data_ready
+            
+            total_data_wait += data_wait
+            total_compute += compute_time
             total_loss += loss_val
             
-            pbar.set_postfix({"loss": f"{loss_val:.4f}"})
+            pbar.set_postfix({"loss": f"{loss_val:.4f}", "bs": phys_bs, "T": seq_len})
             self.global_step += 1
             
-            # Step per-batch scheduler (cosine, multistep) — NOT plateau
-            if self.scheduler and not self.scheduler_steps_on_epoch:
-                self.scheduler.step()
+            # # Log timing + batch size breakdown every 200 batches
+            # if batch_count % 200 == 0:
+            #     pct_wait = total_data_wait / (total_data_wait + total_compute) * 100
+            #     recent = batch_sizes[-200:]
+            #     bs_vals = [b[0] for b in recent]
+            #     seq_vals = [b[1] for b in recent]
+            #     logger.info(
+            #         f"[Timing] Batches {batch_count-199}-{batch_count}: "
+            #         f"DataWait={pct_wait:.0f}% | "
+            #         f"PhysBatch={min(bs_vals)}-{max(bs_vals)} (avg {sum(bs_vals)/len(bs_vals):.0f}) | "
+            #         f"SeqLen={min(seq_vals)}-{max(seq_vals)}"
+            #     )
             
-        avg_loss = total_loss / len(self.train_loader)
+            t_batch_end = time.perf_counter()
+            
+        avg_loss = total_loss / batch_count
         metrics = self.metric_manager.compute()
+        
+        if epoch == 0:
+            logger.info(f"[BatchInfo] Epoch completed: {batch_count} physical batches, {logical_steps} logical steps")
+        
         return {"train_loss": avg_loss, **{f"train_{k}": v for k, v in metrics.items()}}
 
     def validate(self) -> Dict[str, float]:
@@ -220,7 +342,7 @@ class DeepLearningRunner:
         pbar = tqdm(self.val_loader, desc=f"Epoch {self.current_epoch} [Val]")
         with torch.no_grad():
             for batch in pbar:
-                loss_val = self._run_batch(batch, is_train=False)
+                loss_val = self._eval_batch(batch)
                 total_loss += loss_val
                 pbar.set_postfix({"loss": f"{loss_val:.4f}"})
                 
@@ -228,42 +350,50 @@ class DeepLearningRunner:
         metrics = self.metric_manager.compute()
         return {"val_loss": avg_loss, **{f"val_{k}": v for k, v in metrics.items()}}
 
-    def _run_batch(self, batch: Dict[str, torch.Tensor], is_train: bool) -> float:
-        kp = batch["keypoints"].to(self.device)
-        targets = batch["class_id"].to(self.device)
+    def _forward_backward(self, batch: Dict[str, torch.Tensor], loss_scale: float = 1.0) -> float:
+        """Forward pass + scaled backward. Optimizer step is handled by train_epoch."""
+        kp = batch["keypoints"].to(self.device, non_blocking=True)
+        targets = batch["class_id"].to(self.device, non_blocking=True)
+        
+        # Apply augmentations on GPU
+        if self.augmentations:
+            for aug in self.augmentations:
+                kp = aug(kp)
         
         device_type = self.device.type
         amp_enabled = self.use_amp and device_type == 'cuda'
         
-        if is_train:
-            self.optimizer.zero_grad()
-            
-            with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
-                preds = self.model(kp)
-                if preds.dim() == 4:
-                    preds = torch.mean(preds, dim=[1, 2])
-                elif preds.dim() == 3:
-                    preds = torch.mean(preds, dim=1)
-                
-                loss = self.loss_fn(preds, targets)
-            
-            if amp_enabled:
-                self.scaler.scale(loss).backward()
-                self.scaler.step(self.optimizer)
-                self.scaler.update()
-            else:
-                loss.backward()
-                self.optimizer.step()
-                
-            self.metric_manager.update(preds, targets)
-            return loss.item()
-        else:
+        with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
             preds = self.model(kp)
             if preds.dim() == 4:
                 preds = torch.mean(preds, dim=[1, 2])
             elif preds.dim() == 3:
                 preds = torch.mean(preds, dim=1)
-                
+            
             loss = self.loss_fn(preds, targets)
-            self.metric_manager.update(preds, targets)
-            return loss.item()
+            # Scale loss for gradient accumulation (avg over logical batch)
+            if loss_scale != 1.0:
+                loss = loss * loss_scale
+        
+        if amp_enabled:
+            self.scaler.scale(loss).backward()
+        else:
+            loss.backward()
+        
+        self.metric_manager.update(preds, targets)
+        return loss.item() / loss_scale if loss_scale != 1.0 else loss.item()
+
+    def _eval_batch(self, batch: Dict[str, torch.Tensor]) -> float:
+        """Forward pass only for validation (no backward, no augmentations)."""
+        kp = batch["keypoints"].to(self.device, non_blocking=True)
+        targets = batch["class_id"].to(self.device, non_blocking=True)
+        
+        preds = self.model(kp)
+        if preds.dim() == 4:
+            preds = torch.mean(preds, dim=[1, 2])
+        elif preds.dim() == 3:
+            preds = torch.mean(preds, dim=1)
+            
+        loss = self.loss_fn(preds, targets)
+        self.metric_manager.update(preds, targets)
+        return loss.item()

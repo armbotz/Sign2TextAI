@@ -1,10 +1,13 @@
 import glob
 import os
+import logging
 from typing import Dict, Any, Iterator, List, Optional
 import pyarrow as pa
 import torch
 from src.core.block import Block
 from src.core.registry import register
+logger = logging.getLogger(__name__)
+
 
 @register("blocks", "FileSourceBlock")
 class FileSourceBlock(Block):

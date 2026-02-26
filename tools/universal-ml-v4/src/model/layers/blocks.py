@@ -13,10 +13,14 @@ class LinearBlock(nn.Module):
         in_dim = config["in_dim"]
         out_dim = config["out_dim"]
         
+        activation_name = config.get("activation", "relu")
+        activation_map = {"relu": nn.ReLU(), "gelu": nn.GELU()}
+        activation = activation_map.get(activation_name, nn.Identity()) if activation_name else nn.Identity()
+        
         self.net = nn.Sequential(
             nn.Linear(in_dim, out_dim),
             nn.BatchNorm1d(out_dim) if config.get("use_bn", True) else nn.Identity(),
-            nn.ReLU() if config.get("activation", "relu") == "relu" else nn.Identity(),
+            activation,
             nn.Dropout(config.get("dropout", 0.0))
         )
 
@@ -81,7 +85,7 @@ class STGCNBlock(nn.Module):
     2. Temporal Conv (with stride support for downsampling)
     3. Residual Connection
     
-    Input format: (Batch, Time, Nodes, Channels)
+    Input format: (B, T, V, C) by default, or (B, C, T, V) if internal_format='nctv'
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
@@ -89,12 +93,13 @@ class STGCNBlock(nn.Module):
         out_channels = config["out_dim"]
         stride = config.get("stride", 1)
         dropout = config.get("dropout", 0.0)
+        self.internal_format = config.get("internal_format", "btvc")
         
-        # Load Graph Topology
-        from src.model.layers.graph import Graph
+        # Load Graph Topology (cached — shared across all STGCNBlocks)
+        from src.model.layers.graph import get_cached_graph
         layout = config.get("graph_layout", "mediapipe86")
         strategy = config.get("graph_strategy", "spatial")
-        self.graph = Graph(layout=layout, strategy=strategy)
+        self.graph = get_cached_graph(layout=layout, strategy=strategy)
         A = self.graph.get_adjacency_matrix()
 
         # 1. Spatial GCN
@@ -129,11 +134,12 @@ class STGCNBlock(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Input: (B, T, V, C)
-        Output: (B, T/stride, V, C_out)
+        Input/Output: (B, T, V, C) if internal_format='btvc', 
+                      (B, C, T, V) if internal_format='nctv'
         """
-        # Convert to (Batch, Channels, Time, Nodes)
-        x = x.permute(0, 3, 1, 2)
+        if self.internal_format == 'btvc':
+            # Convert to (Batch, Channels, Time, Nodes)
+            x = x.permute(0, 3, 1, 2)
         
         # Residual branch
         res = self.residual(x)
@@ -147,8 +153,54 @@ class STGCNBlock(nn.Module):
         # Sum + ReLU
         x = self.relu(x + res)
         
-        # Convert back to (Batch, Time, Nodes, Channels)
-        return x.permute(0, 2, 3, 1)
+        if self.internal_format == 'btvc':
+            # Convert back to (Batch, Time, Nodes, Channels)
+            return x.permute(0, 2, 3, 1)
+        return x
+
+
+@register("layers", "PermuteBlock")
+class PermuteBlock(nn.Module):
+    """
+    Permutes tensor dimensions. Used to convert between (B,T,V,C) and (B,C,T,V)
+    at the boundaries of NCTV-format layers to avoid redundant permutations.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.order = config.get("order", [0, 3, 1, 2])  # default: BTVC -> BCTV
+    
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.permute(*self.order)
+
+
+@register("layers", "SpatialAttentionPool")
+class SpatialAttentionPool(nn.Module):
+    """
+    Learned attention pooling over the spatial (node/vertex) dimension.
+    Instead of mean-pooling all 86 nodes equally, learns which nodes matter
+    (e.g., fingers >> shoulders for sign language).
+    
+    Input:  (B, T, V, C)
+    Output: (B, T, C)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        hidden = config.get("attn_hidden", max(in_dim // 4, 16))
+        
+        # Small MLP: C → hidden → 1 (per node score)
+        self.attn = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.Tanh(),
+            nn.Linear(hidden, 1, bias=False)
+        )
+    
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, V, C)
+        scores = self.attn(x)               # (B, T, V, 1)
+        weights = torch.softmax(scores, dim=2)  # softmax over V (nodes)
+        pooled = (x * weights).sum(dim=2)    # (B, T, C)
+        return pooled
 
 
 @register("layers", "SpatialFlattenBlock")

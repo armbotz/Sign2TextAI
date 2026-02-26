@@ -3,6 +3,16 @@ import torch
 import torch.nn as nn
 from typing import List, Tuple, Union, Optional
 
+# Module-level cache: avoids recomputing identical adjacency matrices
+_GRAPH_CACHE = {}
+
+def get_cached_graph(layout: str, strategy: str, max_hop: int = 1) -> 'Graph':
+    """Return a cached Graph instance, creating it only on first request."""
+    key = (layout, strategy, max_hop)
+    if key not in _GRAPH_CACHE:
+        _GRAPH_CACHE[key] = Graph(layout=layout, strategy=strategy, max_hop=max_hop)
+    return _GRAPH_CACHE[key]
+
 class Graph:
     """
     Graph Topology generator for ST-GCN.

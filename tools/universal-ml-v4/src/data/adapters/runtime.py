@@ -63,12 +63,12 @@ class RuntimeDataAdapter(AbstractDataAdapter):
             kp = kp.to(torch.float32)
 
         # Apply Normalization (centering + per-sample standardization)
+        # Normalizer runs on CPU — cheap, deterministic, uses .clone() internally
         if self.normalizer:
             kp = self.normalizer(kp)
 
-        # 3. Apply Visual Augmentations (Geometric, Signal)
-        for aug in self.augmentations:
-            kp = aug(kp)
+        # NOTE: Augmentations are applied on GPU in DeepLearningRunner._run_batch()
+        # for batched (B,T,V,C) processing. They are NOT applied here anymore.
 
         # 4. Extract class_id for classification (from metadata)
         metadata = row.get("metadata", {})
