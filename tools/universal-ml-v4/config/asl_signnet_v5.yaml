@@ -62,9 +62,14 @@ training:
 
 model:
   layers:
-    # 1. Stem
+    # 0. Compute bone vectors from graph edges (adds 3 channels: bone_x, bone_y, bone_z)
+    - type: "BoneFeatureBlock"
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+    # 1. Stem (10 = 7 original + 3 bone vectors)
     - type: "LinearBlock"
-      in_dim: 7  # x, y, z, vx, vy, vz, confidence
+      in_dim: 10
       out_dim: 64
       dropout: 0.2
     
@@ -76,7 +81,7 @@ model:
     - type: "STGCNBlock"
       in_dim: 64
       out_dim: 128
-      stride: 2 
+      stride: 2
       dropout: 0.3
       graph_layout: "mediapipe86"
       graph_strategy: "spatial"
@@ -107,20 +112,19 @@ model:
     - type: "PositionalEncoding"
       in_dim: 256
     
-    - type: "ConformerBlock"
+    - type: "TransformerBlock"
       in_dim: 256
       num_heads: 4
       dropout: 0.4
     
-    - type: "ConformerBlock"
-      in_dim: 256
-      num_heads: 4
-      dropout: 0.4
+    # - type: "TransformerBlock"
+    #   in_dim: 256
+    #   num_heads: 4
+    #   dropout: 0.4
 
     # 4. Classification Head
-    - type: "GlobalPoolBlock" 
-      mode: "mean"
-      dims: [1] 
+    - type: "TemporalAttentionPool"
+      in_dim: 256             # (B,T,C=256) → (B,C=256)
       
     - type: "LinearBlock"
       in_dim: 256

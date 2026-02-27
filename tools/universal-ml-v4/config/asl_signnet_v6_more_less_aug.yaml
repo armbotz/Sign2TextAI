@@ -1,0 +1,142 @@
+# ASL Citizen SignNet-v5 (v2 baseline + NCTV optimization only)
+# Identical to v2 except: PermuteBlocks + internal_format: nctv on STGCN layers.
+# This should reproduce v2's 0.749 accuracy with slightly faster training.
+
+name: "asl_signnet_v6"
+run_dir: "experiments/asl_signnet_v6"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8  # Limit PyTorch to 80% of GPU (leaves room for other apps)
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 7]  # 7 channels: x, y, z, vx, vy, vz, confidence
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"  # Options: false, "center_only", "full"
+  force_reprocess: false  # FINAL rebuild: binary blob format (set to false after)
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+  
+  # # New: Runtime Augmentations
+  # augmentations:
+  #   - type: "GeometricAugmentation"
+  #     rotation_range: 20.0
+  #     scale_range: [0.7, 1.3]
+  #   - type: "SignalAugmentation"
+  #     noise_std: 0.015
+  #     mask_prob: 0.1
+
+training:
+  lr: 0.0005  # Lowered a bit for stability with reg
+  weight_decay: 0.0015 # New: Optimizer regularization
+  epochs: 300
+  batch_size: 64            # legacy fallback (= physical)
+  # gradient_clip_val: 1.0     # max gradient norm (stabilizes grad accumulation)
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 18000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.05
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    # type: "cosine"
+    # warmup_steps: 500
+    type: "plateau"
+    factor: 0.8       # Gentle 20% reduction (was 0.5 = too aggressive)
+    patience: 5       # Wait 5 epochs
+    min_lr: 0.00001   # Don't go below this
+
+model:
+  layers:
+    # 0. Compute bone vectors from graph edges (adds 3 channels: bone_x, bone_y, bone_z)
+    - type: "BoneFeatureBlock"
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+    # 1. Stem (10 = 7 original + 3 bone vectors)
+    - type: "LinearBlock"
+      in_dim: 10
+      out_dim: 64
+      dropout: 0.2
+    
+    # 2. BTVC → BCTV format conversion
+    - type: "PermuteBlock"
+      order: [0, 3, 1, 2]   # (B,T,V,C) → (B,C,T,V)
+
+    # ST-GCN Stage (all in NCTV — zero permutations between layers)
+    - type: "STGCNBlock"
+      in_dim: 64
+      out_dim: 128
+      stride: 2
+      dropout: 0.2
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+      internal_format: "nctv"
+    
+    - type: "STGCNBlock"
+      in_dim: 128
+      out_dim: 256 
+      stride: 2 
+      dropout: 0.2
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+      internal_format: "nctv"
+
+    # BCTV → BTVC format conversion back
+    - type: "PermuteBlock"
+      order: [0, 2, 3, 1]   # (B,C,T,V) → (B,T,V,C)
+
+    # 3. Spatial Attention Pooling (single change vs v2)
+    - type: "SpatialAttentionPool"
+      in_dim: 256             # (B,T,V=86,C=256) → (B,T,C=256)
+    
+    - type: "LinearBlock" 
+      in_dim: 256
+      out_dim: 256 
+      dropout: 0.2  # Bottleneck dropout — spatial→temporal transition
+    
+    - type: "PositionalEncoding"
+      in_dim: 256
+    
+    - type: "TransformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+    
+    - type: "TransformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+
+    # 4. Classification Head
+    - type: "TemporalAttentionPool"
+      in_dim: 256             # (B,T,C=256) → (B,C=256)
+      
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3

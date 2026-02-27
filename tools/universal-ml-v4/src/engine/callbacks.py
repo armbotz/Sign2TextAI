@@ -54,7 +54,7 @@ class CheckpointManager:
                 self.best_score = current_score
                 best_path = os.path.join(self.ckpt_dir, f"best_{self.track_metric}.ckpt")
                 torch.save(state, best_path)
-                logger.info(f"New best {self.track_metric}: {current_score:.4f}. Saved to {best_path}")
+                logger.info(f"✅New best {self.track_metric}: {current_score:.4f}. Saved to {best_path}")
 
     def load(self, model: torch.nn.Module, ckpt_path: str, optimizer: Optional[torch.optim.Optimizer] = None):
         """
