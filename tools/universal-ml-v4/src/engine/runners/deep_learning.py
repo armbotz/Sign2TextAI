@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Union, Tuple
 import logging
 from tqdm import tqdm
 import os
@@ -113,12 +113,34 @@ class DeepLearningRunner:
         
         # Optimizer (fused=True for single-kernel parameter updates on CUDA)
         use_fused = self.device.type == 'cuda'
-        self.optimizer = torch.optim.Adam(
-            self.model.parameters(), 
-            lr=train_conf.get("lr", 1e-3),
-            weight_decay=train_conf.get("weight_decay", 0.0),
-            fused=use_fused
-        )
+        
+        self.freeze_epochs = train_conf.get("freeze_epochs", 0)
+        self.frozen_lr = train_conf.get("frozen_lr", None)
+        base_lr = train_conf.get("lr", 1e-3)
+        weight_decay = train_conf.get("weight_decay", 0.0)
+        
+        if self.freeze_epochs > 0 and hasattr(self.model, "layers") and len(self.model.layers) > 0:
+            head_idx = str(len(self.model.layers) - 1)
+            body_params = []
+            head_params = []
+            for name, param in self.model.named_parameters():
+                if name.startswith(f"layers.{head_idx}"):
+                    head_params.append(param)
+                else:
+                    body_params.append(param)
+            
+            self.optimizer = torch.optim.Adam([
+                {"params": body_params, "lr": base_lr, "name": "body"},
+                {"params": head_params, "lr": base_lr, "name": "head"}
+            ], weight_decay=weight_decay, fused=use_fused)
+            logger.info(f"Staged finetuning enabled ({self.freeze_epochs} epochs frozen)")
+        else:
+            self.optimizer = torch.optim.Adam(
+                self.model.parameters(), 
+                lr=base_lr,
+                weight_decay=weight_decay,
+                fused=use_fused
+            )
         if use_fused:
             logger.info("Using fused Adam optimizer")
         
@@ -141,12 +163,13 @@ class DeepLearningRunner:
             self.feature_engineering_blocks = torch.nn.ModuleList(feature_eng_blocks).to(self.device)
             logger.info(f"GPU feature engineering loaded: {[type(b).__name__ for b in self.feature_engineering_blocks]}")
 
-    def run(self, train_loader, val_loader=None):
+    def run(self, train_loader, val_loader=None, id_to_gloss=None):
         """
         Execute the full training job.
         """
         self.train_loader = train_loader
         self.val_loader = val_loader
+        self.id_to_gloss = id_to_gloss
         
         if self.train_loader is None:
             logger.error("No train_loader provided to Runner.run()")
@@ -238,6 +261,25 @@ class DeepLearningRunner:
 
     def train_epoch(self, epoch: int) -> Dict[str, float]:
         self.model.train()
+        
+        if getattr(self, "freeze_epochs", 0) > 0 and hasattr(self.model, "layers"):
+            is_frozen = epoch < self.freeze_epochs
+            head_idx = str(len(self.model.layers) - 1)
+            for name, param in self.model.named_parameters():
+                if not name.startswith(f"layers.{head_idx}"):
+                    param.requires_grad = not is_frozen
+            
+            if is_frozen:
+                logger.info(f"[Staged Finetuning] Body layers are FROZEN (epoch {epoch} < {self.freeze_epochs}). Training classification head only.")
+            elif epoch == self.freeze_epochs:
+                if getattr(self, "frozen_lr", None) is not None:
+                    for param_group in self.optimizer.param_groups:
+                        if param_group.get("name") == "body":
+                            param_group["lr"] = self.frozen_lr
+                    logger.info(f"[Staged Finetuning] Unfroze body layers, set body LR to {self.frozen_lr}.")
+                else:
+                    logger.info(f"[Staged Finetuning] Unfroze body layers.")
+        
         self.metric_manager.reset()
         total_loss = 0
         
@@ -343,12 +385,34 @@ class DeepLearningRunner:
         self.metric_manager.reset()
         total_loss = 0
         
-        pbar = tqdm(self.val_loader, desc=f"Epoch {self.current_epoch} [Val]")
+        log_preds_count = self.config.get("logging", {}).get("log_predictions", 0)
+        preds_logged = 0
+        
         with torch.no_grad():
+            pbar = tqdm(self.val_loader, desc=f"Epoch {self.current_epoch} [Val]")
             for batch in pbar:
-                loss_val = self._eval_batch(batch)
+                loss_val, preds, seq_targets = self._eval_batch(batch, return_preds=True)
                 total_loss += loss_val
                 pbar.set_postfix({"loss": f"{loss_val:.4f}"})
+                
+                # Diagnostic logging
+                if preds_logged < log_preds_count and isinstance(self.loss_fn, torch.nn.CTCLoss) and getattr(self, "id_to_gloss", None):
+                    b_idx = 0
+                    blank_idx = self.config.get("training", {}).get("loss", {}).get("blank_index", 18244)
+                    
+                    if seq_targets is not None:
+                        true_seq = [t.item() for t in seq_targets[b_idx] if t.item() != blank_idx]
+                        true_words = [self.id_to_gloss.get(t, f"<{t}>") for t in true_seq]
+                    else:
+                        true_words = []
+                        
+                    pred_logits = preds.transpose(0, 1)[b_idx] # (T_out, C)
+                    pred_indices = torch.argmax(pred_logits, dim=-1).cpu().numpy()
+                    pred_words = [self.id_to_gloss.get(p, f"<{p}>") if p != blank_idx else "" for p in pred_indices]
+                    
+                    logger.info(f"[Diagnostic] True: {true_words}")
+                    logger.info(f"[Diagnostic] Pred: {pred_words}")
+                    preds_logged += 1
                 
         avg_loss = total_loss / len(self.val_loader)
         metrics = self.metric_manager.compute()
@@ -410,13 +474,16 @@ class DeepLearningRunner:
         
         if targets.numel() > 0:
             self.metric_manager.update(preds, targets)
+        elif isinstance(self.loss_fn, nn.CTCLoss):
+            self.metric_manager.update(preds, seq_targets)
             
         return loss.item() / loss_scale if loss_scale != 1.0 else loss.item()
 
-    def _eval_batch(self, batch: Dict[str, torch.Tensor]) -> float:
+    def _eval_batch(self, batch: Dict[str, torch.Tensor], return_preds: bool = False) -> Union[float, Tuple[float, torch.Tensor, torch.Tensor]]:
         """Forward pass only for validation (no backward, no augmentations)."""
         kp = batch["keypoints"].to(self.device, non_blocking=True)
         targets = batch["class_id"].to(self.device, non_blocking=True)
+        seq_targets = None
         
         # Apply deterministic feature extraction on GPU (NO augmentations here)
         if self.feature_engineering_blocks:
@@ -425,7 +492,7 @@ class DeepLearningRunner:
         
         preds = self.model(kp)
         
-        if isinstance(self.loss_fn, nn.CTCLoss):
+        if isinstance(self.loss_fn, torch.nn.CTCLoss):
             import torch.nn.functional as F
             log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
             
@@ -450,5 +517,9 @@ class DeepLearningRunner:
             
         if targets.numel() > 0:
             self.metric_manager.update(preds, targets)
+        elif isinstance(self.loss_fn, torch.nn.CTCLoss):
+            self.metric_manager.update(preds, seq_targets)
             
+        if return_preds:
+            return loss.item(), preds, seq_targets
         return loss.item()

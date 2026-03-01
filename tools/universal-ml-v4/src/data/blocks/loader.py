@@ -4,7 +4,7 @@ from typing import Dict, Any, Iterator, List, Optional, Union, Tuple
 from src.core.block import Block
 from src.core.registry import register
 from src.data.adapters.base import AbstractDataAdapter
-from src.data.loader import collate_fn, StitchingSampler, BucketSampler
+from src.data.loader import SequenceCollator, StitchingSampler, BucketSampler
 
 class BlockDataset(Dataset):
     """
@@ -80,11 +80,13 @@ class RuntimeLoaderBlock(Block):
         # Feature Engineering on CPU
         feature_configs = config.get("feature_engineering", [])
         
+        base_collator = SequenceCollator(config.get("blank_index", 18244))
+        
         if feature_configs or augmentations:
             from src.data.loader import FeatureEngineeringCollator
-            self.collate_fn = FeatureEngineeringCollator(feature_configs, augmentations)
+            self.collate_fn = FeatureEngineeringCollator(feature_configs, augmentations, base_collator=base_collator)
         else:
-            self.collate_fn = collate_fn
+            self.collate_fn = base_collator
 
         # Choose sampler based on config
         if sampler_type == "bucket" and hasattr(source_block, "lengths"):

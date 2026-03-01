@@ -39,6 +39,8 @@ class TrainingConfig(BaseModel):
     batch_size: int = Field(32, gt=0, description="Legacy batch size (physical = logical)")
     logical_batch_size: Optional[int] = Field(None, description="Logical batch size for gradient accumulation")
     physical_batch_size: Optional[int] = Field(None, description="Max physical batch size per GPU forward pass")
+    freeze_epochs: int = Field(0, ge=0, description="Epochs to freeze body layers during finetuning")
+    frozen_lr: Optional[float] = Field(None, description="LR for un-frozen body layers after freeze_epochs")
     use_amp: bool = Field(False, description="Use automatic mixed precision")
     gradient_clip_val: float = Field(0.0, ge=0, description="Max gradient norm for clipping (0=disabled)")
     loss: Union[str, Dict[str, Any]] = Field("CrossEntropy", description="Loss function name or config dict")
@@ -52,6 +54,7 @@ class ModelConfig(BaseModel):
 class LoggingConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
     use_tensorboard: bool = Field(False, description="Enable TensorBoard logging")
+    log_predictions: int = Field(0, ge=0, description="Number of validation sequences to decode and print per epoch")
 
 class CheckpointConfig(BaseModel):
     model_config = ConfigDict(extra="allow")

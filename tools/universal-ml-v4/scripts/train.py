@@ -125,11 +125,9 @@ def run_orchestration_preflight(config):
     2. Weight Grafting (dynamically updating config.training.resume)
     """
     orbit = getattr(config, "orchestration", None)
-    if not orbit:
-        return
-        
+    
     vocab_path = getattr(config.data, "vocab_path", None)
-    force_vocab = getattr(orbit, "force_reprocess_vocab", False) if not isinstance(orbit, dict) else orbit.get("force_reprocess_vocab", False)
+    force_vocab = getattr(orbit, "force_reprocess_vocab", False) if isinstance(orbit, dict) else (getattr(orbit, "force_reprocess_vocab", False) if orbit else False)
     
     # 1. Automated Vocabulary
     vocab_dict = {}
@@ -170,8 +168,12 @@ def run_orchestration_preflight(config):
                 vocab_dict[word] = current_index
                 current_index += 1
                 
-            vocab_dict["<unk>"] = current_index
-            vocab_dict["<blank>"] = current_index + 1
+            if "<unk>" not in vocab_dict:
+                vocab_dict["<unk>"] = current_index
+                current_index += 1
+            if "<blank>" not in vocab_dict:
+                vocab_dict["<blank>"] = current_index
+                current_index += 1
             
             vocab_file.parent.mkdir(parents=True, exist_ok=True)
             with open(vocab_file, "w", encoding="utf-8") as f:
@@ -187,10 +189,25 @@ def run_orchestration_preflight(config):
             if isinstance(loss_dict, dict):
                 loss_dict["blank_index"] = vocab_dict["<blank>"]
                 logger.info(f"Injected dynamic blank_index: {vocab_dict['<blank>']}")
+            
+            # Inject blank_index into metrics
+            if hasattr(config.training, "metrics"):
+                for metric in config.training.metrics:
+                    if getattr(metric, "type", "") == "WordErrorRate":
+                        metric.model_config["extra"] = "allow" # In case it was strict
+                        setattr(metric, "blank_index", vocab_dict["<blank>"])
+                        
+        # 1.5. Dynamic Architecture Shape Injection
+        if getattr(config, "model", None) and hasattr(config.model, "layers") and config.model.layers:
+            last_layer = config.model.layers[-1]
+            if last_layer.get("type", "") == "LinearBlock" and "out_dim" in last_layer:
+                vocab_size = max(vocab_dict.values()) + 1 if vocab_dict else 0
+                last_layer["out_dim"] = vocab_size
+                logger.info(f"Injected dynamic sequence out_dim: {vocab_size} classes")
 
     # 2. Automated Weight Grafting
-    graft_source = getattr(orbit, "graft_source", None) if not isinstance(orbit, dict) else orbit.get("graft_source")
-    graft_target = getattr(orbit, "graft_target", None) if not isinstance(orbit, dict) else orbit.get("graft_target")
+    graft_source = getattr(orbit, "graft_source", None) if orbit and not isinstance(orbit, dict) else (orbit.get("graft_source") if orbit else None)
+    graft_target = getattr(orbit, "graft_target", None) if orbit and not isinstance(orbit, dict) else (orbit.get("graft_target") if orbit else None)
     
     if graft_source and graft_target:
         from pathlib import Path
@@ -206,7 +223,7 @@ def run_orchestration_preflight(config):
             state_dict = checkpoint["state_dict"]
             
             old_vocab_size = 2731
-            new_vocab_size = len(vocab_dict)
+            new_vocab_size = max(vocab_dict.values()) + 1 if vocab_dict else 0
             in_features = 256
             
             task_mode = getattr(config.data, "task_mode", "classification")
@@ -375,14 +392,14 @@ def main():
             {**loader_config, "shuffle": True, "augmentations": []} # MOVED TO GPU
         )
         
-        # Build Val Loader (no bucket sampling needed for val — sequential)
+        # Build Val Loader (use same sampler type to prevent OOM on large lengths)
         val_source = get_from_registry("blocks", "ArrowSourceBlock")({
             "arrow_path": config.data.val_path,
             "split": "val"
         })
         val_loader_block = loader_block_cls(
             val_source, val_adapter,
-            {**loader_config, "shuffle": False, "sampler": "default", "augmentations": []}
+            {**loader_config, "shuffle": False, "sampler": sampler_type, "augmentations": []}
         )
         
     except Exception as e:

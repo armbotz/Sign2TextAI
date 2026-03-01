@@ -5,84 +5,91 @@ from typing import List, Dict, Any, Tuple, Iterator, Union
 import random
 import numpy as np
 
-def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
+class SequenceCollator:
     """
     Pad sequences to max length in batch. Stack tensors.
     Uses efficient padding for variable-length keypoint sequences.
     """
-    if not batch:
-        return {}
+    def __init__(self, blank_index: int = 18244):
+        self.blank_index = blank_index
 
-    # 1. Collate Keypoints (Time, Nodes, Channels)
-    kp_list = [item["keypoints"] for item in batch]
-    max_kp_time = max(kp.shape[0] for kp in kp_list)
-    nodes = kp_list[0].shape[1]
-    channels = kp_list[0].shape[2]
-    
-    padded_kp = torch.zeros(len(batch), max_kp_time, nodes, channels)
-    kp_mask = torch.zeros(len(batch), max_kp_time, dtype=torch.bool)
-    
-    for i, kp in enumerate(kp_list):
-        t = kp.shape[0]
-        padded_kp[i, :t, :, :] = kp
-        kp_mask[i, :t] = True
+    def __call__(self, batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
+        if not batch:
+            return {}
 
-    # 2 & 3. Route Tokens and Class IDs based on dimensionality
-    first_cid = batch[0].get("class_id", None)
-    native_seq2seq = first_cid is not None and getattr(first_cid, "dim", lambda: 0)() >= 1
-    
-    if native_seq2seq:
-        # We injected sequences directly into class_id via ASLProcessor
-        tokens_list = [item["class_id"] for item in batch]
-        class_ids = torch.tensor([]) # Clear scalars for seq2seq mode
-        has_tokens = True
-    else:
-        # Standard classification, or traditional Tokenizer sequence
-        class_ids = torch.stack([item["class_id"] for item in batch]) if first_cid is not None else torch.tensor([])
-        tokens_list = [item.get("tokens", torch.tensor([], dtype=torch.long)) for item in batch]
-        has_tokens = any(t.numel() > 0 for t in tokens_list)
-
-    if has_tokens:
-        max_token_len = max(t.shape[0] for t in tokens_list)
-        padded_tokens = torch.zeros(len(batch), max_token_len, dtype=torch.long)
-        token_mask = torch.zeros(len(batch), max_token_len, dtype=torch.bool)
+        # 1. Collate Keypoints (Time, Nodes, Channels)
+        kp_list = [item["keypoints"] for item in batch]
+        max_kp_time = max(kp.shape[0] for kp in kp_list)
+        nodes = kp_list[0].shape[1]
+        channels = kp_list[0].shape[2]
         
-        for i, tokens in enumerate(tokens_list):
-            l = tokens.shape[0]
-            padded_tokens[i, :l] = tokens
-            token_mask[i, :l] = True
-    else:
-        padded_tokens = torch.tensor([], dtype=torch.long)
-        token_mask = torch.tensor([], dtype=torch.bool)
+        padded_kp = torch.zeros(len(batch), max_kp_time, nodes, channels)
+        kp_mask = torch.zeros(len(batch), max_kp_time, dtype=torch.bool)
         
-    # Sequence Length Trackers for CTC Loss
-    input_lengths = torch.tensor([kp.shape[0] for kp in kp_list], dtype=torch.long)
-    target_lengths = torch.tensor([t.shape[0] for t in tokens_list], dtype=torch.long) if has_tokens else torch.tensor([], dtype=torch.long)
+        for i, kp in enumerate(kp_list):
+            t = kp.shape[0]
+            padded_kp[i, :t, :, :] = kp
+            kp_mask[i, :t] = True
 
-    # 4. Metadata
-    metadata = [item.get("metadata", {}) for item in batch]
-    texts = [item.get("text", "") for item in batch]
+        # 2 & 3. Route Tokens and Class IDs based on dimensionality
+        first_cid = batch[0].get("class_id", None)
+        native_seq2seq = first_cid is not None and getattr(first_cid, "dim", lambda: 0)() >= 1
+        
+        if native_seq2seq:
+            # We injected sequences directly into class_id via ASLProcessor
+            tokens_list = [item["class_id"] for item in batch]
+            class_ids = torch.tensor([]) # Clear scalars for seq2seq mode
+            has_tokens = True
+        else:
+            # Standard classification, or traditional Tokenizer sequence
+            class_ids = torch.stack([item["class_id"] for item in batch]) if first_cid is not None else torch.tensor([])
+            tokens_list = [item.get("tokens", torch.tensor([], dtype=torch.long)) for item in batch]
+            has_tokens = any(t.numel() > 0 for t in tokens_list)
 
-    return {
-        "keypoints": padded_kp,
-        "kp_mask": kp_mask,
-        "input_lengths": input_lengths,
-        "tokens": padded_tokens,
-        "token_mask": token_mask,
-        "target_lengths": target_lengths,
-        "class_id": class_ids,
-        "text": texts,
-        "metadata": metadata
-    }
+        # sequence metrics to safely strip padding natively without masking target 0.
+        _BLANK_PAD = self.blank_index
+        if has_tokens:
+            max_token_len = max(t.shape[0] for t in tokens_list)
+            padded_tokens = torch.full((len(batch), max_token_len), _BLANK_PAD, dtype=torch.long)
+            token_mask = torch.zeros(len(batch), max_token_len, dtype=torch.bool)
+            
+            for i, tokens in enumerate(tokens_list):
+                l = tokens.shape[0]
+                padded_tokens[i, :l] = tokens
+                token_mask[i, :l] = True
+        else:
+            padded_tokens = torch.tensor([], dtype=torch.long)
+            token_mask = torch.tensor([], dtype=torch.bool)
+            
+        # Sequence Length Trackers for CTC Loss
+        input_lengths = torch.tensor([kp.shape[0] for kp in kp_list], dtype=torch.long)
+        target_lengths = torch.tensor([t.shape[0] for t in tokens_list], dtype=torch.long) if has_tokens else torch.tensor([], dtype=torch.long)
+
+        # 4. Metadata
+        metadata = [item.get("metadata", {}) for item in batch]
+        texts = [item.get("text", "") for item in batch]
+
+        return {
+            "keypoints": padded_kp,
+            "kp_mask": kp_mask,
+            "input_lengths": input_lengths,
+            "tokens": padded_tokens,
+            "token_mask": token_mask,
+            "target_lengths": target_lengths,
+            "class_id": class_ids,
+            "text": texts,
+            "metadata": metadata
+        }
 
 class FeatureEngineeringCollator:
     """
-    Wraps collate_fn to apply feature engineering blocks on the CPU.
+    Wraps base collator to apply feature engineering blocks on the CPU.
     This hides the PyTorch dispatch latency by running on background workers
     instead of blocking the GPU training loop.
     """
-    def __init__(self, feature_configs: List[Dict[str, Any]], augmentations: List[nn.Module] = None):
+    def __init__(self, feature_configs: List[Dict[str, Any]], augmentations: List[nn.Module] = None, base_collator=None):
         self.modules = []
+        self.base_collator = base_collator if base_collator else SequenceCollator()
         
         # 1. Standard Augmentations run FIRST on the raw base coordinates
         if augmentations:
@@ -97,7 +104,7 @@ class FeatureEngineeringCollator:
                 self.modules.append(block_cls(conf))
                 
     def __call__(self, batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
-        collated = collate_fn(batch)
+        collated = self.base_collator(batch)
         if not collated or "keypoints" not in collated:
             return collated
             

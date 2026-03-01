@@ -70,6 +70,81 @@ class TopKAccuracy(AbstractMetric):
         self.correct = 0
         self.total = 0
 
+@register("metrics", "WordErrorRate")
+class WordErrorRate(AbstractMetric):
+    """
+    Computes Token Error Rate (Levenshtein Distance) across a batch.
+    For CTC tasks, `preds` are the unaligned (T, B, C) logits that must be greedy-decoded first.
+    """
+    def __init__(self, config: Dict = None):
+        self.total_errors = 0
+        self.total_tokens = 0
+        self.blank_index = config.get("blank_index", 18244) if config else 18244
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        # CTC Outputs natively arrive as (T, B, C) logs. Transpose to (B, T, C) for inference processing.
+        if preds.dim() == 3 and preds.shape[0] != targets.shape[0]:
+            preds = preds.transpose(0, 1)
+
+        # 1. Greedy Decode the Max Probability indices
+        if preds.dim() > 1:
+            indices = torch.argmax(preds, dim=-1)
+        else:
+            indices = preds
+
+        # Detach and move to CPU for fast structural loop comparison
+        indices = indices.detach().cpu().numpy()
+        targets = targets.detach().cpu().numpy()
+        
+        batch_size = targets.shape[0]
+        
+        for i in range(batch_size):
+            # Parse network predictions (Drop repeated tokens & blanks natively via CTC rules)
+            pred_seq = []
+            prev_token = -1
+            for p in indices[i]:
+                if p != self.blank_index and p != prev_token:
+                    pred_seq.append(p)
+                prev_token = p
+                
+            # Filter padding tokens (padded with blank_index, not 0, to avoid masking real token 0)
+            targ_seq = [t for t in targets[i] if t != self.blank_index]
+
+            self.total_errors += self._levenshtein_distance(pred_seq, targ_seq)
+            self.total_tokens += len(targ_seq)
+
+    def compute(self) -> float:
+        if self.total_tokens == 0:
+            return 0.0
+        return self.total_errors / self.total_tokens
+        
+    def reset(self):
+        self.total_errors = 0
+        self.total_tokens = 0
+
+    def _levenshtein_distance(self, ref: List[int], hyp: List[int]) -> int:
+        if len(ref) == 0:
+            return len(hyp)
+        if len(hyp) == 0:
+            return len(ref)
+            
+        d = [[0] * (len(hyp) + 1) for _ in range(len(ref) + 1)]
+        
+        for i in range(len(ref) + 1):
+            d[i][0] = i
+        for j in range(len(hyp) + 1):
+            d[0][j] = j
+            
+        for i in range(1, len(ref) + 1):
+            for j in range(1, len(hyp) + 1):
+                cost = 0 if ref[i - 1] == hyp[j - 1] else 1
+                d[i][j] = min(
+                    d[i - 1][j] + 1,      # deletion
+                    d[i][j - 1] + 1,      # insertion
+                    d[i - 1][j - 1] + cost # substitution
+                )
+        return d[len(ref)][len(hyp)]
+
 class MetricManager:
     """
     Orchestrates multiple metrics.

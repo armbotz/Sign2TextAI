@@ -69,14 +69,16 @@ data:
 
 training:
   resume: "assets/v12_union_vocab_init.ckpt"
-  lr: 0.0005  
+  lr: 0.0001  
+  freeze_epochs: 5
+  frozen_lr: 0.0005
   weight_decay: 0.001
   epochs: 300
-  batch_size: 4            # legacy fallback (= physical)
+  batch_size: 64            # legacy fallback (= physical)
   # gradient_clip_val: 1.0     # max gradient norm (stabilizes grad accumulation)
   drop_last: true 
   sampler: "bucket"
-  max_vram_tokens: 5000 
+  max_vram_tokens: 10000 
   use_amp: true
   pin_memory: true
   prefetch_factor: 3
@@ -86,7 +88,7 @@ training:
     blank_index: 18244
     zero_infinity: true
   metrics:
-    - type: "Accuracy"
+    - type: "WordErrorRate"
   scheduler:
     type: "plateau"
     factor: 0.8       
