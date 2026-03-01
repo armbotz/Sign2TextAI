@@ -27,9 +27,22 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
         padded_kp[i, :t, :, :] = kp
         kp_mask[i, :t] = True
 
-    # 2. Collate Tokens (SequenceLength)
-    tokens_list = [item["tokens"] for item in batch]
-    if any(t.numel() > 0 for t in tokens_list):
+    # 2 & 3. Route Tokens and Class IDs based on dimensionality
+    first_cid = batch[0].get("class_id", None)
+    native_seq2seq = first_cid is not None and getattr(first_cid, "dim", lambda: 0)() >= 1
+    
+    if native_seq2seq:
+        # We injected sequences directly into class_id via ASLProcessor
+        tokens_list = [item["class_id"] for item in batch]
+        class_ids = torch.tensor([]) # Clear scalars for seq2seq mode
+        has_tokens = True
+    else:
+        # Standard classification, or traditional Tokenizer sequence
+        class_ids = torch.stack([item["class_id"] for item in batch]) if first_cid is not None else torch.tensor([])
+        tokens_list = [item.get("tokens", torch.tensor([], dtype=torch.long)) for item in batch]
+        has_tokens = any(t.numel() > 0 for t in tokens_list)
+
+    if has_tokens:
         max_token_len = max(t.shape[0] for t in tokens_list)
         padded_tokens = torch.zeros(len(batch), max_token_len, dtype=torch.long)
         token_mask = torch.zeros(len(batch), max_token_len, dtype=torch.bool)
@@ -41,9 +54,10 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
     else:
         padded_tokens = torch.tensor([], dtype=torch.long)
         token_mask = torch.tensor([], dtype=torch.bool)
-
-    # 3. Collate class_id for classification
-    class_ids = torch.stack([item["class_id"] for item in batch]) if "class_id" in batch[0] else torch.tensor([])
+        
+    # Sequence Length Trackers for CTC Loss
+    input_lengths = torch.tensor([kp.shape[0] for kp in kp_list], dtype=torch.long)
+    target_lengths = torch.tensor([t.shape[0] for t in tokens_list], dtype=torch.long) if has_tokens else torch.tensor([], dtype=torch.long)
 
     # 4. Metadata
     metadata = [item.get("metadata", {}) for item in batch]
@@ -52,8 +66,10 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
     return {
         "keypoints": padded_kp,
         "kp_mask": kp_mask,
+        "input_lengths": input_lengths,
         "tokens": padded_tokens,
         "token_mask": token_mask,
+        "target_lengths": target_lengths,
         "class_id": class_ids,
         "text": texts,
         "metadata": metadata

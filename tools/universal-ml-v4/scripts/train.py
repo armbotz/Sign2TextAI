@@ -106,11 +106,153 @@ def prepare_data_if_missing(config):
             processor_config["output_dir"] = config.data.arrow_output_dir
         if hasattr(config.data, "combine_splits_for_train") and config.data.combine_splits_for_train:
             processor_config["combine_splits_for_train"] = list(config.data.combine_splits_for_train)
+        if hasattr(config.data, "csv_splits") and config.data.csv_splits:
+            processor_config["csv_splits"] = config.data.csv_splits
+        if hasattr(config.data, "vocab_path") and config.data.vocab_path:
+            processor_config["vocab_path"] = config.data.vocab_path
+        if hasattr(config.data, "dataset_prefix") and config.data.dataset_prefix:
+            processor_config["dataset_prefix"] = config.data.dataset_prefix
 
         processor = ASLProcessor(processor_config)
         processor.process()
     else:
         logger.info("Training-ready data found. Skipping ETL.")
+
+def run_orchestration_preflight(config):
+    """
+    Executes automated pre-training orchestration:
+    1. Vocab Generation / Loading (dynamically injecting blank_index)
+    2. Weight Grafting (dynamically updating config.training.resume)
+    """
+    orbit = getattr(config, "orchestration", None)
+    if not orbit:
+        return
+        
+    vocab_path = getattr(config.data, "vocab_path", None)
+    force_vocab = getattr(orbit, "force_reprocess_vocab", False) if not isinstance(orbit, dict) else orbit.get("force_reprocess_vocab", False)
+    
+    # 1. Automated Vocabulary
+    vocab_dict = {}
+    if vocab_path:
+        from pathlib import Path
+        vocab_file = Path(vocab_path)
+        if force_vocab or not vocab_file.exists():
+            logger.info("Executing automated vocabulary generation...")
+            import pandas as pd
+            import json
+            
+            base_vocab_path = Path("data/training_ready/asl_citizen_arrow/gloss_vocab.json")
+            if base_vocab_path.exists():
+                with open(base_vocab_path, "r", encoding="utf-8") as f:
+                    vocab_dict = json.load(f)
+            else:
+                vocab_dict = {}
+            
+            current_index = max(vocab_dict.values()) + 1 if vocab_dict else 0
+            novel_glosses = set()
+            
+            csv_dir = Path(getattr(config.data, "csv_splits_dir", "data/How2Sign"))
+            splits = getattr(config.data, "csv_splits", {})
+            for split_name, split_path in splits.items():
+                csv_p = csv_dir / f"{split_path}.csv"
+                if csv_p.exists():
+                    df = pd.read_csv(csv_p)
+                    col_gloss = "GLOSS" if "GLOSS" in df.columns else "Gloss"
+                    for _, row in df.iterrows():
+                        raw = row.get(col_gloss)
+                        if pd.isna(raw): continue
+                        for w in str(raw).strip().upper().split():
+                            w_clean = w.strip()
+                            if w_clean and w_clean not in vocab_dict:
+                                novel_glosses.add(w_clean)
+            
+            for word in sorted(list(novel_glosses)):
+                vocab_dict[word] = current_index
+                current_index += 1
+                
+            vocab_dict["<unk>"] = current_index
+            vocab_dict["<blank>"] = current_index + 1
+            
+            vocab_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(vocab_file, "w", encoding="utf-8") as f:
+                json.dump(vocab_dict, f, indent=4)
+            logger.info(f"Generated union vocabulary: {len(vocab_dict)} classes")
+        else:
+            import json
+            with open(vocab_file, "r", encoding="utf-8") as f:
+                vocab_dict = json.load(f)
+                
+        if "<blank>" in vocab_dict and getattr(config, "training", None):
+            loss_dict = getattr(config.training, "loss", None)
+            if isinstance(loss_dict, dict):
+                loss_dict["blank_index"] = vocab_dict["<blank>"]
+                logger.info(f"Injected dynamic blank_index: {vocab_dict['<blank>']}")
+
+    # 2. Automated Weight Grafting
+    graft_source = getattr(orbit, "graft_source", None) if not isinstance(orbit, dict) else orbit.get("graft_source")
+    graft_target = getattr(orbit, "graft_target", None) if not isinstance(orbit, dict) else orbit.get("graft_target")
+    
+    if graft_source and graft_target:
+        from pathlib import Path
+        source_p = Path(graft_source)
+        target_p = Path(graft_target)
+        
+        if source_p.exists() and not target_p.exists():
+            logger.info(f"Executing automated weight grafting from {graft_source}...")
+            import torch
+            import torch.nn as nn
+            
+            checkpoint = torch.load(source_p, map_location="cpu", weights_only=True)
+            state_dict = checkpoint["state_dict"]
+            
+            old_vocab_size = 2731
+            new_vocab_size = len(vocab_dict)
+            in_features = 256
+            
+            task_mode = getattr(config.data, "task_mode", "classification")
+            is_seq2seq = task_mode == "seq2seq"
+            
+            modified_keys = []
+            for key, tensor in list(state_dict.items()):
+                # Drop TemporalAttentionPool (Layer 10) in seq2seq pre-training
+                if is_seq2seq and key.startswith("10."):
+                    del state_dict[key]
+                    continue
+                    
+                if tensor.shape == (old_vocab_size, in_features):
+                    new_weight = nn.Linear(in_features, new_vocab_size).weight.data.clone()
+                    new_weight[:old_vocab_size, :] = tensor.clone()
+                    new_key = key.replace("11.", "10.") if is_seq2seq and key.startswith("11.") else key
+                    state_dict[new_key] = new_weight
+                    if new_key != key:
+                        del state_dict[key]
+                    modified_keys.append(new_key)
+                elif len(tensor.shape) == 1 and tensor.shape[0] == old_vocab_size:
+                    new_bias = nn.Linear(in_features, new_vocab_size).bias.data.clone()
+                    new_bias[:old_vocab_size] = tensor.clone()
+                    new_key = key.replace("11.", "10.") if is_seq2seq and key.startswith("11.") else key
+                    state_dict[new_key] = new_bias
+                    if new_key != key:
+                        del state_dict[key]
+                    modified_keys.append(new_key)
+                    
+            if modified_keys:
+                checkpoint["state_dict"] = state_dict
+                # Clear all variations of optimizer states to prevent momentum size mismatches
+                for opt_key in ["optimizer_states", "optimizer_state_dict", "lr_schedulers", "lr_scheduler_state_dict"]:
+                    if opt_key in checkpoint:
+                        del checkpoint[opt_key]
+                target_p.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(checkpoint, target_p)
+                logger.info(f"Grafted {len(modified_keys)} tensors. Saved to {target_p}")
+            else:
+                logger.warning("Grafting failed: Could not find target tensors of size 2731.")
+                
+        if target_p.exists():
+            if not hasattr(config, "training"):
+                config.training = {}
+            config.training.resume = str(target_p)
+            logger.info(f"Overwrote config.training.resume with {graft_target}")
 
 def main():
     args, overrides = _parse_args()
@@ -132,7 +274,6 @@ def main():
     except Exception as e:
         logger.error(f"Failed to load/validate config: {e}")
         return
-
     # 4.5. Resolve unique experiment directory
     run_dir = _resolve_run_dir(config)
     config.run_dir = run_dir
@@ -143,6 +284,9 @@ def main():
         torch.cuda.set_per_process_memory_fraction(float(vram_fraction))
         total_vram_mb = torch.cuda.get_device_properties(0).total_memory / 1024**2
         logger.info(f"VRAM limited to {vram_fraction*100:.0f}% ({total_vram_mb * vram_fraction:.0f}/{total_vram_mb:.0f} MB)")
+
+    # 4.7. Pre-flight Orchestration (Dynamic Vocabs & Grafting)
+    run_orchestration_preflight(config)
 
     # 5. Data Prep (Blocker 1 & 2)
     prepare_data_if_missing(config)
@@ -159,14 +303,14 @@ def main():
         # Detect task mode: classification (word-level) or seq2seq (sentence-level)
         task_mode = getattr(config.data, "task_mode", "classification")
         
-        # Only instantiate tokenizer for seq2seq mode
+        # Only instantiate tokenizer for seq2seq mode if explicitly provided (HF format)
         from src.data.adapters.runtime import RuntimeDataAdapter
-        if task_mode == "seq2seq":
+        if task_mode == "seq2seq" and getattr(config.data, "tokenizer_name", None):
             from src.data.tokenizer import TokenizerWrapper
             tokenizer = TokenizerWrapper(config.data.tokenizer_name)
         else:
             tokenizer = None
-            logger.info(f"Task mode: {task_mode} — skipping tokenizer")
+            logger.info(f"Task mode: {task_mode} — skipping HF tokenizer (native sequence mappings will be used)")
         
         # Load Augmentations from config
         augmentations = []
@@ -263,7 +407,8 @@ def main():
         # Pass them to runner to execute on GPU
         runner.setup_preprocessors(augmentations, feature_eng_blocks)
         
-        # Resume if requested
+        # Resume if requested (CLI argument overrides YAML config)
+        resume_path = args.resume or config_dict.get("training", {}).get("resume")
         if resume_path:
             runner.load_checkpoint(resume_path)
             

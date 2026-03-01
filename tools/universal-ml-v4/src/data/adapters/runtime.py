@@ -74,11 +74,36 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         text = row.get("text", "")
         
         # Only tokenize in seq2seq mode
-        if self.task_mode == "seq2seq" and self.tokenizer:
-            tokens = self.tokenizer.encode(text)
-            if self.text_augmentations:
-                tokens = self.text_augmentations.forward(tokens)
-            tokens_tensor = torch.tensor(tokens, dtype=torch.long)
+        if self.task_mode == "seq2seq":
+            if not hasattr(self, 'union_vocab'):
+                try:
+                    import json
+                    from pathlib import Path
+                    
+                    config_vocab = self.config.get("vocab_path", "data/training_ready/union_gloss_vocab.json")
+                    vocab_path = Path(config_vocab)
+                    
+                    if vocab_path.exists():
+                        with open(vocab_path, "r", encoding="utf-8") as f:
+                            self.union_vocab = json.load(f)
+                    else:
+                        # Silenced: The pipeline uses native sequence mapping intercepted by collate_fn
+                        self.union_vocab = {}
+                except Exception as e:
+                    print(f"Failed loading seq2seq vocab: {e}")
+                    self.union_vocab = {}
+
+            # Map the ASL sequence ("APPLE BOOK OUTSIDE") to Token IDs
+            words = text.split()
+            token_ids = []
+            for w in words:
+                clean = w.strip().upper()
+                if clean in self.union_vocab:
+                    token_ids.append(self.union_vocab[clean])
+                elif "<unk>" in self.union_vocab:
+                    token_ids.append(self.union_vocab["<unk>"])
+                    
+            tokens_tensor = torch.tensor(token_ids, dtype=torch.long)
         else:
             tokens_tensor = torch.tensor([], dtype=torch.long)
 

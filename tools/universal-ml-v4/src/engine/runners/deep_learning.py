@@ -374,12 +374,31 @@ class DeepLearningRunner:
         
         with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
             preds = self.model(kp)
-            if preds.dim() == 4:
-                preds = torch.mean(preds, dim=[1, 2])
-            elif preds.dim() == 3:
-                preds = torch.mean(preds, dim=1)
             
-            loss = self.loss_fn(preds, targets)
+            if isinstance(self.loss_fn, nn.CTCLoss):
+                import torch.nn.functional as F
+                log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
+                
+                # The model performs temporal pooling (e.g. 2x or 4x reduction)
+                # Compute the effective reduced sequence lengths for CTCLoss
+                seq_len = log_probs.shape[0]  # T_out
+                max_in_time = batch["keypoints"].shape[1]  # T_in
+                
+                # Map raw input_lengths to pooled dimensions
+                input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
+                ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
+                reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
+                
+                target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+                seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                
+                loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+            else:
+                if preds.dim() == 4:
+                    preds = torch.mean(preds, dim=[1, 2])
+                elif preds.dim() == 3:
+                    preds = torch.mean(preds, dim=1)
+                loss = self.loss_fn(preds, targets)
             # Scale loss for gradient accumulation (avg over logical batch)
             if loss_scale != 1.0:
                 loss = loss * loss_scale
@@ -389,7 +408,9 @@ class DeepLearningRunner:
         else:
             loss.backward()
         
-        self.metric_manager.update(preds, targets)
+        if targets.numel() > 0:
+            self.metric_manager.update(preds, targets)
+            
         return loss.item() / loss_scale if loss_scale != 1.0 else loss.item()
 
     def _eval_batch(self, batch: Dict[str, torch.Tensor]) -> float:
@@ -403,11 +424,31 @@ class DeepLearningRunner:
                 kp = block(kp)
         
         preds = self.model(kp)
-        if preds.dim() == 4:
-            preds = torch.mean(preds, dim=[1, 2])
-        elif preds.dim() == 3:
-            preds = torch.mean(preds, dim=1)
+        
+        if isinstance(self.loss_fn, nn.CTCLoss):
+            import torch.nn.functional as F
+            log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
             
-        loss = self.loss_fn(preds, targets)
-        self.metric_manager.update(preds, targets)
+            seq_len = log_probs.shape[0]
+            max_in_time = batch["keypoints"].shape[1]
+            
+            input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
+            ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
+            reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
+            
+            target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+            seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+            
+            loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+        else:
+            if preds.dim() == 4:
+                preds = torch.mean(preds, dim=[1, 2])
+            elif preds.dim() == 3:
+                preds = torch.mean(preds, dim=1)
+                
+            loss = self.loss_fn(preds, targets)
+            
+        if targets.numel() > 0:
+            self.metric_manager.update(preds, targets)
+            
         return loss.item()

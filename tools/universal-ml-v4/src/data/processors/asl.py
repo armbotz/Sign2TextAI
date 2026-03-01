@@ -54,7 +54,7 @@ NUM_CHANNELS = 7  # x, y, z, vx, vy, vz, confidence
 assert NUM_LANDMARKS == 86, f"Expected 86 landmarks, got {NUM_LANDMARKS}"
 
 
-def _extract_keypoints_native(parquet_path: str) -> np.ndarray:
+def _extract_keypoints_native(data_source) -> np.ndarray:
     """
     Extract (T, 86, 7) feature tensor from a per-video parquet.
 
@@ -64,7 +64,11 @@ def _extract_keypoints_native(parquet_path: str) -> np.ndarray:
 
     Returns: np.ndarray of shape (T, 86, 7), dtype float32
     """
-    table = pq.read_table(parquet_path)
+    if isinstance(data_source, str):
+        table = pq.read_table(data_source)
+    else:
+        table = data_source
+        
     nf = len(table)
     coords = np.zeros((nf, NUM_LANDMARKS, 3), dtype=np.float32)
     confidence = np.ones((nf, NUM_LANDMARKS), dtype=np.float32)
@@ -250,12 +254,39 @@ def _extract_landmark_group(
                 confidence_out[i, out_offset + take:out_offset + max_landmarks] = 0.0
 
 
-def _process_single_file(args):
-    """Worker function for multiprocessing. Returns (video_file, gloss, kp_bytes, shape) or None."""
-    parquet_path, video_file, gloss = args
+def _process_single_file(work_item):
+    """
+    Worker function for multiprocessing. 
+    Processes a single grouped video file and all its associated sentence slices.
+    Returns list of tuples: (sentence_name, gloss, sentence, kp_bytes, shape, class_ids)
+    """
+    parquet_path, video_file, sentences_meta = work_item
     try:
-        kp = _extract_keypoints_native(parquet_path)  # (T, 86, 7)
-        return (video_file, gloss, kp.tobytes(), list(kp.shape))
+        import pyarrow.parquet as pq
+        import pyarrow.compute as pc
+        
+        # Load the massive parquet once
+        table = pq.read_table(parquet_path)
+        
+        results = []
+        for meta in sentences_meta:
+            start_t = meta["start"]
+            end_t = meta["end"]
+            
+            # Slice if timestamps are valid numbers
+            if start_t is not None and end_t is not None and not np.isnan(start_t) and not np.isnan(end_t):
+                # Small epsilon for floating point fuzziness
+                expr = (pc.field('timestamp') >= start_t - 0.001) & (pc.field('timestamp') <= end_t + 0.001)
+                sub_table = table.filter(expr)
+            else:
+                sub_table = table
+                
+            if sub_table.num_rows == 0:
+                continue
+
+            kp = _extract_keypoints_native(sub_table)  # (T, 86, 7)
+            results.append((meta["sentence_name"], meta["gloss"], meta["sentence"], kp.tobytes(), list(kp.shape), meta["class_ids"]))
+        return results
     except Exception as e:
         logger.debug(f"Error processing {parquet_path}: {e}")
         return None
@@ -288,8 +319,17 @@ class ASLProcessor(AbstractDataProcessor):
             "csv_splits_dir",
             "data/ASLCitizen/ASL_Citizen/splits"
         )
+        raw_splits = self.config.get("csv_splits", ["train", "val", "test"])
+        if isinstance(raw_splits, list):
+            self.csv_splits = {s: s for s in raw_splits}
+        else:
+            self.csv_splits = raw_splits
+            
+        self.dataset_prefix = self.config.get("dataset_prefix", "asl_citizen")
+        
         self.force_reprocess = self.config.get("force_reprocess", False)
         self.num_workers = self.config.get("num_workers", 0)
+        self.vocab_path = self.config.get("vocab_path", None)
         # e.g. ["train", "test"] → combine these CSVs into one training arrow file
         self.combine_splits_for_train = self.config.get("combine_splits_for_train", None)
 
@@ -301,35 +341,41 @@ class ASLProcessor(AbstractDataProcessor):
         those CSVs are merged into one combined training arrow file.
         """
         ensure_dir(self.output_dir)
-        splits = ["train", "val", "test"]
-
+        
         # 1. Build unified vocabulary from ALL splits
-        vocab_path = os.path.join(self.output_dir, "gloss_vocab.json")
-        if os.path.exists(vocab_path) and not self.force_reprocess:
-            with open(vocab_path, "r") as f:
+        if self.vocab_path and os.path.exists(self.vocab_path):
+            with open(self.vocab_path, "r") as f:
                 gloss_to_id = json.load(f)
-            logger.info(f"Loaded vocab with {len(gloss_to_id)} glosses from {vocab_path}")
+            logger.info(f"Loaded externally provided vocab: {len(gloss_to_id)} glosses from {self.vocab_path}")
         else:
-            gloss_to_id = self._build_vocabulary(splits)
-            with open(vocab_path, "w") as f:
-                json.dump(gloss_to_id, f, indent=2)
-            logger.info(f"Built vocab: {len(gloss_to_id)} glosses → {vocab_path}")
+            vocab_path = self.vocab_path or os.path.join(self.output_dir, "gloss_vocab.json")
+            if os.path.exists(vocab_path) and not self.force_reprocess:
+                with open(vocab_path, "r") as f:
+                    gloss_to_id = json.load(f)
+                logger.info(f"Loaded vocab with {len(gloss_to_id)} glosses from {vocab_path}")
+            else:
+                gloss_to_id = self._build_vocabulary(self.csv_splits)
+                with open(vocab_path, "w") as f:
+                    json.dump(gloss_to_id, f, indent=2)
+                logger.info(f"Built vocab: {len(gloss_to_id)} glosses → {vocab_path}")
 
         # 2. Determine which splits to combine vs process individually
         combine = self.combine_splits_for_train or []
-        individual_splits = [s for s in splits if s not in combine]
+        individual_splits = {k: v for k, v in self.csv_splits.items() if k not in combine}
 
         # 3. Process combined training split (if configured)
         if combine:
             combined_name = combine[0]  # Name the output after the first split
-            out_path = os.path.join(self.output_dir, f"asl_citizen_{combined_name}.arrow")
+            out_path = os.path.join(self.output_dir, f"{self.dataset_prefix}_{combined_name}.arrow")
 
             if os.path.exists(out_path) and not self.force_reprocess:
                 logger.info(f"Combined split exists at {out_path}, skipping.")
             else:
                 csv_paths = []
                 for s in combine:
-                    csv_path = os.path.join(self.csv_splits_dir, f"{s}.csv")
+                    if s not in self.csv_splits: continue
+                    split_path = self.csv_splits[s]
+                    csv_path = os.path.join(self.csv_splits_dir, f"{split_path}.csv")
                     if os.path.exists(csv_path):
                         csv_paths.append(csv_path)
                     else:
@@ -347,34 +393,47 @@ class ASLProcessor(AbstractDataProcessor):
                     os.remove(combined_csv)  # Clean up temp CSV
 
         # 4. Process remaining individual splits
-        for split in individual_splits:
-            csv_path = os.path.join(self.csv_splits_dir, f"{split}.csv")
+        for split_key, split_path in individual_splits.items():
+            csv_path = os.path.join(self.csv_splits_dir, f"{split_path}.csv")
             if not os.path.exists(csv_path):
-                logger.warning(f"CSV not found for split {split}: {csv_path}")
+                logger.warning(f"CSV not found for split {split_key}: {csv_path}")
                 continue
 
-            out_path = os.path.join(self.output_dir, f"asl_citizen_{split}.arrow")
+            out_path = os.path.join(self.output_dir, f"{self.dataset_prefix}_{split_key}.arrow")
 
             if os.path.exists(out_path) and not self.force_reprocess:
-                logger.info(f"Split {split} exists at {out_path}, skipping.")
+                logger.info(f"Split {split_key} exists at {out_path}, skipping.")
                 continue
 
-            self._process_split(csv_path, out_path, split, gloss_to_id)
+            self._process_split(csv_path, out_path, split_key, gloss_to_id)
 
-    def _build_vocabulary(self, splits: List[str]) -> Dict[str, int]:
+    def _build_vocabulary(self, splits: dict) -> Dict[str, int]:
         """Build gloss→class_id mapping from all split CSVs."""
         all_glosses = set()
-        for split in splits:
-            csv_path = os.path.join(self.csv_splits_dir, f"{split}.csv")
+        for split_path in splits.values():
+            csv_path = os.path.join(self.csv_splits_dir, f"{split_path}.csv")
             if not os.path.exists(csv_path):
                 continue
             df = pd.read_csv(csv_path)
-            glosses = df["Gloss"].dropna().unique()
-            all_glosses.update(str(g).upper().strip() for g in glosses)
+            col_gloss = "GLOSS" if "GLOSS" in df.columns else "Gloss"
+            if col_gloss not in df.columns:
+                continue
+                
+            glosses = df[col_gloss].dropna().unique()
+            # Tokenize by space for Sequence-based inputs
+            for seq in glosses:
+                for word in str(seq).split():
+                    all_glosses.add(word.upper().strip())
 
-        sorted_glosses = sorted(all_glosses)
+        sorted_glosses = sorted(list(all_glosses))
         gloss_to_id = {g: i for i, g in enumerate(sorted_glosses)}
-        logger.info(f"Vocabulary: {len(gloss_to_id)} unique glosses")
+        # Add special tokens natively
+        if "<unk>" not in gloss_to_id:
+            gloss_to_id["<unk>"] = len(gloss_to_id)
+        if "<blank>" not in gloss_to_id:
+            gloss_to_id["<blank>"] = len(gloss_to_id)
+            
+        logger.info(f"Vocabulary: {len(gloss_to_id)} unique glosses (including specials)")
         return gloss_to_id
 
     def _process_split(
@@ -387,47 +446,97 @@ class ASLProcessor(AbstractDataProcessor):
         """Process one split with chunked Arrow writing to keep memory bounded."""
         logger.info(f"Processing split: {split_name} from {csv_path}")
         df_csv = pd.read_csv(csv_path)
+        
+        col_video = "VIDEO_NAME" if "VIDEO_NAME" in df_csv.columns else "Video file"
+        col_sentence_id = "SENTENCE_NAME" if "SENTENCE_NAME" in df_csv.columns else col_video
+            
+        col_gloss = "GLOSS" if "GLOSS" in df_csv.columns else "Gloss"
+        col_sentence = "SENTENCE" if "SENTENCE" in df_csv.columns else None
 
-        # Build work items
+        # Determine sequence behavior based on dataset schema
+        is_sequence = "SENTENCE" in df_csv.columns
+
+        # Build work items grouped by video file to minimize Disk I/O
         work_items = []
-        for _, row in df_csv.iterrows():
-            video_file = row["Video file"]
-            gloss = str(row["Gloss"]).upper().strip()
+        df_grouped = df_csv.groupby(col_video)
+        
+        for video_file, group in df_grouped:
+            if video_file is None or pd.isna(video_file): continue
+            video_file_str = str(video_file)
 
-            parquet_name = video_file.replace(".mp4", ".parquet")
+            parquet_name = video_file_str.replace(".mp4", ".parquet")
+            if not parquet_name.endswith(".parquet"):
+                parquet_name += ".parquet"
+                
             parquet_path = os.path.join(self.raw_keypoints_dir, parquet_name)
 
             if not os.path.exists(parquet_path):
-                parquet_path = os.path.join(self.raw_keypoints_dir, video_file + ".parquet")
-                if not os.path.exists(parquet_path):
+                # Try raw video nested
+                parquet_path_train = os.path.join(self.raw_keypoints_dir, "train", parquet_name)
+                parquet_path_val = os.path.join(self.raw_keypoints_dir, "val", parquet_name)
+                if os.path.exists(parquet_path_train):
+                    parquet_path = parquet_path_train
+                elif os.path.exists(parquet_path_val):
+                    parquet_path = parquet_path_val
+                else:
                     continue
 
-            work_items.append((parquet_path, video_file, gloss))
+            sentences_meta = []
+            for _, row in group.iterrows():
+                gloss_text = str(row.get(col_gloss, "")).strip().upper()
+                sentence_text = str(row.get(col_sentence, "")) if col_sentence else ""
+                s_name = str(row.get(col_sentence_id, video_file_str))
+                
+                start_t = float(row["START_REALIGNED"]) if "START_REALIGNED" in row else None
+                end_t = float(row["END_REALIGNED"]) if "END_REALIGNED" in row else None
+                
+                if is_sequence:
+                    words = gloss_text.split()
+                    unk = gloss_to_id.get("<unk>", -1)
+                    class_ids = [gloss_to_id.get(w, unk) for w in words]
+                else:
+                    class_ids = gloss_to_id.get(gloss_text, -1)
+                
+                sentences_meta.append({
+                    "gloss": gloss_text,
+                    "sentence": sentence_text,
+                    "start": start_t,
+                    "end": end_t,
+                    "sentence_name": s_name,
+                    "class_ids": class_ids
+                })
+                
+            if sentences_meta:
+                work_items.append((parquet_path, video_file_str, sentences_meta))
 
-        logger.info(f"  {split_name}: {len(work_items)} matched files out of {len(df_csv)} CSV rows")
+        # Flattened row estimation for logs
+        total_rows_to_process = sum(len(wi[2]) for wi in work_items)
+        logger.info(f"  {split_name}: {total_rows_to_process} slices queued from {len(work_items)} matched unique videos.")
 
         if not work_items:
             logger.warning(f"No matched files for split {split_name}")
             return
 
         # Arrow schema for chunked writing
-        # keypoints stored as binary blob for zero-copy reads via np.frombuffer()
+        class_id_type = pa.list_(pa.int32()) if is_sequence else pa.int32()
         schema = pa.schema([
             ("video_id", pa.utf8()),
             ("text", pa.utf8()),
+            ("sentence", pa.utf8()),
             ("keypoints", pa.large_binary()),
             ("shape", pa.list_(pa.int32())),
-            ("class_id", pa.int32()),
+            ("class_id", class_id_type),
             ("split", pa.utf8()),
         ])
 
-        CHUNK_SIZE = 2000  # Write every 2000 items to keep memory ~150MB
+        CHUNK_SIZE = 500  # Lowered from 2000 to prevent PyArrow Memory Spikes (loads ~100 original video files concurrently instead of 2000)
         total_written = 0
         errored = 0
 
         # Chunk accumulators
         video_ids = []
         texts = []
+        sentences_col = []
         keypoints_flat = []
         shapes = []
         class_ids = []
@@ -435,15 +544,16 @@ class ASLProcessor(AbstractDataProcessor):
 
         def _flush_chunk(writer):
             """Write accumulated data as a RecordBatch and clear buffers."""
-            nonlocal video_ids, texts, keypoints_flat, shapes, class_ids, splits_col, total_written
+            nonlocal video_ids, texts, sentences_col, keypoints_flat, shapes, class_ids, splits_col, total_written
             if not video_ids:
                 return
             batch = pa.record_batch({
                 "video_id": video_ids,
                 "text": texts,
+                "sentence": sentences_col,
                 "keypoints": pa.array(keypoints_flat, type=pa.large_binary()),
                 "shape": pa.array(shapes, type=pa.list_(pa.int32())),
-                "class_id": pa.array(class_ids, type=pa.int32()),
+                "class_id": pa.array(class_ids, type=class_id_type),
                 "split": splits_col,
             }, schema=schema)
             writer.write_batch(batch)
@@ -451,6 +561,7 @@ class ASLProcessor(AbstractDataProcessor):
             # Clear buffers to free memory
             video_ids = []
             texts = []
+            sentences_col = []
             keypoints_flat = []
             shapes = []
             class_ids = []
@@ -475,33 +586,37 @@ class ASLProcessor(AbstractDataProcessor):
                         chunk = work_items[chunk_start:chunk_start + CHUNK_SIZE]
 
                         if pool is not None:
-                            results = list(pool.map(_process_single_file, chunk))
-                            for result in results:
-                                if result is None:
+                            results_lists = list(pool.map(_process_single_file, chunk))
+                            for res_list in results_lists:
+                                if res_list is None:
                                     errored += 1
                                     continue
-                                vf, gl, kp, sh = result
-                                video_ids.append(vf)
-                                texts.append(gl)
-                                keypoints_flat.append(kp)
-                                shapes.append(sh)
-                                class_ids.append(gloss_to_id.get(gl, -1))
-                                splits_col.append(split_name)
-                            del results  # Free worker results immediately
+                                for result in res_list:
+                                    s_name, gl, sent, kp, sh, ids = result
+                                    video_ids.append(s_name)
+                                    texts.append(gl)
+                                    sentences_col.append(sent)
+                                    keypoints_flat.append(kp)
+                                    shapes.append(sh)
+                                    class_ids.append(ids)
+                                    splits_col.append(split_name)
+                            del results_lists
                         else:
                             # Sequential path
-                            for parquet_path, video_file, gloss in chunk:
-                                try:
-                                    kp = _extract_keypoints_native(parquet_path)
-                                    video_ids.append(video_file)
-                                    texts.append(gloss)
-                                    keypoints_flat.append(kp.tobytes())
-                                    shapes.append(list(kp.shape))
-                                    class_ids.append(gloss_to_id.get(gloss, -1))
-                                    splits_col.append(split_name)
-                                except Exception as e:
-                                    logger.error(f"Error processing {parquet_path}: {e}")
+                            for wi in chunk:
+                                res_list = _process_single_file(wi)
+                                if res_list is None:
                                     errored += 1
+                                    continue
+                                for result in res_list:
+                                    s_name, gl, sent, kp, sh, ids = result
+                                    video_ids.append(s_name)
+                                    texts.append(gl)
+                                    sentences_col.append(sent)
+                                    keypoints_flat.append(kp)
+                                    shapes.append(sh)
+                                    class_ids.append(ids)
+                                    splits_col.append(split_name)
 
                         # Flush this chunk to disk and free memory
                         _flush_chunk(writer)

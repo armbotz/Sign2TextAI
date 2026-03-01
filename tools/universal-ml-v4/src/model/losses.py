@@ -46,6 +46,10 @@ class LossFactory:
         # Standard PyTorch losses
         if name == "CrossEntropy":
             return nn.CrossEntropyLoss()
+        if name == "CTCLoss":
+            # PyTorch default expects unreduced targets. Zero_infinity prevents NaN explosions.
+            blank_idx = params.get("blank_index", -1) if params else -1
+            return nn.CTCLoss(blank=blank_idx, zero_infinity=True)
         if name == "MSE":
             return nn.MSELoss()
         if name == "LabelSmoothing":
