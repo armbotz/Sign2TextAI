@@ -74,6 +74,18 @@ class RuntimeLoaderBlock(Block):
 
         self.dataset = BlockDataset(self.source_block, self.adapter)
         
+        # Augmentations on CPU
+        augmentations = config.get("augmentations", [])
+        
+        # Feature Engineering on CPU
+        feature_configs = config.get("feature_engineering", [])
+        
+        if feature_configs or augmentations:
+            from src.data.loader import FeatureEngineeringCollator
+            self.collate_fn = FeatureEngineeringCollator(feature_configs, augmentations)
+        else:
+            self.collate_fn = collate_fn
+
         # Choose sampler based on config
         if sampler_type == "bucket" and hasattr(source_block, "lengths"):
             max_vram_tokens = config.get("max_vram_tokens", None)
@@ -90,7 +102,7 @@ class RuntimeLoaderBlock(Block):
                 self.dataset,
                 batch_sampler=self.sampler,
                 num_workers=self.num_workers,
-                collate_fn=collate_fn,
+                collate_fn=self.collate_fn,
                 pin_memory=self.pin_memory,
                 persistent_workers=config.get("persistent_workers", self.num_workers > 0),
                 prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
@@ -106,7 +118,7 @@ class RuntimeLoaderBlock(Block):
                 batch_size=self.batch_size,
                 sampler=self.sampler,
                 num_workers=self.num_workers,
-                collate_fn=collate_fn,
+                collate_fn=self.collate_fn,
                 pin_memory=self.pin_memory,
                 drop_last=self.drop_last,
                 persistent_workers=config.get("persistent_workers", self.num_workers > 0),

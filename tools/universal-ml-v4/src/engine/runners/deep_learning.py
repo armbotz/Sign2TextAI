@@ -128,14 +128,18 @@ class DeepLearningRunner:
         self.train_loader = None
         self.val_loader = None
         
-        # GPU augmentations (set externally via set_augmentations)
+        # Preprocessors and augmentations (set externally via setup_preprocessors)
         self.augmentations = torch.nn.ModuleList()
+        self.feature_engineering_blocks = torch.nn.ModuleList()
 
-    def set_augmentations(self, augmentations):
-        """Move augmentation modules to the model device for GPU-batched processing."""
+    def setup_preprocessors(self, augmentations, feature_eng_blocks):
+        """Move preprocessing modules to the model device for GPU-batched execution."""
         if augmentations:
             self.augmentations = torch.nn.ModuleList(augmentations).to(self.device)
             logger.info(f"GPU augmentations loaded: {[type(a).__name__ for a in self.augmentations]}")
+        if feature_eng_blocks:
+            self.feature_engineering_blocks = torch.nn.ModuleList(feature_eng_blocks).to(self.device)
+            logger.info(f"GPU feature engineering loaded: {[type(b).__name__ for b in self.feature_engineering_blocks]}")
 
     def run(self, train_loader, val_loader=None):
         """
@@ -355,10 +359,15 @@ class DeepLearningRunner:
         kp = batch["keypoints"].to(self.device, non_blocking=True)
         targets = batch["class_id"].to(self.device, non_blocking=True)
         
-        # Apply augmentations on GPU
+        # 1. Apply augmentations on GPU
         if self.augmentations:
             for aug in self.augmentations:
                 kp = aug(kp)
+                
+        # 2. Extract advanced features on GPU from augmented coordinates
+        if self.feature_engineering_blocks:
+            for block in self.feature_engineering_blocks:
+                kp = block(kp)
         
         device_type = self.device.type
         amp_enabled = self.use_amp and device_type == 'cuda'
@@ -387,6 +396,11 @@ class DeepLearningRunner:
         """Forward pass only for validation (no backward, no augmentations)."""
         kp = batch["keypoints"].to(self.device, non_blocking=True)
         targets = batch["class_id"].to(self.device, non_blocking=True)
+        
+        # Apply deterministic feature extraction on GPU (NO augmentations here)
+        if self.feature_engineering_blocks:
+            for block in self.feature_engineering_blocks:
+                kp = block(kp)
         
         preds = self.model(kp)
         if preds.dim() == 4:

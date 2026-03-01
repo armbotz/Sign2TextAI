@@ -10,6 +10,7 @@ data:
   train_path: "data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
   val_path: "data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
   batch_size: 32
+  use_synonym_map: false
 
 training:
   lr: 0.001

@@ -1,4 +1,5 @@
 import torch
+import torch.nn as nn
 from torch.utils.data import Sampler
 from typing import List, Dict, Any, Tuple, Iterator, Union
 import random
@@ -57,6 +58,41 @@ def collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
         "text": texts,
         "metadata": metadata
     }
+
+class FeatureEngineeringCollator:
+    """
+    Wraps collate_fn to apply feature engineering blocks on the CPU.
+    This hides the PyTorch dispatch latency by running on background workers
+    instead of blocking the GPU training loop.
+    """
+    def __init__(self, feature_configs: List[Dict[str, Any]], augmentations: List[nn.Module] = None):
+        self.modules = []
+        
+        # 1. Standard Augmentations run FIRST on the raw base coordinates
+        if augmentations:
+            self.modules.extend(augmentations)
+            
+        # 2. Feature Engineering runs NEXT (calculating kinematics/bones from augmented coordinates)
+        if feature_configs:
+            from src.core.registry import Registry
+            import src.model.layers.blocks  # Populates the 'layers' registry with @register decorators
+            for conf in feature_configs:
+                block_cls = Registry.get("layers", conf["type"])
+                self.modules.append(block_cls(conf))
+                
+    def __call__(self, batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
+        collated = collate_fn(batch)
+        if not collated or "keypoints" not in collated:
+            return collated
+            
+        kp = collated["keypoints"]  # (B, T, V, C)
+        
+        with torch.no_grad():
+            for mod in self.modules:
+                kp = mod(kp)
+                
+        collated["keypoints"] = kp
+        return collated
 
 class StitchingSampler(Sampler):
     """

@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 from typing import Dict, Any, Tuple, List, Optional
 from src.core.registry import register
+import torch.nn.functional as F
 
 @register("layers", "LinearBlock")
 class LinearBlock(nn.Module):
@@ -40,6 +41,29 @@ class LinearBlock(nn.Module):
             return x.view(B, T, -1)
         return self.net(x)
 
+@register("layers", "FlattenSpatialBlock")
+class FlattenSpatialBlock(nn.Module):
+    """
+    Collapses the spatial dimensions (V, C) into a single feature vector per time step.
+    Input: (B, T, V, C) or (B, N, C, T, V)
+    Output: (B, T, V*C) or (B, T, N*C*V) respectively
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() == 4:
+            B, T, V, C = x.shape
+            return x.reshape(B, T, V * C)
+        elif x.dim() == 5:
+            B, N, C, T, V = x.shape
+            # (B, N, C, T, V) -> (B, T, N*C*V)
+            # N is subsets (e.g. from GCN), mostly we just encounter 4D anyway
+            x = x.permute(0, 3, 1, 2, 4).reshape(B, T, -1)
+            return x
+        else:
+            raise ValueError(f"FlattenSpatialBlock expected 4D or 5D tensor, got {x.dim()}D")
+
 @register("layers", "GCNConv")
 class GCNConv(nn.Module):
     """
@@ -64,16 +88,32 @@ class GCNConv(nn.Module):
         Output:  (N, C_out, T, V)
         """
         N, C, T, V = x.size()
-        A = self.A
         
-        # Spatial filtering: (K, V, W) x (N, C, T, W) -> (N, K, C, T, V)
-        # Using standard AX order: node v receives from neighbors w
-        x_stack = torch.einsum('kvw, nctw -> nkctv', A, x)
+        # self.conv.weight is (out_C, K * C, 1, 1). We divide it into K chunks of (out_C, C, 1, 1).
+        # This mathematically replicates self.conv without building a 5D intermediate tensor `nkctv`.
+        weight_chunks = torch.split(self.conv.weight, C, dim=1)
         
-        # Reshape to (N, K*C, T, V) for 1x1 conv
-        x_stack = x_stack.contiguous().view(N, self.num_subset * C, T, V)
-        
-        return self.conv(x_stack)
+        out = None
+        for k in range(self.num_subset):
+            # 1. Transform spatial neighbors for subset K 
+            # (V, W) @ (N, C, T, W) -> (N, C, T, V)
+            x_k = torch.einsum('vw, nctw -> nctv', self.A[k], x)
+            if not x_k.is_contiguous():
+                x_k = x_k.contiguous()
+            
+            # 2. Apply the K-th portion of the 1x1 Conv2D projection
+            x_k = F.conv2d(x_k, weight_chunks[k])
+            
+            if out is None:
+                out = x_k
+            else:
+                out = out + x_k
+                
+        # 3. Add original conv bias if it exists
+        if self.conv.bias is not None:
+            out = out + self.conv.bias.view(1, -1, 1, 1)
+            
+        return out
 
 
 @register("layers", "BoneFeatureBlock")
@@ -188,6 +228,31 @@ class KinematicsBlock(nn.Module):
         
         return torch.cat([x, a, j], dim=-1)
 
+@register("layers", "FeatureNormalizationBlock")
+class FeatureNormalizationBlock(nn.Module):
+    """
+    Standardizes engineered features per-channel independently across the batch.
+    Prevents scaling issues between raw coordinates, velocities, and jerks without 
+    distorting the relative spatial graph of the physical landmarks.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        self.bn = nn.BatchNorm1d(in_dim)
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() == 4:
+            B, T, V, C = x.shape
+            x_flat = x.view(-1, C)
+            x_norm = self.bn(x_flat)
+            return x_norm.view(B, T, V, C)
+        elif x.dim() == 3:
+            B, T, C = x.shape
+            x_flat = x.view(-1, C)
+            x_norm = self.bn(x_flat)
+            return x_norm.view(B, T, C)
+        return self.bn(x)
+
 
 @register("layers", "RelativeCoordinatesBlock")
 class RelativeCoordinatesBlock(nn.Module):
@@ -198,8 +263,22 @@ class RelativeCoordinatesBlock(nn.Module):
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
-        # list of dicts: {"anchor": int, "targets": List[int]}
-        self.mappings = config.get("mappings", [])
+        mappings = config.get("mappings", [])
+        
+        # Register targets as buffers so they automatically move to the correct GPU
+        self.mappings = []
+        for i, mapping in enumerate(mappings):
+            anchor = mapping["anchor"]
+            targets = mapping["targets"]
+            
+            # Register buffer for this specific mapping's targets
+            buffer_name = f"mapping_targets_{i}"
+            self.register_buffer(buffer_name, torch.tensor(targets, dtype=torch.long))
+            
+            self.mappings.append({
+                "anchor": anchor,
+                "targets_buffer_name": buffer_name
+            })
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, V, C = x.shape
@@ -208,7 +287,9 @@ class RelativeCoordinatesBlock(nn.Module):
         rel_coords = torch.zeros(B, T, V, 3, device=x.device, dtype=x.dtype)
         for mapping in self.mappings:
             anchor_idx = mapping["anchor"]
-            target_indices = mapping["targets"]
+            # Retrieve the targets tensor which matches x's device
+            target_indices = getattr(self, mapping["targets_buffer_name"])
+            
             anchor_pos = pos[:, :, anchor_idx:anchor_idx+1, :]
             rel_coords[:, :, target_indices, :] = pos[:, :, target_indices, :] - anchor_pos
             
@@ -575,3 +656,192 @@ class GlobalPoolBlock(nn.Module):
             return x.flatten(start_dim=1)
         else:
             raise ValueError(f"Unknown pool mode: {self.mode}")
+
+@register("layers", "GraphMixerBlock")
+class GraphMixerBlock(nn.Module):
+    """
+    MLP-Mixer style Linear Graph Routing.
+    Uses einsum and contiguous memory alignments to perform cross-node mapping (V -> V) 
+    efficiently without generating memory fragmentation or PyTorch overhead limiters.
+    Input: (B, T, V, C)
+    Output: (B, T, V, C_out)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        out_dim = config.get("out_dim", in_dim)
+        v_nodes = config.get("num_nodes", 86)
+        dropout = config.get("dropout", 0.0)
+        
+        self.spatial_weight = nn.Parameter(torch.eye(v_nodes))
+        self.spatial_bias = nn.Parameter(torch.zeros(v_nodes))
+        
+        # Initialize with Graph Adjacency Matrix
+        layout = config.get("graph_layout", "mediapipe86")
+        strategy = config.get("graph_strategy", "spatial")
+        
+        if layout:
+            try:
+                from src.model.layers.graph import get_cached_graph
+                graph = get_cached_graph(layout=layout, strategy=strategy)
+                A_sum = torch.tensor(graph.A, dtype=torch.float32).sum(dim=0)
+                A_sum = A_sum / (A_sum.sum(dim=-1, keepdim=True) + 1e-6)
+                
+                if A_sum.shape == self.spatial_weight.shape:
+                    self.spatial_weight.data.copy_(A_sum)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Graph '{layout}' initialization failed: {e}")
+            
+        self.norm1 = nn.LayerNorm(in_dim)
+        self.spatial_drop = nn.Dropout(dropout)
+        
+        # 2. Channel Mixing (C -> C_out)
+        self.channel_mix = nn.Sequential(
+            nn.LayerNorm(in_dim),
+            nn.Linear(in_dim, out_dim),
+            nn.GELU(),
+            nn.Dropout(dropout)
+        )
+        
+        # Residual connection if dims match
+        self.residual = nn.Identity() if in_dim == out_dim else nn.Linear(in_dim, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, V, C)
+        res = self.residual(x)
+        
+        # 1. Spatial Mix: (B, T, V, C) x (V, V) -> (B, T, V, C)
+        # Using einsum eliminates all .transpose() memory copies over 8 million elements!
+        x_s = self.norm1(x)
+        x_s = torch.einsum('btvc, wv -> btwc', x_s, self.spatial_weight)
+        x_s = x_s + self.spatial_bias.view(1, 1, -1, 1)
+        x_s = self.spatial_drop(x_s)
+        x = x + x_s # short residual
+        
+        # 2. Channel Mix
+        x = res + self.channel_mix(x)
+        
+        return x
+
+@register("layers", "TemporalPoolBlock")
+class TemporalPoolBlock(nn.Module):
+    """
+    Applies 1D pooling over the temporal (T) dimension to compress sequence length.
+    Supports either 'max' or 'avg' pooling on inputs of shape (B, T, V, C) or (B, T, C).
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.stride = config.get("stride", 2)
+        self.pool_type = config.get("pool_type", "max")
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.stride <= 1:
+            return x
+            
+        if x.dim() == 4:
+            # x: (B, T, V, C) -> (B, C, V, T)
+            x_p = x.permute(0, 3, 2, 1)
+            if self.pool_type == "max":
+                x_p = F.max_pool2d(x_p, kernel_size=(1, self.stride), stride=(1, self.stride))
+            else:
+                x_p = F.avg_pool2d(x_p, kernel_size=(1, self.stride), stride=(1, self.stride))
+            # x_p: (B, C, V, T') -> (B, T', V, C)
+            return x_p.permute(0, 3, 2, 1)
+            
+        elif x.dim() == 3:
+            # x: (B, T, C) -> (B, C, T)
+            x_p = x.permute(0, 2, 1)
+            if self.pool_type == "max":
+                x_p = F.max_pool1d(x_p, kernel_size=self.stride, stride=self.stride)
+            else:
+                x_p = F.avg_pool1d(x_p, kernel_size=self.stride, stride=self.stride)
+            return x_p.permute(0, 2, 1)
+        else:
+            raise ValueError(f"TemporalPoolBlock expects 3D or 4D input, got {x.dim()}D")
+
+@register("layers", "BodyPartPoolBlock")
+class BodyPartPoolBlock(nn.Module):
+    """
+    Pools 86 nodes into 4 super nodes: Left Arm, Right Arm, Face, Torso.
+    Input: (B, T, 86, C)
+    Output: (B, T, 4, C)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        # mediapipe86 breakdown:
+        left_arm = [0, 2, 4] + list(range(44, 65))
+        right_arm = [1, 3, 5] + list(range(65, 86))
+        face = list(range(8, 44))
+        torso = [6, 7] # hips
+        
+        self.register_buffer("left_arm", torch.tensor(left_arm, dtype=torch.long))
+        self.register_buffer("right_arm", torch.tensor(right_arm, dtype=torch.long))
+        self.register_buffer("face", torch.tensor(face, dtype=torch.long))
+        self.register_buffer("torso", torch.tensor(torso, dtype=torch.long))
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, V, C)
+        n0 = torch.mean(x[:, :, self.left_arm, :], dim=2, keepdim=True)
+        n1 = torch.mean(x[:, :, self.right_arm, :], dim=2, keepdim=True)
+        n2 = torch.mean(x[:, :, self.face, :], dim=2, keepdim=True)
+        n3 = torch.mean(x[:, :, self.torso, :], dim=2, keepdim=True)
+        
+        return torch.cat([n0, n1, n2, n3], dim=2) # (B, T, 4, C)
+
+
+@register("layers", "SelectNodesBlock")
+class SelectNodesBlock(nn.Module):
+    """
+    Slices the topological graph strictly along specific node indices.
+    Input: (B, T, V, C)
+    Output: (B, T, V_subset, C)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        indices = config["indices"]
+        self.register_buffer("indices", torch.tensor(indices, dtype=torch.long))
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, V, C)
+        return x[:, :, self.indices, :]
+
+@register("layers", "ParallelStreamsBlock")
+class ParallelStreamsBlock(nn.Module):
+    """
+    Routes a tensor through multiple independent Sequential sub-networks simultaneously.
+    Returns a Tuple of Tensors to be caught by a downstream ConcatBlock.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.streams_config = config.get("streams", [])
+        self.streams = nn.ModuleList()
+        self.stream_names = []
+        
+        # Lazy import to avoid circular dependency with registry
+        from src.model.builder import ModelBuilder
+        builder = ModelBuilder()
+        
+        for stream_conf in self.streams_config:
+            self.stream_names.append(stream_conf["name"])
+            # Initialize with the correct input dimension from the preceding block
+            in_d = config.get("in_dim", 28)
+            sub_model = builder.build_model({"layers": stream_conf["layers"]}, (1, 64, 86, in_d))
+            self.streams.append(sub_model)
+            
+    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, ...]:
+        return tuple(stream(x) for stream in self.streams)
+
+@register("layers", "ConcatBlock")
+class ConcatBlock(nn.Module):
+    """
+    Catches a Tuple of Tensors produced by ParallelStreamsBlock and joins them.
+    Input: Tuple[Tensor]
+    Output: Tensor
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.dim = config.get("dim", -1)
+        
+    def forward(self, x: Tuple[torch.Tensor, ...]) -> torch.Tensor:
+        return torch.cat(x, dim=self.dim)

@@ -101,7 +101,52 @@ def _extract_keypoints_native(parquet_path: str) -> np.ndarray:
         confidence_out=confidence, has_visibility=False
     )
 
-    return _compute_motion_features(coords, confidence)
+    features = _compute_motion_features(coords, confidence)
+    return _trim_resting_frames(features)
+
+
+def _trim_resting_frames(kp: np.ndarray, initial_threshold: float = 0.001, window: int = 5, pad: int = 5) -> np.ndarray:
+    """
+    Trims start and end frames where both wrists have very low velocity / are resting.
+    Inputs:
+        kp: (T, 86, 7) array where channels 3,4,5 are vx, vy, vz
+    Outputs:
+        (T_cropped, 86, 7) array
+    """
+    T = kp.shape[0]
+    if T <= window * 2 + pad * 2:
+        return kp  # Too short to safely trim
+        
+    # Wrist indices in 86-node layout: 4 (Left), 5 (Right)
+    # Velocity channels: 3 (vx), 4 (vy), 5 (vz)
+    
+    # 1. Get raw velocity magnitude for both wrists: sqrt(vx^2 + vy^2 + vz^2)
+    v_mag = np.linalg.norm(kp[:, [4, 5], 3:6], axis=-1)  # (T, 2)
+    
+    # 2. Maximum motion of either wrist in this frame
+    wrist_motion = v_mag.max(axis=1)  # (T,)
+    
+    # 3. Smooth the motion using moving average to avoid dropping micro-pauses
+    kernel = np.ones(window) / window
+    smoothed_motion = np.convolve(wrist_motion, kernel, mode='same')
+    
+    # 4. Find active frames based on motion and confidence
+    active_mask = smoothed_motion > initial_threshold
+    
+    # Only consider frames active if at least one wrist is visible
+    conf = kp[:, [4, 5], 6].max(axis=1)  # (T,)
+    active_mask = active_mask & (conf > 0.1)
+    
+    active_indices = np.where(active_mask)[0]
+    
+    if len(active_indices) == 0:
+        return kp  # No active frames found, return original
+        
+    # 5. Determine start and end, adding context padding
+    first_idx = max(0, active_indices[0] - pad)
+    last_idx = min(T, active_indices[-1] + pad + 1)
+    
+    return kp[first_idx:last_idx]
 
 
 def _compute_motion_features(coords: np.ndarray, confidence: np.ndarray) -> np.ndarray:

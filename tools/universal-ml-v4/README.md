@@ -43,8 +43,20 @@ Then open http://localhost:6006 in your browser.
 > Each training run creates a unique folder: `experiments/YYYY-MM-DD/name_vNNN/`
 
 ### 4. Run Benchmarks
-```bash
+```powershell
 python scripts/benchmarks/cpu_throughput.py
+```
+
+### 5. Repository Analysis & Documentation
+```powershell
+# Auto-generate Markdown documentation for all active Neural Blocks based on internal PyTorch @register dictionary
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/dump_registry.py
+
+# Cross-Model Error Diagnostics: Identify Top-1 identical ASL failures across experimental models
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/diagnose_errors.py
+
+# Auto-extract Semantic Overlaps (Synonyms) via high confidence Softmax collision mapping
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/find_synonyms.py
 ```
 
 ## Project Structure

@@ -194,13 +194,15 @@ def main():
             tokenizer=tokenizer, 
             normalizer=normalizer,
             task_mode=task_mode,
-            augmentations=augmentations
+            augmentations=augmentations,
+            use_synonym_map=getattr(config.data, "use_synonym_map", False)
         )
         val_adapter = RuntimeDataAdapter(
             tokenizer=tokenizer, 
             normalizer=normalizer,
             task_mode=task_mode,
-            augmentations=None
+            augmentations=None,
+            use_synonym_map=getattr(config.data, "use_synonym_map", False)
         )
         
         # Loader config with performance settings
@@ -221,10 +223,11 @@ def main():
             "sampler": sampler_type,
             "max_vram_tokens": max_vram_tokens,
             "drop_last": getattr(train_conf, "drop_last", False),
+            "feature_engineering": [], # MOVED TO GPU
         }
         train_loader_block = loader_block_cls(
             train_source, train_adapter,
-            {**loader_config, "shuffle": True}
+            {**loader_config, "shuffle": True, "augmentations": []} # MOVED TO GPU
         )
         
         # Build Val Loader (no bucket sampling needed for val — sequential)
@@ -234,20 +237,30 @@ def main():
         })
         val_loader_block = loader_block_cls(
             val_source, val_adapter,
-            {**loader_config, "shuffle": False, "sampler": "default"}
+            {**loader_config, "shuffle": False, "sampler": "default", "augmentations": []}
         )
         
     except Exception as e:
         logger.error(f"Failed to build data pipeline: {e}")
         return
 
-    # 7. Instantiate Runner
+    # 7. Instantiate pre-processors and Runner
     try:
+        # Build feature engineering blocks
+        feature_configs = getattr(config.data, "feature_engineering", [])
+        feature_eng_blocks = []
+        if feature_configs:
+            import src.model.layers.blocks
+            from src.core.registry import Registry
+            for conf in feature_configs:
+                block_cls = Registry.get("layers", conf["type"])
+                feature_eng_blocks.append(block_cls(conf))
+                
         config_dict = config.model_dump()
         runner = DeepLearningRunner(config_dict)
         
-        # Move augmentations to GPU for batched processing
-        runner.set_augmentations(augmentations)
+        # Pass them to runner to execute on GPU
+        runner.setup_preprocessors(augmentations, feature_eng_blocks)
         
         # Resume if requested
         if resume_path:

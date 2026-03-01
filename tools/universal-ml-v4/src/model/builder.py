@@ -52,11 +52,15 @@ class ModelBuilder:
             
             # Dry run
             layer_instance.eval()
-            prev_shape = current_input.shape
+            
+            def get_shape(x):
+                return x.shape if torch.is_tensor(x) else tuple(getattr(t, "shape", "?") for t in x)
+            
+            prev_shape = get_shape(current_input)
             current_input = layer_instance(current_input)
             
             model_layers.append(layer_instance)
-            logger.info(f"Layer {i} ({layer_type}): {prev_shape} -> {current_input.shape}")
+            logger.info(f"Layer {i} ({layer_type}): {prev_shape} -> {get_shape(current_input)}")
 
         model = nn.Sequential(*model_layers)
         

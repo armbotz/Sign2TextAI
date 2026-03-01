@@ -23,6 +23,7 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         text_augmentations: Optional[Any] = None,
         config: Optional[Dict[str, Any]] = None,
         task_mode: str = None,
+        use_synonym_map: bool = False,
     ):
         """
         Inject dependencies and augmentation modules.
@@ -35,6 +36,32 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         self.augmentations = nn.ModuleList(augmentations) if augmentations else nn.ModuleList()
         self.text_augmentations = text_augmentations
         self.task_mode = task_mode or "classification"
+        self.use_synonym_map = use_synonym_map
+        self.synonym_id_map = {}
+        
+        if self.use_synonym_map:
+            try:
+                import json
+                from pathlib import Path
+                # Hardcoded resolution directory based on structural extraction default 
+                vocab_path = Path("data/training_ready/asl_citizen_arrow/gloss_vocab.json")
+                synonym_path = Path("src/data/synonyms.json")
+                
+                if vocab_path.exists() and synonym_path.exists():
+                    with open(vocab_path, "r", encoding="utf-8") as f:
+                        vocab = json.load(f) # {str: int} representing Label -> ID
+                    with open(synonym_path, "r", encoding="utf-8") as f:
+                        syn_map = json.load(f) # {str(Target): str(Base)}
+                        
+                    for target_str, base_str in syn_map.items():
+                        if target_str in vocab and base_str in vocab:
+                            target_id = vocab[target_str]
+                            base_id = vocab[base_str]
+                            self.synonym_id_map[target_id] = base_id
+                            
+                    print(f"[RuntimeDataAdapter] Loaded {len(self.synonym_id_map)} synonym overrides.")
+            except Exception as e:
+                print(f"[RuntimeDataAdapter] Failed to load synonyms map: {e}")
 
     def get_item(self, row: Dict[str, Any]) -> Dict[str, torch.Tensor]:
         """
@@ -73,6 +100,10 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         # 4. Extract class_id for classification (from metadata)
         metadata = row.get("metadata", {})
         class_id = metadata.get("class_id", -1)
+        
+        # 4.5. Apply Synonym Remapping interception
+        if self.use_synonym_map and class_id in self.synonym_id_map:
+            class_id = self.synonym_id_map[class_id]
 
         return {
             "keypoints": kp,
