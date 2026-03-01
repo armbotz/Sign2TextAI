@@ -57,6 +57,17 @@ $env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/diagnose_errors.
 
 # Auto-extract Semantic Overlaps (Synonyms) via high confidence Softmax collision mapping
 $env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/find_synonyms.py
+
+### 6. Phase 15: Sequence Translation Continuous Pre-Training Setup
+```powershell
+# Build the unified vocabulary combining ASL Citizen + novel How2Sign continuous glosses
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/build_union_vocab.py
+
+# Perform PyTorch Weight Surgery: Transplant 80% V12 accuracy parameters into expanded continuous arrays
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/testing_builds/graft_v12_weights.py
+
+# Mathematically prove the checkpoint graft was valid via `--eval_only` testing isolated accuracy
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_signnet_v12_grafted.yaml --resume experiments/[YYYY-MM-DD]/asl_signnet_v12_v002/checkpoints/v12_union_vocab_init.ckpt --eval_only
 ```
 
 ## Project Structure

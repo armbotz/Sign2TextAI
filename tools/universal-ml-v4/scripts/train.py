@@ -77,6 +77,7 @@ def _parse_args():
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--device", type=str, default="cuda", help="Target device (cuda/cpu)")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint (.ckpt) to resume from")
+    parser.add_argument("--eval_only", action="store_true", help="Run validation only and exit")
     
     args, overrides = parser.parse_known_args()
     return args, overrides
@@ -265,6 +266,14 @@ def main():
         # Resume if requested
         if resume_path:
             runner.load_checkpoint(resume_path)
+            
+        if getattr(args, "eval_only", False):
+            logger.info("Initializing eval-only pass (skipping training)...")
+            runner.train_loader = train_loader_block.loader
+            runner.val_loader = val_loader_block.loader
+            metrics = runner.validate()
+            logger.info(f"Evaluation Results: {metrics}")
+            return
             
         # 8. Run (Blocker 3)
         runner.run(
