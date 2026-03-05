@@ -34,7 +34,11 @@ data:
       mask_prob: 0.05
     - type: "TemporalScalingAugmentation"
       scale_range: [0.8, 1.2]
-    # To be added: AdvancedMaskingAugmentation
+    - type: "AdvancedMaskingAugmentation"
+      temporal_mask_prob: 0.2
+      temporal_max_ratio: 0.2
+      temporal_num_chunks: 2
+      spatial_mask_prob: 0.2
 
   feature_engineering:
     - type: "KinematicsBlock"
