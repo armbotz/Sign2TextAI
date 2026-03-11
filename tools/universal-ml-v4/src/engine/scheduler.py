@@ -1,46 +1,54 @@
+import math
 import torch
-from torch.optim.lr_scheduler import LRScheduler, CosineAnnealingLR, MultiStepLR, ReduceLROnPlateau
+from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
 from typing import Dict, Any, Tuple, Optional, Union
 
-class WarmupScheduler(LRScheduler):
+class WarmupDecayScheduler(LRScheduler):
     """
-    Linearly increases learning rate for warmup_steps.
+    Linearly warms up for warmup_steps.
+    Then decays (linear or cosine) to min_lr over (decay_steps).
+    If training continues past the total steps, LR stays safely at min_lr (no bouncing).
     """
-    def __init__(self, optimizer, warmup_steps: int, base_scheduler: LRScheduler):
+    def __init__(self, optimizer, warmup_steps: int, decay_steps: int, decay_type: str = "cosine", min_lr: float = 1e-6):
         self.warmup_steps = warmup_steps
-        self.base_scheduler = base_scheduler
+        self.decay_steps = decay_steps
+        self.decay_type = decay_type
+        self.min_lr = min_lr
         super().__init__(optimizer)
 
     def get_lr(self):
-        if self.last_epoch < self.warmup_steps:
-            return [base_lr * (self.last_epoch + 1) / self.warmup_steps for base_lr in self.base_lrs]
-        return self.base_scheduler.get_lr()
-
-    def step(self, epoch=None):
-        if self.last_epoch < self.warmup_steps:
-            super().step(epoch)
-        else:
-            self.base_scheduler.step(epoch)
-            self._last_lr = self.base_scheduler.get_last_lr()
+        step = self.last_epoch
+        
+        # Phase 1: Linear Warmup
+        if step < self.warmup_steps:
+            return [base_lr * (step + 1) / max(1, self.warmup_steps) for base_lr in self.base_lrs]
+        
+        # Phase 2: Decaying
+        decay_step = step - self.warmup_steps
+        progress = min(1.0, decay_step / max(1, self.decay_steps))
+        
+        lrs = []
+        for base_lr in self.base_lrs:
+            if self.decay_type == "cosine":
+                # Cosine annealing from base_lr to min_lr
+                lr = self.min_lr + 0.5 * (base_lr - self.min_lr) * (1 + math.cos(math.pi * progress))
+            else: # "linear"
+                lr = base_lr - (base_lr - self.min_lr) * progress
+            lrs.append(max(self.min_lr, lr))
+        return lrs
 
 def get_scheduler(
     optimizer: torch.optim.Optimizer, 
     config: Dict[str, Any], 
-    total_steps: int = None
+    total_steps: int = None,
+    steps_per_epoch: int = 1
 ) -> Tuple[Optional[Union[LRScheduler, ReduceLROnPlateau]], bool]:
     """
     Instantiate scheduler from config.
-    
-    Returns:
-        (scheduler, steps_on_epoch): 
-            - scheduler: the LR scheduler instance
-            - steps_on_epoch: if True, call scheduler.step(metric) once per epoch
-                              if False, call scheduler.step() every batch
     """
-    s_type = config.get("type", "cosine")
+    s_type = config.get("type", "cosine_decay")
     
     if s_type == "plateau":
-        # ReduceLROnPlateau — steps per-epoch with val_loss
         scheduler = ReduceLROnPlateau(
             optimizer,
             mode="min",
@@ -50,16 +58,25 @@ def get_scheduler(
         )
         return scheduler, True  # epoch-level stepping with metric
     
-    if s_type == "cosine":
-        t_max = total_steps if total_steps is not None else config.get("epochs", 10)
-        base_scheduler = CosineAnnealingLR(optimizer, T_max=t_max)
-    elif s_type == "multistep":
-        base_scheduler = MultiStepLR(optimizer, milestones=config.get("milestones", [5, 8]))
+    # Extract structural epochs (default 0 warmup, 100 decay)
+    warmup_epochs = config.get("warmup_epochs", 0)
+    # Parse legacy warmup_steps as epochs to fix the prior bug
+    if "warmup_steps" in config and warmup_epochs == 0:
+        warmup_epochs = config["warmup_steps"]
+        
+    warmup_steps = warmup_epochs * steps_per_epoch
+    
+    # Calculate exactly how many steps the decay phase should last
+    decay_epochs = config.get("decay_epochs", config.get("epochs", 100)) - warmup_epochs
+    decay_steps = decay_epochs * steps_per_epoch
+    
+    min_lr = config.get("min_lr", 1e-6)
+    
+    if s_type in ["cosine", "cosine_decay"]:
+        scheduler = WarmupDecayScheduler(optimizer, warmup_steps, decay_steps, "cosine", min_lr)
+    elif s_type in ["linear", "linear_decay"]:
+        scheduler = WarmupDecayScheduler(optimizer, warmup_steps, decay_steps, "linear", min_lr)
     else:
         return None, False
         
-    warmup_steps = config.get("warmup_steps", 0)
-    if warmup_steps > 0:
-        return WarmupScheduler(optimizer, warmup_steps, base_scheduler), False
-        
-    return base_scheduler, False
+    return scheduler, False

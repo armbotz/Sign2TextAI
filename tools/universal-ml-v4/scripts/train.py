@@ -1,8 +1,10 @@
+import os
+import sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import argparse
 import random
 import numpy as np
 import torch
-import os
 import glob
 import logging
 from datetime import datetime
@@ -197,13 +199,69 @@ def run_orchestration_preflight(config):
                         metric.model_config["extra"] = "allow" # In case it was strict
                         setattr(metric, "blank_index", vocab_dict["<blank>"])
                         
-        # 1.5. Dynamic Architecture Shape Injection
-        if getattr(config, "model", None) and hasattr(config.model, "layers") and config.model.layers:
-            last_layer = config.model.layers[-1]
-            if last_layer.get("type", "") == "LinearBlock" and "out_dim" in last_layer:
-                vocab_size = max(vocab_dict.values()) + 1 if vocab_dict else 0
-                last_layer["out_dim"] = vocab_size
-                logger.info(f"Injected dynamic sequence out_dim: {vocab_size} classes")
+    # 1.5. Dynamic Architecture Shape Injection
+    if getattr(config, "model", None) and hasattr(config.model, "layers") and config.model.layers:
+        last_layer = config.model.layers[-1]
+        
+        task_mode = getattr(config.data, "task_mode", "classification") if getattr(config, "data", None) else "classification"
+        is_seq2seq = task_mode == "seq2seq"
+        
+        # Seq2Seq out_dim injection
+        if is_seq2seq and last_layer.get("type", "") == "LinearBlock" and "out_dim" in last_layer:
+            vocab_size = max(vocab_dict.values()) + 1 if vocab_dict else 0
+            last_layer["out_dim"] = vocab_size
+            logger.info(f"Injected dynamic sequence out_dim: {vocab_size} classes")
+
+        # Inject dynamic in_dim based on feature engineering slicing
+        feature_configs = getattr(config.data, "feature_engineering", []) if getattr(config, "data", None) else []
+        arrow_dir = getattr(config.data, "arrow_output_dir", "data/training_ready/asl_citizen_arrow") if getattr(config, "data", None) else "data/training_ready/asl_citizen_arrow"
+        
+        try:
+            from pathlib import Path
+            import json
+            meta_path = Path(arrow_dir) / "features_metadata.json"
+            if meta_path.exists():
+                with open(meta_path, 'r', encoding='utf-8') as f:
+                    meta = json.load(f)
+                layout = meta.get("channel_layout", {})
+                indices = []
+                if "base" in layout:
+                    start, end = layout["base"]
+                    indices.extend(list(range(start, end)))
+                    
+                dynamic_added_channels = 0
+                for blk in feature_configs:
+                    btype = blk.get("type", "")
+                    if btype in layout:
+                        start, end = layout[btype]
+                        indices.extend(list(range(start, end)))
+                    elif blk.get("is_dynamic", False) or btype in ["HandAnglesBlock", "PinchDistancesBlock", "EnergyFeatureBlock"]:
+                        dynamic_added_channels += blk.get("added_channels", 0)
+                        
+                in_dim = len(set(indices)) + dynamic_added_channels
+                logger.info(f"Dynamic Feature Slicing: Active Input Dimension = {in_dim}")
+                
+                if getattr(config.data, "input_shape", None) and isinstance(config.data.input_shape, list):
+                    config.data.input_shape[-1] = in_dim
+                    
+                def inject_in_dim(layers, expected_old_dim):
+                    for layer in layers:
+                        # layer is a dictionary as per Pydantic ModelConfig Schema List[Dict[str, Any]]
+                        layer_type = layer.get("type", "")
+                        if layer_type in ["FeatureNormalizationBlock", "LinearBlock"]:
+                            current_in_dim = layer.get("in_dim", None)
+                            if current_in_dim == expected_old_dim:
+                                layer["in_dim"] = in_dim
+                        elif layer_type == "ParallelStreamsBlock":
+                            layer["in_dim"] = in_dim
+                            streams = layer.get("streams", [])
+                            for stream in streams:
+                                stream_layers = stream.get("layers", [])
+                                inject_in_dim(stream_layers, expected_old_dim)
+
+                inject_in_dim(config.model.layers, meta.get("total_channels", 28))
+        except Exception as e:
+            logger.warning(f"Failed to calculate dynamic in_dim: {e}")
 
     # 2. Automated Weight Grafting
     graft_source = getattr(orbit, "graft_source", None) if orbit and not isinstance(orbit, dict) else (orbit.get("graft_source") if orbit else None)
@@ -357,14 +415,16 @@ def main():
             normalizer=normalizer,
             task_mode=task_mode,
             augmentations=augmentations,
-            use_synonym_map=getattr(config.data, "use_synonym_map", False)
+            use_synonym_map=getattr(config.data, "use_synonym_map", False),
+            config=config.data.model_dump() if hasattr(config.data, "model_dump") else dict(config.data)
         )
         val_adapter = RuntimeDataAdapter(
             tokenizer=tokenizer, 
             normalizer=normalizer,
             task_mode=task_mode,
             augmentations=None,
-            use_synonym_map=getattr(config.data, "use_synonym_map", False)
+            use_synonym_map=getattr(config.data, "use_synonym_map", False),
+            config=config.data.model_dump() if hasattr(config.data, "model_dump") else dict(config.data)
         )
         
         # Loader config with performance settings

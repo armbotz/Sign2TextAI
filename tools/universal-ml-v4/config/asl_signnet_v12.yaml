@@ -37,22 +37,31 @@ data:
   # Advanced Feature Engineering (Runs Asynchronously on CPU Workers)
   feature_engineering:
     - type: "KinematicsBlock"             # +6 channels (accel/jerk)
-    - type: "RelativeCoordinatesBlock"    # +3 channels (localized hands/face)
-      mappings:
-        - anchor: 4   # Left Wrist -> Left Hand
-          targets: [44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
-        - anchor: 5   # Right Wrist -> Right Hand
-          targets: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
-        - anchor: 40  # Chin -> Face
-          targets: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]
-    - type: "InteractionFeatureBlock"     # +9 channels (global distance vectors)
-      interactions:
-        - source: 4   # Left Wrist to Right Wrist
-          target: 5
-        - source: 4   # Left Wrist to Chin
-          target: 40
-        - source: 5   # Right Wrist to Chin
-          target: 40
+    - type: "HandAnglesBlock"             # +18 channels (knuckle geometry + palm normal)
+      is_dynamic: true
+      added_channels: 18
+    - type: "PinchDistancesBlock"         # +8 channels (thumb-to-finger topology)
+      is_dynamic: true
+      added_channels: 8
+    - type: "EnergyFeatureBlock"          # +2 channels (global magnitude + symmetry phase delta)
+      is_dynamic: true
+      added_channels: 2
+    # - type: "RelativeCoordinatesBlock"    # +3 channels (localized hands/face)
+    #   mappings:
+    #     - anchor: 4   # Left Wrist -> Left Hand
+    #       targets: [44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+    #     - anchor: 5   # Right Wrist -> Right Hand
+    #       targets: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
+    #     - anchor: 40  # Chin -> Face
+    #       targets: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]
+    # - type: "InteractionFeatureBlock"     # +9 channels (global distance vectors)
+    #   interactions:
+    #     - source: 4   # Left Wrist to Right Wrist
+    #       target: 5
+    #     - source: 4   # Left Wrist to Chin
+    #       target: 40
+    #     - source: 5   # Right Wrist to Chin
+    #       target: 40
     - type: "BoneFeatureBlock"            # +3 channels (bone vectors)
       graph_layout: "mediapipe86"
       graph_strategy: "spatial"
@@ -178,7 +187,7 @@ model:
       in_dim: 256
       num_heads: 4
       dropout: 0.2
-      cnn_kernel_size: 15
+      cnn_kernel_size: 11
 
     # Temporal compression (T -> T/2)
     - type: "TemporalPoolBlock"
@@ -194,7 +203,7 @@ model:
       in_dim: 256
       num_heads: 4
       dropout: 0.2
-      cnn_kernel_size: 7
+      cnn_kernel_size: 5
 
     # 5. Classification Head
     - type: "TemporalAttentionPool"

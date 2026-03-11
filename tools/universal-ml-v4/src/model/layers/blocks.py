@@ -254,6 +254,102 @@ class FeatureNormalizationBlock(nn.Module):
         return self.bn(x)
 
 
+@register("layers", "HandAnglesBlock")
+class HandAnglesBlock(nn.Module):
+    """
+    Computes interior knuckle angles via Dot Product / Magnitude, and Palm Normal Vectors via Cross Product.
+    Extracts 15 interior angles and 3 normal coordinates per hand.
+    Added Channels: 18 (assigned locally to hand nodes, 0 otherwise)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.left_base = 44
+        self.right_base = 65
+    
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, V, C = x.shape
+        pos = x[..., :3]
+        
+        def compute_hand_features(base_idx):
+            # Normal Vector
+            v1 = pos[:, :, base_idx + 5] - pos[:, :, base_idx]
+            v2 = pos[:, :, base_idx + 17] - pos[:, :, base_idx]
+            normal = torch.cross(F.normalize(v1, dim=-1, eps=1e-6), F.normalize(v2, dim=-1, eps=1e-6), dim=-1)
+            
+            # Interior Angles
+            chains = [[0,1,2,3,4], [0,5,6,7,8], [0,9,10,11,12], [0,13,14,15,16], [0,17,18,19,20]]
+            angles = []
+            for chain in chains:
+                for j in range(len(chain) - 2):
+                    A = pos[:, :, base_idx + chain[j]]
+                    B_node = pos[:, :, base_idx + chain[j+1]]
+                    C_node = pos[:, :, base_idx + chain[j+2]]
+                    vec1 = F.normalize(A - B_node, dim=-1, eps=1e-6)
+                    vec2 = F.normalize(C_node - B_node, dim=-1, eps=1e-6)
+                    cosine = torch.sum(vec1 * vec2, dim=-1).clamp(-1.0 + 1e-6, 1.0 - 1e-6)
+                    angles.append(torch.acos(cosine).unsqueeze(-1))
+                    
+            return torch.cat([normal] + angles, dim=-1)
+            
+        out_feats = torch.zeros((B, T, V, 18), device=x.device, dtype=x.dtype)
+        # Assign to hand nodes explicitly
+        out_feats[:, :, self.left_base:self.left_base+21] = compute_hand_features(self.left_base).unsqueeze(2)
+        out_feats[:, :, self.right_base:self.right_base+21] = compute_hand_features(self.right_base).unsqueeze(2)
+        
+        return torch.cat([x, out_feats], dim=-1)
+
+@register("layers", "PinchDistancesBlock")
+class PinchDistancesBlock(nn.Module):
+    """
+    Computes Euclidean distances between the thumb tip and the other 4 fingertips.
+    Broadcasts the scalar topologies to the entire graph so body nodes know micro-finger states.
+    Added Channels: 8
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.left_thumb = 48
+        self.left_tips = [52, 56, 60, 64]
+        self.right_thumb = 69
+        self.right_tips = [73, 77, 81, 85]
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, V, C = x.shape
+        pos = x[..., :3]
+        
+        pinches = []
+        for tip in self.left_tips:
+            pinches.append(torch.norm(pos[:, :, self.left_thumb] - pos[:, :, tip], dim=-1, keepdim=True))
+        for tip in self.right_tips:
+            pinches.append(torch.norm(pos[:, :, self.right_thumb] - pos[:, :, tip], dim=-1, keepdim=True))
+            
+        pinch_tensor = torch.cat(pinches, dim=-1).unsqueeze(2).expand(B, T, V, 8)
+        return torch.cat([x, pinch_tensor], dim=-1)
+
+@register("layers", "EnergyFeatureBlock")
+class EnergyFeatureBlock(nn.Module):
+    """
+    Computes absolute velocity magnitudes (Kinetic Energy) per node natively and 
+    extracts the Right/Left Wrist speed differential to capture Asymmetrical Dominance phase.
+    Added Channels: 2
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.left_wrist = 4
+        self.right_wrist = 5
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, V, C = x.shape
+        pos = x[..., :3]
+        
+        v_diff = torch.diff(pos, dim=1)
+        v = torch.cat([v_diff[:, :1, :, :], v_diff], dim=1)
+        energy = torch.norm(v, dim=-1, keepdim=True)
+        
+        phase_delta = (energy[:, :, self.right_wrist] - energy[:, :, self.left_wrist]).unsqueeze(2).expand(B, T, V, 1)
+        
+        return torch.cat([x, energy, phase_delta], dim=-1)
+
+
 @register("layers", "RelativeCoordinatesBlock")
 class RelativeCoordinatesBlock(nn.Module):
     """
@@ -560,8 +656,63 @@ class TransformerBlock(nn.Module):
         
         # 2. Feed Forward (pre-norm)
         x = x + self.ff(self.norm2(x))
-        
         return x
+
+@register("layers", "MSTCNBlock")
+class MSTCNBlock(nn.Module):
+    """
+    Multi-Scale Temporal Convolutional Network (MS-TCN).
+    Utilizes exponentially dilated 1D convolutions to capture a massive temporal 
+    receptive field in linear O(N) time. Completely replaces Transformers for speed.
+    Input: (B, T, C) -> Output: (B, T, C_out)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        self.out_dim = config.get("out_dim", in_dim)
+        dropout = config.get("dropout", 0.0)
+        dilations = config.get("dilations", [1, 2, 4, 8])
+        
+        self.branches = nn.ModuleList()
+        # Create parallel branches for each dilation scale
+        branch_dim = self.out_dim // len(dilations)
+        self.in_proj = nn.Conv1d(in_dim, self.out_dim, 1)
+        
+        for d in dilations:
+            self.branches.append(
+                nn.Sequential(
+                    # 1. Depthwise Convolutions (Fast C++ paths, constant channel count)
+                    nn.Conv1d(self.out_dim, self.out_dim, kernel_size=3, padding=d, dilation=d, groups=self.out_dim),
+                    # 2. Pointwise channel reduction block
+                    nn.Conv1d(self.out_dim, branch_dim, kernel_size=1),
+                    nn.BatchNorm1d(branch_dim),
+                    nn.ReLU(inplace=True),
+                    nn.Dropout(dropout)
+                )
+            )
+        
+        self.out_proj = nn.Conv1d(branch_dim * len(dilations), self.out_dim, 1)
+        self.residual = nn.Conv1d(in_dim, self.out_dim, 1) if in_dim != self.out_dim else nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, C = x.shape
+        x_t = x.permute(0, 2, 1) # (B, C, T) required for Conv1d
+        
+        proj = self.in_proj(x_t)
+        
+        branch_outs = []
+        for branch in self.branches:
+            branch_outs.append(branch(proj))
+            
+        # Concatenate multi-scale representations back together
+        concat_out = torch.cat(branch_outs, dim=1) 
+        out = self.out_proj(concat_out)
+        
+        res = self.residual(x_t)
+        out = F.relu(out + res)
+        
+        return out.permute(0, 2, 1).contiguous()
+
 
 @register("layers", "ConformerBlock")
 class ConformerBlock(nn.Module):
@@ -723,6 +874,58 @@ class GraphMixerBlock(nn.Module):
         x = res + self.channel_mix(x)
         
         return x
+        return x
+
+@register("layers", "CTRGCNBlock")
+class CTRGCNBlock(nn.Module):
+    """
+    Channel-Wise Topology Refinement Graph Convolution.
+    Learns a mathematically independent V_in -> V_out topology matrix PER feature channel.
+    This replaces rigid graph connectivity with hyper-dynamic routing that inherently solves sparse padding.
+    Input: (B, T, V, C) -> Output: (B, T, V, C_out)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        out_dim = config.get("out_dim", in_dim)
+        v_nodes = config.get("num_nodes", 86)
+        dropout = config.get("dropout", 0.0)
+        
+        # 1. Feature depth projection
+        self.conv = nn.Conv2d(in_dim, out_dim, 1)
+        
+        # 2. The core CTR-GCN innovation: independent topologies per channel
+        # Weights matrix shape: (out_channels, nodes, nodes)
+        self.topology_weights = nn.Parameter(torch.randn(out_dim, v_nodes, v_nodes) * 0.01)
+        self.bias = nn.Parameter(torch.zeros(out_dim, 1, 1))
+
+        self.bn = nn.BatchNorm2d(out_dim)
+        self.activation = nn.ReLU(inplace=True)
+        self.dropout = nn.Dropout(dropout)
+        
+        # Residual connection if channels change
+        self.residual = nn.Conv2d(in_dim, out_dim, 1) if in_dim != out_dim else nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, V, C = x.shape
+        x_perm = x.permute(0, 3, 1, 2) # (B, C, T, V)
+        
+        # Linear projection
+        proj = self.conv(x_perm) # (B, C_out, T, V)
+        
+        # Channel-specific topological routing via Einstein Summation
+        # b: batch, c: channel, t: time, v: node_in, w: node_out
+        out = torch.einsum('bctv,cvw->bctw', proj, self.topology_weights)
+        
+        out = out + self.bias
+        out = self.bn(out)
+        out = self.activation(out)
+        out = self.dropout(out)
+        
+        res = self.residual(x_perm)
+        out = out + res
+        
+        return out.permute(0, 2, 3, 1).contiguous()
 
 @register("layers", "TemporalPoolBlock")
 class TemporalPoolBlock(nn.Module):
@@ -845,3 +1048,26 @@ class ConcatBlock(nn.Module):
         
     def forward(self, x: Tuple[torch.Tensor, ...]) -> torch.Tensor:
         return torch.cat(x, dim=self.dim)
+
+@register("layers", "LateScoreFusionBlock")
+class LateScoreFusionBlock(nn.Module):
+    """
+    Accepts a tuple of independent logits from parallel streams and averages them.
+    (B, T, C) or (B, C) -> mean across streams.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        self.reduction = config.get("reduction", "mean")
+
+    def forward(self, stream_outputs: Tuple[torch.Tensor, ...]) -> torch.Tensor:
+        # stack outputs across a new dimension: (S, B, C) where S is number of streams
+        stacked = torch.stack(stream_outputs, dim=0)
+        
+        if self.reduction == "mean":
+            return torch.mean(stacked, dim=0)
+        elif self.reduction == "sum":
+            return torch.sum(stacked, dim=0)
+        elif self.reduction == "max":
+            return torch.max(stacked, dim=0)[0]
+        else:
+            raise ValueError(f"Unknown reduction type: {self.reduction}")

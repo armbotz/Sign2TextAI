@@ -55,6 +55,19 @@ class DeepLearningRunner:
         # Load optimizer state
         if 'optimizer_state_dict' in checkpoint:
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+            
+            # CRITICAL FIX: The loaded state_dict overwrites the current learning rates
+            # with the ones saved at the time of checkpointing (e.g. 0.001 from the peak).
+            # We must explicitly force the optimizer back to the YAML config's base_lr.
+            base_lr = self.config.get("training", {}).get("lr", 1e-3)
+            for param_group in self.optimizer.param_groups:
+                if param_group.get("name") == "body" and getattr(self, "freeze_epochs", 0) > self.current_epoch and getattr(self, "frozen_lr", None):
+                    param_group['lr'] = self.frozen_lr
+                    param_group['initial_lr'] = self.frozen_lr
+                else:
+                    param_group['lr'] = base_lr
+                    param_group['initial_lr'] = base_lr
+            logger.info(f"Forced restored optimizer learning rates to config base_lr: {base_lr}")
         
         # Restore progress
         self.current_epoch = checkpoint.get('epoch', 0) + 1  # Start from next epoch
@@ -129,20 +142,25 @@ class DeepLearningRunner:
                 else:
                     body_params.append(param)
             
-            self.optimizer = torch.optim.Adam([
+            opt_class = torch.optim.AdamW if train_conf.get("optimizer", "adam").lower() == "adamw" else torch.optim.Adam
+            
+            self.optimizer = opt_class([
                 {"params": body_params, "lr": base_lr, "name": "body"},
                 {"params": head_params, "lr": base_lr, "name": "head"}
             ], weight_decay=weight_decay, fused=use_fused)
             logger.info(f"Staged finetuning enabled ({self.freeze_epochs} epochs frozen)")
         else:
-            self.optimizer = torch.optim.Adam(
+            opt_class = torch.optim.AdamW if train_conf.get("optimizer", "adam").lower() == "adamw" else torch.optim.Adam
+            self.optimizer = opt_class(
                 self.model.parameters(), 
                 lr=base_lr,
                 weight_decay=weight_decay,
                 fused=use_fused
             )
         if use_fused:
-            logger.info("Using fused Adam optimizer")
+            logger.info(f"Using fused {opt_class.__name__} optimizer")
+        else:
+            logger.info(f"Using {opt_class.__name__} optimizer")
         
         # Scheduler will be initialized in run() after loader is available
         self.scheduler = None
@@ -186,7 +204,8 @@ class DeepLearningRunner:
         scheduler_result = get_scheduler(
             self.optimizer, 
             train_conf.get("scheduler", {}), 
-            total_steps=total_steps
+            total_steps=total_steps,
+            steps_per_epoch=steps_per_epoch
         )
         self.scheduler, self.scheduler_steps_on_epoch = scheduler_result
         logger.info(f"Scheduler initialized: {type(self.scheduler).__name__} "
@@ -343,9 +362,9 @@ class DeepLearningRunner:
                 accumulated_samples = 0
                 logical_steps += 1
                 
-                # Step per-batch scheduler on LOGICAL steps (cosine, multistep) — NOT plateau
-                if self.scheduler and not self.scheduler_steps_on_epoch:
-                    self.scheduler.step()
+            # Step per-batch scheduler on PHYSICAL steps for perfect epoch alignment
+            if self.scheduler and not self.scheduler_steps_on_epoch:
+                self.scheduler.step()
             
             t_compute_done = time.perf_counter()
             compute_time = t_compute_done - t_data_ready

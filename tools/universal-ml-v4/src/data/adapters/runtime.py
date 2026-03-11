@@ -63,6 +63,48 @@ class RuntimeDataAdapter(AbstractDataAdapter):
             except Exception as e:
                 print(f"[RuntimeDataAdapter] Failed to load synonyms map: {e}")
 
+        # Feature dimension slicing setup
+        self.slice_indices = None
+        feature_configs = self.config.get("feature_engineering", []) if self.config else []
+        if feature_configs:
+            try:
+                import json
+                from pathlib import Path
+                arrow_dir = self.config.get("data", {}).get("arrow_output_dir", "data/training_ready/asl_citizen_arrow")
+                metadata_path = Path(arrow_dir) / "features_metadata.json"
+                
+                if metadata_path.exists():
+                    with open(metadata_path, 'r', encoding='utf-8') as f:
+                        meta = json.load(f)
+                    
+                    layout = meta.get("channel_layout", {})
+                    if "base" in layout:
+                        start, end = layout["base"]
+                        indices = list(range(start, end))
+                    else:
+                        indices = []
+                        
+                    for blk in feature_configs:
+                        btype = blk.get("type")
+                        
+                        # Bypass metadata validation for dynamic on-the-fly computational blocks
+                        if blk.get("is_dynamic", False) or btype in ["HandAnglesBlock", "PinchDistancesBlock", "EnergyFeatureBlock"]:
+                            continue
+                            
+                        if btype not in layout:
+                            raise RuntimeError(f"Feature '{btype}' requires a dataset rebuild. Please set force_reprocess: true")
+                        start, end = layout[btype]
+                        indices.extend(list(range(start, end)))
+                        
+                    # If the requested features don't use all available channels, save the slice indices
+                    if len(indices) < meta.get("total_channels", 0):
+                        self.slice_indices = sorted(list(set(indices))) # Ensure sorted and unique
+                        print(f"[RuntimeDataAdapter] Active features sliced to {len(self.slice_indices)} channels from cached {meta.get('total_channels', 0)}")
+            except RuntimeError as re:
+                raise re
+            except Exception as e:
+                print(f"[RuntimeDataAdapter] Warning: Feature metadata parsing failed: {e}")
+
     def get_item(self, row: Dict[str, Any]) -> Dict[str, torch.Tensor]:
         """
         1. Extract text -> Tokenize (only in seq2seq mode).
@@ -113,6 +155,10 @@ class RuntimeDataAdapter(AbstractDataAdapter):
             kp = torch.tensor(kp, dtype=torch.float32)
         else:
             kp = kp.to(torch.float32)
+
+        # Apply dimension slicing from offline cache
+        if getattr(self, "slice_indices", None) is not None:
+            kp = kp[:, :, self.slice_indices]
 
         # Apply Normalization (centering + per-sample standardization)
         # Normalizer runs on CPU — cheap, deterministic, uses .clone() internally
