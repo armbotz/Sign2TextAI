@@ -31,14 +31,14 @@ class LinearBlock(nn.Module):
         """
         if x.dim() == 4:
             B, T, V, C = x.shape
-            x = x.view(B * T * V, C)
+            x = x.reshape(B * T * V, C)
             x = self.net(x)
-            return x.view(B, T, V, -1)
+            return x.reshape(B, T, V, -1)
         elif x.dim() == 3:
             B, T, D = x.shape
-            x = x.view(B * T, D)
+            x = x.reshape(B * T, D)
             x = self.net(x)
-            return x.view(B, T, -1)
+            return x.reshape(B, T, -1)
         return self.net(x)
 
 @register("layers", "FlattenSpatialBlock")
@@ -597,6 +597,46 @@ class SpatialFlattenBlock(nn.Module):
         B, T, V, C = x.shape
         return x.reshape(B, T, V * C)
 
+@register("layers", "ChannelAttentionBlock")
+class ChannelAttentionBlock(nn.Module):
+    """
+    Squeeze-and-Excitation (SE) style Channel Attention.
+    Because CTR-GCN extracts a mathematically independent topology matrix per 
+    channel, this module dynamically grades those topologies, assigning high 
+    weights to mathematically useful channels (e.g. index-to-thumb pinches) 
+    while suppressing irrelevant noise geometries.
+    Input/Output: (Batch, Time, Vertices, Channels) or (Batch, Time, Channels)
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        reduction = config.get("reduction", 4)
+        hidden = max(in_dim // reduction, 4)
+        
+        self.mlp = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, in_dim),
+            nn.Sigmoid()
+        )
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Squeeze: Global Average Pool everything except the Channel dimension
+        if x.dim() == 4:
+            # x: (B, T, V, C) -> Pool T and V -> (B, C)
+            pooled = x.mean(dim=(1, 2))
+            weights = self.mlp(pooled)
+            weights = weights.unsqueeze(1).unsqueeze(2) # (B, 1, 1, C)
+        elif x.dim() == 3:
+            # x: (B, T, C) -> Pool T -> (B, C)
+            pooled = x.mean(dim=1)
+            weights = self.mlp(pooled)
+            weights = weights.unsqueeze(1) # (B, 1, C)
+        else:
+            return x
+            
+        return x * weights
+
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model: int, max_len: int = 5000):
         super().__init__()
@@ -609,8 +649,16 @@ class PositionalEncoding(nn.Module):
         self.register_buffer('pe', pe)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, T, D)
-        return x + self.pe[:, :x.size(1)]
+        # x: (B, T, D) or (B, T, V, D)
+        # Sequence slicing happens on dimension 1
+        T = x.size(1)
+        pe_slice = self.pe[:, :T]
+        
+        if x.dim() == 4:
+            # Expand PE to match (B, T, V, D) by introducing V dimension
+            pe_slice = pe_slice.unsqueeze(2)
+            
+        return x + pe_slice
 
 import math
 
@@ -761,6 +809,15 @@ class ConformerBlock(nn.Module):
         self.norm3 = nn.LayerNorm(d_model)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        orig_shape = x.shape
+        is_4d = x.dim() == 4
+        
+        if is_4d:
+            B, T, V, C = x.shape
+            # Treat each node as its own independent sequence for temporal modeling
+            # (B, T, V, C) -> (B, V, T, C) -> (B*V, T, C)
+            x = x.transpose(1, 2).reshape(B * V, T, C)
+            
         # Pre-norm architecture
         
         # 1. Attention
@@ -769,14 +826,18 @@ class ConformerBlock(nn.Module):
         x = x + attn_out
         
         # 2. Conv
-        x_norm = self.norm2(x).transpose(1, 2) # (B, D, T)
-        conv_out = self.conv(x_norm).transpose(1, 2) # (B, T, D)
+        x_norm = self.norm2(x).transpose(1, 2) # (B*V, D, T)
+        conv_out = self.conv(x_norm).transpose(1, 2) # (B*V, T, D)
         x = x + conv_out
         
         # 3. Feed Forward
         ff_out = self.ff(self.norm3(x))
         x = x + ff_out
         
+        if is_4d:
+            # Rehydrate the exact original topology: (B*V, T, C) -> (B, V, T, C) -> (B, T, V, C)
+            x = x.reshape(B, V, T, -1).transpose(1, 2)
+            
         return x
 
 @register("layers", "PositionalEncoding")
