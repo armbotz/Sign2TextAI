@@ -96,7 +96,6 @@ function FocusFrame({ status, verticalOffset = 0 }: { status: RecordingStatus, v
 export default function CameraScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-
   const { addTranslation } = useTranslations();
 
   const [status, setStatus] = useState<RecordingStatus>('idle');
@@ -372,7 +371,6 @@ const styles = StyleSheet.create({
   cornerBL: { bottom: 0, left: 0, borderBottomWidth: 4, borderLeftWidth: 4, borderBottomLeftRadius: 12 },
   cornerBR: { bottom: 0, right: 0, borderBottomWidth: 4, borderRightWidth: 4, borderBottomRightRadius: 12 },
   signHere: { color: 'rgba(255,255,255,0.5)', fontSize: 12, fontWeight: '500' },
-
   translationBubble: { position: 'absolute', bottom: 160, left: 16, right: 16, backgroundColor: 'rgba(28, 28, 44, 0.7)', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', zIndex: 1100 },
   bubbleHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
   bubbleTitle: { color: '#9ca3af', fontSize: 10, fontWeight: 'bold', letterSpacing: 1 },
