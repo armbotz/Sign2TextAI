@@ -9,14 +9,7 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-<<<<<<< HEAD
       "supportsTablet": true
-=======
-      "supportsTablet": true,
-      "infoPlist": {
-        "NSCameraUsageDescription": "Sign2Text needs access to your camera to detect ASL gestures and provide translations."
-      }
->>>>>>> 232008dcfbcfd115e2bb89c72b4500223a986ad4
     },
     "android": {
       "adaptiveIcon": {
@@ -46,8 +39,6 @@
             "backgroundColor": "#000000"
           }
         }
-<<<<<<< HEAD
-=======
       ],
       [
         "expo-speech-recognition",
@@ -56,7 +47,6 @@
           "speechRecognitionPermission": "Allow $(PRODUCT_NAME) to use speech recognition.",
           "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
         }
->>>>>>> 232008dcfbcfd115e2bb89c72b4500223a986ad4
       ]
     ],
     "experiments": {
