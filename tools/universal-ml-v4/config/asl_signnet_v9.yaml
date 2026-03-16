@@ -1,0 +1,146 @@
+# ASL Citizen SignNet-v5 (v2 baseline + NCTV optimization only)
+# Identical to v2 except: PermuteBlocks + internal_format: nctv on STGCN layers.
+# This should reproduce v2's 0.749 accuracy with slightly faster training.
+
+name: "asl_signnet_v9"
+run_dir: "experiments/asl_signnet_v9"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8  # Limit PyTorch to 80% of GPU (leaves room for other apps)
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 28]  # 28 channels (7 raw + 21 feature engineered)
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"  # Options: false, "center_only", "full"
+  force_reprocess: false  # FINAL rebuild: binary blob format (set to false after)
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+  
+  # New: Runtime Augmentations
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+  
+  # Advanced Feature Engineering (Runs Asynchronously on CPU Workers)
+  feature_engineering:
+    - type: "KinematicsBlock"             # +6 channels (accel/jerk)
+    - type: "RelativeCoordinatesBlock"    # +3 channels (localized hands/face)
+      mappings:
+        - anchor: 4   # Left Wrist -> Left Hand
+          targets: [44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+        - anchor: 5   # Right Wrist -> Right Hand
+          targets: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
+        - anchor: 40  # Chin -> Face
+          targets: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]
+    - type: "InteractionFeatureBlock"     # +9 channels (global distance vectors)
+      interactions:
+        - source: 4   # Left Wrist to Right Wrist
+          target: 5
+        - source: 4   # Left Wrist to Chin
+          target: 40
+        - source: 5   # Right Wrist to Chin
+          target: 40
+    - type: "BoneFeatureBlock"            # +3 channels (bone vectors)
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+training:
+  lr: 0.0005  # Lowered a bit for stability with reg
+  weight_decay: 0.001 # New: Optimizer regularization
+  epochs: 300
+  batch_size: 256            # legacy fallback (= physical)
+  # gradient_clip_val: 1.0     # max gradient norm (stabilizes grad accumulation)
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 20000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.05
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    # type: "cosine"
+    # warmup_steps: 500
+    type: "plateau"
+    factor: 0.8       # Gentle 20% reduction (was 0.5 = too aggressive)
+    patience: 5       # Wait 5 epochs
+    min_lr: 0.00001   # Don't go below this
+
+model:
+  layers:
+
+    # 0. Per-Channel Feature Normalization (GPU)
+    - type: "FeatureNormalizationBlock"
+      in_dim: 28
+
+    # 1. Flatten Spatial Dimensions (B, T, V=86, C=28) -> (B, T, V*C=2408)
+    - type: "FlattenSpatialBlock"
+
+    # 2. Linear projection per frame: 2408 -> 256
+    - type: "LinearBlock"
+      in_dim: 2408
+      out_dim: 256
+      dropout: 0.3
+
+    # Temporal compression (T -> T/4)
+    - type: "TemporalPoolBlock"
+      stride: 4
+      pool_type: "max"
+
+    # 4. Positional Encoding
+    - type: "PositionalEncoding"
+      in_dim: 256
+    
+    # 4. Transformers (Temporal) - 4 layers
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+
+    # 5. Classification Head
+    - type: "TemporalAttentionPool"
+      in_dim: 256             # (B,T,C=256) -> (B,C=256)
+      
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3

@@ -27,6 +27,9 @@ data/**
 
 # asl-training
 *.ckpt
+*.pt
+checkpoints/
+experiments/
 runs
 tools/asl-training/data
 tools/universal-ml/data

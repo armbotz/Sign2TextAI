@@ -1,0 +1,49 @@
+project_name: universal-ml-v3
+run_name: null
+output_dir: experiments
+training:
+  batch_size: 32
+  lr: 0.001
+  epochs: 10
+  grad_clip_norm: 1.0
+  amp: true
+  accumulate_grad_steps: 1
+  seed: 42
+  debug: false
+  resume: false
+  num_workers: 4
+  prefetch_factor: 2
+data:
+  arrow_path: G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_train.arrow
+  stats_path: G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/stats.json
+  tokenizer_path: G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/tokenizer.json
+  pretrained_tokenizer_model: HuggingFaceTB/SmolLM2-135M-Instruct
+  use_weighted_sampler: false
+  augmentation:
+    enabled: true
+    rotate_deg: 5.0
+    scale_noise: 0.1
+    time_mask_prob: 0.1
+    joint_mask_prob: 0.05
+  adapter:
+    name: RuntimeAdapter
+    use_mmap: true
+    max_length: 256
+processor:
+  raw_path: G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen
+  keypoints_export_path: G:/PythonProjects/_for_classes/Sign2TextAI/data/processed/asl_citizen_keypoints
+  mediapipe_workers: 4
+  rerun_extraction: false
+  rerun_conversion: false
+  merge_splits:
+  - train
+  - test
+model:
+  name: SimpleModel
+  input_dim: auto
+  params: {}
+task:
+  name: SupervisedTask
+  loss: CrossEntropyLoss
+  metrics:
+  - Accuracy

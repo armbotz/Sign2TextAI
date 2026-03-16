@@ -1,0 +1,141 @@
+name: "asl_signnet_v18b_deep_spatial"
+run_dir: "experiments/asl_signnet_v18b_deep_spatial"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8  
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 28]  
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"  
+  force_reprocess: false  
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+  use_synonym_map: false
+  
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+    - type: "TemporalScalingAugmentation"
+      scale_range: [0.8, 1.2]
+    - type: "AdvancedMaskingAugmentation"
+      temporal_mask_prob: 0.2
+      temporal_max_ratio: 0.2
+      temporal_num_chunks: 2
+      spatial_mask_prob: 0.2
+  
+  feature_engineering:
+    - type: "KinematicsBlock"             # +6 channels (accel/jerk)
+    - type: "BoneFeatureBlock"            # +3 channels (bone vectors)
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+training:
+  optimizer: "adamw"         
+  lr: 0.001                  
+  weight_decay: 0.1          
+  epochs: 100                
+  batch_size: 256            
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 20000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.1
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "linear_decay"
+    warmup_epochs: 15
+    decay_epochs: 85         
+    min_lr: 0.00001
+
+model:
+  layers:
+    - type: "FeatureNormalizationBlock"
+      in_dim: 28
+
+    - type: "LinearBlock"
+      in_dim: 28
+      out_dim: 64
+      dropout: 0.3
+      
+    # DEEP SPATIAL GRAPH (3 Layers)
+    - type: "CTRGCNBlock"               
+      in_dim: 64
+      out_dim: 64
+      num_nodes: 86
+    - type: "CTRGCNBlock"               
+      in_dim: 64
+      out_dim: 64
+      num_nodes: 86
+    - type: "CTRGCNBlock"               
+      in_dim: 64
+      out_dim: 64
+      num_nodes: 86
+      
+    - type: "ChannelAttentionBlock"
+      in_dim: 64
+      
+    - type: "SpatialAttentionPool"
+      in_dim: 64             
+      
+    - type: "LinearBlock"
+      in_dim: 64
+      out_dim: 256
+      dropout: 0.3
+      
+    - type: "PositionalEncoding"
+      in_dim: 256
+
+    # REDUCED CONFORMERS (2 Layers)
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 15     
+
+    - type: "TemporalPoolBlock"
+      stride: 2
+      pool_type: "max"
+
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 7      
+
+    - type: "TemporalAttentionPool"
+      in_dim: 256             
+      
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3
