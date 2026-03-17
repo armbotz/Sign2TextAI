@@ -15,14 +15,14 @@ SESSION_SECRET=dev_change_me
 Start the backend:
 
 ```powershell
-cd C:\GitStuff\Sign2TextAI\apps\web\backend
+cd .\Sign2TextAI\apps\web\backend
 python -m uvicorn stt_backend:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### 2) Frontend (static server)
 
 ```powershell
-cd C:\GitStuff\Sign2TextAI\apps\web
+cd .\Sign2TextAI\apps\web
 python -m http.server 5500
 ```
 
