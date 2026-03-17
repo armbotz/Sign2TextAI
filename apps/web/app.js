@@ -18,12 +18,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const sizeSlider = document.getElementById('captionSize');
   const sizeLabel = document.getElementById('captionSizeLabel');
+  const aslWindowMsInput = document.getElementById('aslWindowMs');
+  const aslWindowMsLabel = document.getElementById('aslWindowMsLabel');
+  const aslStepMsInput = document.getElementById('aslStepMs');
+  const aslStepMsLabel = document.getElementById('aslStepMsLabel');
+  const aslMinConfInput = document.getElementById('aslMinConfidence');
+  const aslMinConfLabel = document.getElementById('aslMinConfidenceLabel');
 
   const modal = document.getElementById('consent-modal');
   const acceptBtn = document.getElementById('consent-accept');
   const declineBtn = document.getElementById('consent-decline');
 
   const uiStatusText = document.getElementById('ui-status-text');
+  const aslDebugBadge = document.getElementById('asl-debug-badge');
 
   const historyListEl = document.getElementById('history-list');
   const historyEmptyEl = document.getElementById('history-empty');
@@ -94,6 +101,16 @@ document.addEventListener('DOMContentLoaded', () => {
     aslBusy: false,
     aslLastPrediction: '',
     aslLastAt: 0,
+    aslFrameSampler: null,
+    aslFrameBuffer: [],
+    aslPendingStep: false,
+    aslStats: {
+      sent: 0,
+      completed: 0,
+      droppedBusy: 0,
+      avgLatencyMs: 0,
+      lastFramesPerWindow: 0,
+    },
   };
 
   let dirty = false;
@@ -192,6 +209,9 @@ document.addEventListener('DOMContentLoaded', () => {
     LANG_FROM: 'voiceFromLang',
     LANG_TO: 'voiceToLang',
     CAPTION_SIZE: 'captionSize',
+    ASL_WINDOW_MS: 'aslWindowMs',
+    ASL_STEP_MS: 'aslStepMs',
+    ASL_MIN_CONF: 'aslMinConfidence',
   };
 
   function userScope() {
@@ -221,10 +241,14 @@ document.addEventListener('DOMContentLoaded', () => {
       migrateIfMissing(KEY_BASE.LANG_FROM, scopedKey(KEY_BASE.LANG_FROM));
       migrateIfMissing(KEY_BASE.LANG_TO, scopedKey(KEY_BASE.LANG_TO));
       migrateIfMissing(KEY_BASE.CAPTION_SIZE, scopedKey(KEY_BASE.CAPTION_SIZE));
+      migrateIfMissing(KEY_BASE.ASL_WINDOW_MS, scopedKey(KEY_BASE.ASL_WINDOW_MS));
+      migrateIfMissing(KEY_BASE.ASL_STEP_MS, scopedKey(KEY_BASE.ASL_STEP_MS));
+      migrateIfMissing(KEY_BASE.ASL_MIN_CONF, scopedKey(KEY_BASE.ASL_MIN_CONF));
     }
 
     loadSavedVoiceLangs();
     applyCaptionSizeFromStorage();
+    loadAslTuningFromStorage();
     setTtsEnabled(loadTtsEnabled(), false);
     updateTtsButtonUI();
 
@@ -262,7 +286,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
   const TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
   const HEALTH_URL = `${BACKEND_HTTP_BASE}/health`;
-  const ASL_PREDICT_URL = `${BACKEND_HTTP_BASE}/api/asl/predict`;
 
   // ---- HISTORY ----
   let selectedHistoryId = null;
@@ -563,6 +586,53 @@ document.addEventListener('DOMContentLoaded', () => {
     captions.setTextSize(savedSize);
   }
 
+  function getAslWindowMs() {
+    const raw = parseInt((aslWindowMsInput?.value || '').trim(), 10);
+    return Number.isFinite(raw) ? Math.min(3000, Math.max(500, raw)) : 1000;
+  }
+
+  function getAslStepMs() {
+    const raw = parseInt((aslStepMsInput?.value || '').trim(), 10);
+    return Number.isFinite(raw) ? Math.min(2000, Math.max(200, raw)) : 500;
+  }
+
+  function getAslMinConfidence() {
+    const raw = parseFloat((aslMinConfInput?.value || '').trim());
+    return Number.isFinite(raw) ? Math.min(0.99, Math.max(0.1, raw)) : 0.4;
+  }
+
+  function updateAslTuningLabels() {
+    if (aslWindowMsLabel) aslWindowMsLabel.textContent = `${getAslWindowMs()} ms`;
+    if (aslStepMsLabel) aslStepMsLabel.textContent = `${getAslStepMs()} ms`;
+    if (aslMinConfLabel) aslMinConfLabel.textContent = getAslMinConfidence().toFixed(2);
+  }
+
+  function loadAslTuningFromStorage() {
+    try {
+      if (aslWindowMsInput) {
+        const saved = parseInt(localStorage.getItem(scopedKey(KEY_BASE.ASL_WINDOW_MS)) || '1000', 10);
+        aslWindowMsInput.value = String(Number.isFinite(saved) ? Math.min(3000, Math.max(500, saved)) : 1000);
+      }
+      if (aslStepMsInput) {
+        const saved = parseInt(localStorage.getItem(scopedKey(KEY_BASE.ASL_STEP_MS)) || '500', 10);
+        aslStepMsInput.value = String(Number.isFinite(saved) ? Math.min(2000, Math.max(200, saved)) : 500);
+      }
+      if (aslMinConfInput) {
+        const saved = parseFloat(localStorage.getItem(scopedKey(KEY_BASE.ASL_MIN_CONF)) || '0.40');
+        aslMinConfInput.value = String(Number.isFinite(saved) ? Math.min(0.99, Math.max(0.1, saved)) : 0.4);
+      }
+    } catch { }
+    updateAslTuningLabels();
+  }
+
+  function persistAslTuning() {
+    try {
+      localStorage.setItem(scopedKey(KEY_BASE.ASL_WINDOW_MS), String(getAslWindowMs()));
+      localStorage.setItem(scopedKey(KEY_BASE.ASL_STEP_MS), String(getAslStepMs()));
+      localStorage.setItem(scopedKey(KEY_BASE.ASL_MIN_CONF), String(getAslMinConfidence()));
+    } catch { }
+  }
+
   // ---- TTS ----
   const tts = {
     enabled: true,
@@ -822,6 +892,22 @@ document.addEventListener('DOMContentLoaded', () => {
       uiStatusText.textContent = uiText;
     }
 
+    if (aslDebugBadge) {
+      const isAslActive = appState.mode === 'asl' && appState.running;
+      aslDebugBadge.classList.toggle('hidden', !isAslActive);
+      if (isAslActive) {
+        const s = appState.aslStats || {};
+        const sent = Number(s.sent || 0);
+        const completed = Number(s.completed || 0);
+        const dropped = Number(s.droppedBusy || 0);
+        const avg = Math.round(Number(s.avgLatencyMs || 0));
+        const frames = Number(s.lastFramesPerWindow || 0);
+        const inflight = appState.aslBusy ? 'yes' : 'no';
+        aslDebugBadge.textContent =
+          `ASL debug • sent:${sent} done:${completed} dropped:${dropped} avg:${avg}ms frames:${frames} inflight:${inflight}`;
+      }
+    }
+
     updateControls();
   }
 
@@ -872,49 +958,99 @@ document.addEventListener('DOMContentLoaded', () => {
     if (videoEl) await videoEl.play().catch(() => { });
     appState.aslLastPrediction = '';
     appState.aslLastAt = 0;
+    appState.aslPendingStep = false;
+    appState.aslFrameBuffer = [];
+    appState.aslStats = { sent: 0, completed: 0, droppedBusy: 0, avgLatencyMs: 0, lastFramesPerWindow: 0 };
 
-    const tick = async () => {
+    const captureFrameDataUrl = () => {
+      if (!videoEl || videoEl.readyState < 2) return '';
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(160, Math.floor(videoEl.videoWidth || 320));
+      canvas.height = Math.max(120, Math.floor(videoEl.videoHeight || 240));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.65);
+    };
+
+    const sampleFrame = () => {
       if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      if (appState.aslBusy) return;
-      if (!videoEl || videoEl.readyState < 2) return;
+      const ts = Date.now();
+      const frame = captureFrameDataUrl();
+      if (!frame) return;
+      appState.aslFrameBuffer.push({ ts, frame });
+      const keepMs = Math.max(4000, getAslWindowMs() * 3);
+      appState.aslFrameBuffer = appState.aslFrameBuffer.filter(x => (ts - x.ts) <= keepMs);
+    };
+
+    const processStep = async () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      const now = Date.now();
+      const windowMs = getAslWindowMs();
+      const minConf = getAslMinConfidence();
+      const frames = appState.aslFrameBuffer
+        .filter(x => (now - x.ts) <= windowMs)
+        .map(x => x.frame);
+
+      if (!frames.length) return;
+
       appState.aslBusy = true;
+      const started = performance.now();
+      appState.aslStats.sent += 1;
+      appState.aslStats.lastFramesPerWindow = frames.length;
       try {
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(160, Math.floor(videoEl.videoWidth || 320));
-        canvas.height = Math.max(120, Math.floor(videoEl.videoHeight || 240));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.75));
-        if (!blob) return;
-
-        const form = new FormData();
-        form.append('file', blob, 'frame.jpg');
-        form.append('top_k', '3');
-
-        const res = await fetch(ASL_PREDICT_URL, {
+        const res = await fetch(`${BACKEND_HTTP_BASE}/api/asl/predict_frames`, {
           method: 'POST',
-          body: form,
+          headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
+          body: JSON.stringify({ frames, top_k: 3 }),
         });
         if (!res.ok) return;
         const data = await res.json();
         const text = String(data?.prediction || '').trim();
-        if (!text) return;
+        const confidence = Number(data?.confidence || 0);
+        if (!text || confidence < minConf) return;
 
-        const now = Date.now();
-        if (text === appState.aslLastPrediction && (now - appState.aslLastAt) < 1500) return;
+        const minGap = Math.max(450, Math.floor(getAslStepMs() * 0.9));
+        if (text === appState.aslLastPrediction && (now - appState.aslLastAt) < minGap) return;
         appState.aslLastPrediction = text;
         appState.aslLastAt = now;
         await handleFinalTranscript(text);
       } catch {
         // keep ASL mode resilient even when backend is warming up
       } finally {
+        const dt = performance.now() - started;
+        appState.aslStats.completed += 1;
+        appState.aslStats.avgLatencyMs =
+          (appState.aslStats.avgLatencyMs * 0.8) + (dt * 0.2);
         appState.aslBusy = false;
+        setStatusForState();
+        if (appState.aslPendingStep) {
+          appState.aslPendingStep = false;
+          processStep().catch(() => { });
+        }
       }
     };
 
-    appState.aslTimer = window.setInterval(() => { tick().catch(() => { }); }, 1600);
+    const tick = async () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      if (appState.aslBusy) {
+        appState.aslStats.droppedBusy += 1;
+        appState.aslPendingStep = true;
+        setStatusForState();
+        if (uiStatusText && appState.aslStats.droppedBusy % 5 === 0) {
+          uiStatusText.textContent =
+            `ASL backlog: dropped ${appState.aslStats.droppedBusy}, avg ${Math.round(appState.aslStats.avgLatencyMs)}ms`;
+        }
+        return;
+      }
+      await processStep();
+    };
+
+    const sampleMs = Math.max(80, Math.floor(getAslStepMs() / 3));
+    appState.aslFrameSampler = window.setInterval(sampleFrame, sampleMs);
+    sampleFrame();
+    appState.aslTimer = window.setInterval(() => { tick().catch(() => { }); }, getAslStepMs());
     tick().catch(() => { });
   }
 
@@ -923,7 +1059,13 @@ document.addEventListener('DOMContentLoaded', () => {
       clearInterval(appState.aslTimer);
       appState.aslTimer = null;
     }
+    if (appState.aslFrameSampler) {
+      clearInterval(appState.aslFrameSampler);
+      appState.aslFrameSampler = null;
+    }
     appState.aslBusy = false;
+    appState.aslPendingStep = false;
+    appState.aslFrameBuffer = [];
     try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
     appState.camStream = null;
   }
@@ -1145,6 +1287,18 @@ document.addEventListener('DOMContentLoaded', () => {
       setStatusForState();
     });
   }
+
+  const handleAslTuningChanged = () => {
+    updateAslTuningLabels();
+    persistAslTuning();
+    if (appState.running && appState.mode === 'asl') {
+      stopAslPipeline();
+      startAslPipeline().catch(() => { });
+    }
+  };
+  if (aslWindowMsInput) aslWindowMsInput.addEventListener('input', handleAslTuningChanged);
+  if (aslStepMsInput) aslStepMsInput.addEventListener('input', handleAslTuningChanged);
+  if (aslMinConfInput) aslMinConfInput.addEventListener('input', handleAslTuningChanged);
 
   // ---- Language prefs (scoped) ----
   loadSavedVoiceLangs();

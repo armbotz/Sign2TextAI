@@ -20,13 +20,17 @@ ASL_API_ENABLED=true
 Start the backend:
 
 ```powershell
-cd .\Sign2TextAI\apps\web\backend
-python -m uvicorn stt_backend:app --host 127.0.0.1 --port 8000 --reload
+# from repo root
+cd .\Sign2TextAI
+.\.venv\Scripts\activate
+cd .\apps\web\backend
+uvicorn stt_backend:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### 2) Frontend (static server)
 
 ```powershell
+# in a second terminal
 cd .\Sign2TextAI\apps\web
 python -m http.server 5500
 ```
@@ -34,6 +38,18 @@ python -m http.server 5500
 Open:
 
 `http://127.0.0.1:5500/index.html`
+
+### 3) ASL smoketest (optional)
+
+With the backend dependencies installed and venv active:
+
+```powershell
+cd .\Sign2TextAI
+.\.venv\Scripts\activate
+python apps/web/backend/asl_smoke_test.py --image data/5629493048361089-HANDSOME_1.mp4 --video
+```
+
+You should see a JSON prediction block where `prediction` is the gloss (e.g. `"HANDSOME"`).
 
 ## Run (with Google OAuth)
 

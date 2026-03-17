@@ -550,6 +550,11 @@ class ASLPredictResponse(BaseModel):
     numFrames: int
 
 
+class ASLPredictFramesRequest(BaseModel):
+    frames: List[str]
+    top_k: int = 5
+
+
 # -------------------------
 # Plug in TTS router
 # -------------------------
@@ -573,6 +578,7 @@ def root():
             "health": "/health",
             "asl_health": "/api/asl/health",
             "asl_predict": "/api/asl/predict",
+            "asl_predict_frames": "/api/asl/predict_frames",
             "asl_ws": "/ws/asl",
             "auth_login": "/auth/login",
             "auth_callback": "/auth/callback",
@@ -696,6 +702,39 @@ async def api_asl_predict(
     return result
 
 
+@app.post("/api/asl/predict_frames", response_model=ASLPredictResponse)
+async def api_asl_predict_frames(req: ASLPredictFramesRequest, request: Request):
+    _require_user_http(request)
+    ok, err = asl_service.ensure_loaded()
+    if not ok:
+        raise HTTPException(status_code=503, detail=err or "ASL service not loaded")
+    if not req.frames:
+        raise HTTPException(status_code=400, detail="frames is required")
+
+    decoded: List[np.ndarray] = []
+    for raw in req.frames:
+        frame = asl_service.decode_base64_image(str(raw or ""))
+        if frame is None:
+            continue
+        decoded.append(frame)
+
+    if not decoded:
+        raise HTTPException(status_code=400, detail="No valid decodable frames")
+
+    started = time.time()
+    try:
+        result = asl_service.predict_frames(decoded, top_k=req.top_k)
+        result["latencyMs"] = int((time.time() - started) * 1000)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception as e:
+        logger.exception("ASL frame prediction failed")
+        raise HTTPException(status_code=500, detail=f"ASL frame prediction failed: {e}")
+    return result
+
+
 @app.websocket("/ws/asl")
 async def ws_asl(ws: WebSocket):
     user = _get_user_ws(ws)
@@ -704,6 +743,12 @@ async def ws_asl(ws: WebSocket):
         return
 
     await ws.accept()
+    ok, err = asl_service.ensure_loaded()
+    if not ok:
+        await ws.send_text(json.dumps({"type": "error", "text": err or "ASL service not loaded"}))
+        await ws.close(code=1011)
+        return
+
     frame_buffer: List[np.ndarray] = []
     cfg = {"windowFrames": 24, "strideFrames": 8, "topK": 3}
     chunk_counter = 0
