@@ -12,8 +12,10 @@ class TrainingConfig(BaseModel):
     seed: int = 42
     debug: bool = False
     resume: bool = False
-    num_workers: int = 4
-    prefetch_factor: int = 2
+    debug: bool = False
+    resume: bool = False
+    # num_workers Moved to DataConfig
+    # prefetch_factor Moved to DataConfig
 
 class ProcessorConfig(BaseModel):
     raw_path: str
@@ -23,13 +25,39 @@ class ProcessorConfig(BaseModel):
     rerun_conversion: bool = False
     merge_splits: List[str] = Field(default_factory=lambda: ["train"])
 
+class AugmentationConfig(BaseModel):
+    enabled: bool = False
+    # Geometric
+    rotate_deg: float = 0.0
+    scale_noise: float = 0.0 # +/- factor
+    shear_deg: float = 0.0
+    # Signal
+    time_mask_prob: float = 0.0
+    time_mask_size: int = 10
+    joint_mask_prob: float = 0.0
+
+class AdapterConfig(BaseModel):
+    name: str = "RuntimeAdapter"
+    use_mmap: bool = True
+    max_length: int = 256 # For padding
+    features_only: bool = False # If True, don't return text (e.g. for pretraining)
+
 class DataConfig(BaseModel):
-    arrow_path: str # Path to final ready-to-use Arrow file
+    train_arrow_path: str # Path to training Arrow file
+    val_arrow_path: Optional[str] = None # Path to validation Arrow file
     stats_path: Optional[str] = None
+    num_workers: int = 4
+    prefetch_factor: int = 2
+    tokenizer_path: Optional[str] = None
     tokenizer_path: Optional[str] = None
     pretrained_tokenizer_model: Optional[str] = "HuggingFaceTB/SmolLM2-135M-Instruct"
     # Sampler configs
+    pretrained_tokenizer_model: Optional[str] = "HuggingFaceTB/SmolLM2-135M-Instruct"
+    # Sampler configs
     use_weighted_sampler: bool = False
+    
+    augmentation: AugmentationConfig = Field(default_factory=AugmentationConfig)
+    adapter: AdapterConfig = Field(default_factory=AdapterConfig)
 
 class ModelConfig(BaseModel):
     name: str # Registry name

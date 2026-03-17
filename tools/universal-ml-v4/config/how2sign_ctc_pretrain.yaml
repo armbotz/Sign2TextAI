@@ -1,0 +1,222 @@
+# ASL Citizen SignNet-v5 (v2 baseline + NCTV optimization only)
+# Identical to v2 except: PermuteBlocks + internal_format: nctv on STGCN layers.
+# This should reproduce v2's 0.749 accuracy with slightly faster training.
+
+name: "how2sign_ctc_pretrain"
+run_dir: "experiments/how2sign_ctc_pretrain"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8  # Limit PyTorch to 80% of GPU (leaves room for other apps)
+
+orchestration:
+  graft_source: "experiments/2026-02-27/asl_signnet_v12_v002/checkpoints/best_val_Accuracy.ckpt"
+  graft_target: "assets/v12_union_vocab_init.ckpt"
+  force_reprocess_vocab: false
+  force_reprocess_data: false
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/how2sign_arrow/how2sign_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/how2sign_arrow/how2sign_val.arrow"
+  input_shape: [null, 64, 86, 28] 
+  task_mode: "seq2seq"
+  vocab_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/union_gloss_vocab.json"
+  normalize: "center_only"
+  force_reprocess: false
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/How2Sign"
+  csv_splits:
+    train: "train_raw_videos/how2sign_gloss_train"
+    val: "val_raw_videos/how2sign_gloss_val"
+  dataset_prefix: "how2sign"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/how2sign"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/how2sign_arrow"
+  combine_splits_for_train: null
+  use_synonym_map: false
+  
+  # New: Runtime Augmentations
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+  
+  # Advanced Feature Engineering (Runs Asynchronously on CPU Workers)
+  feature_engineering:
+    - type: "KinematicsBlock"             # +6 channels (accel/jerk)
+    - type: "RelativeCoordinatesBlock"    # +3 channels (localized hands/face)
+      mappings:
+        - anchor: 4   # Left Wrist -> Left Hand
+          targets: [44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+        - anchor: 5   # Right Wrist -> Right Hand
+          targets: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
+        - anchor: 40  # Chin -> Face
+          targets: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]
+    - type: "InteractionFeatureBlock"     # +9 channels (global distance vectors)
+      interactions:
+        - source: 4   # Left Wrist to Right Wrist
+          target: 5
+        - source: 4   # Left Wrist to Chin
+          target: 40
+        - source: 5   # Right Wrist to Chin
+          target: 40
+    - type: "BoneFeatureBlock"            # +3 channels (bone vectors)
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+training:
+  resume: "assets/v12_union_vocab_init.ckpt"
+  lr: 0.0001  
+  freeze_epochs: 5
+  frozen_lr: 0.0005
+  weight_decay: 0.001
+  epochs: 300
+  batch_size: 64            # legacy fallback (= physical)
+  # gradient_clip_val: 1.0     # max gradient norm (stabilizes grad accumulation)
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 10000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "CTCLoss"
+    blank_index: 18244
+    zero_infinity: true
+  metrics:
+    - type: "WordErrorRate"
+  scheduler:
+    type: "plateau"
+    factor: 0.8       
+    patience: 10      
+    min_lr: 0.00001   # Don't go below this
+
+model:
+  layers:
+
+    # 0. Per-Channel Feature Normalization (GPU)
+    - type: "FeatureNormalizationBlock"
+      in_dim: 28
+
+    # 1. Multi-Stream Spatial Attention
+    - type: "ParallelStreamsBlock"
+      streams:
+        - name: "macro_body"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [0,1,2,3,4,5,6,7, 8,9,10, 44, 65]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 128
+              dropout: 0.2
+            - type: "GraphMixerBlock"
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 13
+            - type: "SpatialAttentionPool"
+              in_dim: 128             
+              
+        - name: "micro_left_hand"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 128
+              dropout: 0.2
+            - type: "GraphMixerBlock"
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 21
+            - type: "SpatialAttentionPool"
+              in_dim: 128
+              
+        - name: "micro_right_hand"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 128
+              dropout: 0.2
+            - type: "GraphMixerBlock"
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 21
+            - type: "SpatialAttentionPool"
+              in_dim: 128
+              
+        - name: "micro_face"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 64
+              dropout: 0.2
+            - type: "GraphMixerBlock"
+              in_dim: 64
+              out_dim: 64
+              num_nodes: 33
+            - type: "SpatialAttentionPool"
+              in_dim: 64
+              
+    - type: "ConcatBlock"
+      dim: -1
+      
+    # 2. FUSION LAYER 
+    - type: "LinearBlock"
+      in_dim: 448
+      out_dim: 256
+      dropout: 0.2
+      
+    # 3. Temporal Positional Encoding
+    - type: "PositionalEncoding"
+      in_dim: 256
+
+    # 4. Transformers (Temporal) - Interleaved Downsampling
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+      cnn_kernel_size: 15     # Sequence is T~50
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+      cnn_kernel_size: 15
+
+    # Temporal compression (T -> T/2)
+    - type: "TemporalPoolBlock"
+      stride: 2
+      pool_type: "max"
+
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+      cnn_kernel_size: 7      # Sequence is T~25
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.2
+      cnn_kernel_size: 7
+
+    # 5. Classification Head (No Temporal Pool)
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 18245 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_loss"
+  monitor_mode: "min"
+  save_top_k: 3

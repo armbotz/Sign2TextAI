@@ -1,0 +1,60 @@
+# ASL Citizen MLP Test Configuration
+name: "asl_citizen_mlp_v1"
+run_dir: "experiments/asl_mlp_test"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+
+data:
+  # Arrow output paths (absolute — centralized under Sign2TextAI/data/)
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 30, 86, 3] # [B, T, V, C] - Null batch for flexible inference
+  task_mode: "classification"  # "classification" = skip tokenizer, "seq2seq" = use tokenizer
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M"  # Reserved for future seq2seq
+  # Raw data paths
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]  # Merge these into one training arrow file
+
+training:
+  lr: 0.001
+  epochs: 50
+  batch_size: 128
+  sampler: "bucket"            # BucketSampler groups similar-length sequences
+  max_vram_tokens: 16000       # budget cap: batch_size × max_T_in_batch
+  use_amp: true
+  loss: "CrossEntropy"
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "cosine"
+    warmup_steps: 100
+
+model:
+  layers:
+    - type: "LinearBlock"
+      in_dim: 3 
+      out_dim: 128
+      dropout: 0.1
+    - type: "LinearBlock"
+      in_dim: "auto"
+      out_dim: 256
+    - type: "GlobalPoolBlock"   # [B, T, V, 256] → [B, 256] (pool before classify)
+      mode: "mean"
+    - type: "LinearBlock"
+      in_dim: "auto"
+      out_dim: 2731
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3
