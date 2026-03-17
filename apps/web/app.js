@@ -107,6 +107,10 @@ document.addEventListener('DOMContentLoaded', () => {
     return !!authState.user;
   }
 
+  function isAuthRequired() {
+    return window.APP_CONFIG?.AUTH_REQUIRED !== false;
+  }
+
   function syncAuthFromWindow() {
     authState.user = window.__AUTH_USER__ || null;
   }
@@ -144,6 +148,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function authLoginRedirect() {
+    if (!isAuthRequired()) return;
     const backend =
       window.AUTH?.backend ||
       window.APP_CONFIG?.BACKEND ||
@@ -155,6 +160,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function ensureAuthForVoiceOrPrompt() {
+    if (!isAuthRequired()) return true;
     syncAuthFromWindow();
 
     if (appState.mode !== 'speech') return true;
@@ -766,7 +772,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (modeAslBtn) modeAslBtn.setAttribute('aria-pressed', String(!isSpeech));
     if (modeSpeechBtn) modeSpeechBtn.setAttribute('aria-pressed', String(isSpeech));
 
-    setAuthRequiredBanner(isSpeech && !isAuthed());
+    setAuthRequiredBanner(isAuthRequired() && isSpeech && !isAuthed());
     updateLanguageUI();
   }
 

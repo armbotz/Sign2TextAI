@@ -139,6 +139,18 @@ FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN", "http://127.0.0.1:5500").str
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
+AUTH_REQUIRED = os.environ.get("AUTH_REQUIRED", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _local_dev_user() -> Dict[str, Any]:
+    return {
+        "sub": "local-dev",
+        "email": "local@example.com",
+        "email_verified": True,
+        "name": "Local Dev",
+        "picture": "",
+    }
+
 
 def _auth_is_configured() -> bool:
     return bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URIS)
@@ -147,6 +159,8 @@ def _auth_is_configured() -> bool:
 def _require_user_http(request: Request) -> Dict[str, Any]:
     user = request.session.get("user")
     if not user:
+        if not AUTH_REQUIRED:
+            return _local_dev_user()
         raise HTTPException(status_code=401, detail="Not authenticated")
     return user
 
@@ -154,6 +168,8 @@ def _require_user_http(request: Request) -> Dict[str, Any]:
 def _get_user_ws(ws: WebSocket) -> Optional[Dict[str, Any]]:
     sess = ws.scope.get("session") or {}
     user = sess.get("user")
+    if not user and not AUTH_REQUIRED:
+        return _local_dev_user()
     return user
 
 
@@ -254,6 +270,8 @@ def _parse_state_token(state: str, max_age_sec: int = 15 * 60) -> Optional[Dict[
 
 @app.get("/auth/login")
 async def auth_login(request: Request, next: Optional[str] = None):
+    if not AUTH_REQUIRED:
+        raise HTTPException(status_code=400, detail="Auth disabled in local dev")
     if not _auth_is_configured():
         raise HTTPException(status_code=500, detail="Google OAuth not configured in env vars")
 
@@ -289,6 +307,8 @@ async def auth_callback(
     state: Optional[str] = None,
     error: Optional[str] = None,
 ):
+    if not AUTH_REQUIRED:
+        raise HTTPException(status_code=400, detail="Auth disabled in local dev")
     if error:
         raise HTTPException(status_code=400, detail=f"Google OAuth error: {error}")
 
@@ -372,12 +392,16 @@ async def auth_callback(
 async def auth_me(request: Request):
     user = request.session.get("user")
     if not user:
+        if not AUTH_REQUIRED:
+            return _local_dev_user()
         raise HTTPException(status_code=401, detail="Not authenticated")
     return user
 
 
 @app.post("/auth/logout")
 async def auth_logout(request: Request):
+    if not AUTH_REQUIRED:
+        return {"ok": True}
     request.session.clear()
     return {"ok": True}
 
@@ -553,7 +577,8 @@ def health():
 
     return {
         "ok": True,
-        "authConfigured": _auth_is_configured(),
+        "authConfigured": False if not AUTH_REQUIRED else _auth_is_configured(),
+        "authRequired": AUTH_REQUIRED,
         "sttConfigured": stt_ok,
         "sttCreds": creds_source,
         "azureConfigured": azure_ok,
