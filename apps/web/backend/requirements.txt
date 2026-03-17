@@ -44,3 +44,6 @@ google-cloud-speech
 google-cloud-texttospeech
 httpx
 itsdangerous
+python-multipart
+PyYAML
+torch

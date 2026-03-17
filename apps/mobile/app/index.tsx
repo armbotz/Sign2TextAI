@@ -19,12 +19,7 @@ import Svg, { Path } from 'react-native-svg';
 
 const { width } = Dimensions.get('window');
 
-const MOCK_WORDS: string[] = [
-  "Can", "you", "get", "the", "door.",
-  "The", "moon", "fell", "again.",
-  "There", "are", "no", "more", "hotdogs.",
-  "I", "think", "I", "left", "the", "oven", "on."
-];
+const ASL_BACKEND = (process.env.EXPO_PUBLIC_ASL_BACKEND_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
 type RecordingStatus = 'idle' | 'recording' | 'paused';
 
@@ -101,6 +96,7 @@ export default function CameraScreen() {
   const [status, setStatus] = useState<RecordingStatus>('idle');
   const [translation, setTranslation] = useState<string>("");
   const intervalRef = useRef<any>(null);
+  const aslRequestInFlight = useRef(false);
   const [cameraKey, setCameraKey] = useState(0);
   const cameraRef = useRef<any>(null);
   const mountErrorAttempts = useRef(0);
@@ -162,23 +158,62 @@ export default function CameraScreen() {
   };
 
   useEffect(() => {
-    // Get current speech permissions on mount
     ExpoSpeechRecognitionModule.getPermissionsAsync()
       .then(res => setSpeechPermission(res))
       .catch(err => console.warn('Speech permission check failed', err));
+  }, []);
 
-    if (status === 'recording') {
-      intervalRef.current = setInterval(() => {
-        const randomWord = MOCK_WORDS[Math.floor(Math.random() * MOCK_WORDS.length)];
-        setTranslation(prev => prev + (prev ? " " : "") + randomWord);
-      }, 1500);
-    } else {
-      if (intervalRef.current) clearInterval(intervalRef.current);
+  const predictAslFrame = async () => {
+    if (aslRequestInFlight.current) return;
+    if (mode !== 'asl' || status !== 'recording') return;
+    if (!cameraRef.current?.takePictureAsync) return;
+
+    aslRequestInFlight.current = true;
+    try {
+      const pic = await cameraRef.current.takePictureAsync({
+        quality: 0.45,
+        base64: false,
+        skipProcessing: true,
+      });
+      if (!pic?.uri) return;
+
+      const form = new FormData();
+      form.append('file', {
+        uri: pic.uri,
+        name: `asl_${Date.now()}.jpg`,
+        type: 'image/jpeg',
+      } as any);
+      form.append('top_k', '3' as any);
+
+      const res = await fetch(`${ASL_BACKEND}/api/asl/predict`, {
+        method: 'POST',
+        body: form,
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const text = String(data?.prediction || '').trim();
+      if (!text) return;
+      setTranslation(prev => prev ? `${prev} ${text}` : text);
+    } catch (err) {
+      console.warn('ASL predict failed', err);
+    } finally {
+      aslRequestInFlight.current = false;
     }
+  };
+
+  useEffect(() => {
+    if (intervalRef.current) clearInterval(intervalRef.current);
+    if (!(mode === 'asl' && status === 'recording')) return;
+
+    intervalRef.current = setInterval(() => {
+      predictAslFrame().catch(() => { });
+    }, 1800);
+
+    predictAslFrame().catch(() => { });
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
-  }, [status]);
+  }, [mode, status]);
 
   // Speech recognition handled by useSpeechRecognition() hook
 

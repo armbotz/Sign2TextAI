@@ -13,8 +13,10 @@ import urllib.parse
 from pathlib import Path
 from typing import Optional, Tuple, Iterator, List, Dict, Any
 
+import cv2
 import httpx
-from fastapi import FastAPI, WebSocket, HTTPException, Request
+import numpy as np
+from fastapi import FastAPI, WebSocket, HTTPException, Request, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -66,6 +68,13 @@ def _load_dotenv_if_present():
 _load_dotenv_if_present()
 
 app = FastAPI()
+
+try:
+    from backend.asl_inference import ASLInferenceService
+except Exception:
+    from asl_inference import ASLInferenceService
+
+asl_service = ASLInferenceService()
 
 # -------------------------
 # Session (cookie-based auth)
@@ -525,6 +534,22 @@ class TranslateRequest(BaseModel):
     include_source: bool = True
 
 
+class ASLTopKItem(BaseModel):
+    classId: int
+    gloss: str
+    confidence: float
+
+
+class ASLPredictResponse(BaseModel):
+    prediction: str
+    classId: int
+    confidence: float
+    topK: List[ASLTopKItem]
+    latencyMs: int
+    modelVersion: str
+    numFrames: int
+
+
 # -------------------------
 # Plug in TTS router
 # -------------------------
@@ -546,6 +571,9 @@ def root():
         "corsAllowOrigins": allow_origins,
         "endpoints": {
             "health": "/health",
+            "asl_health": "/api/asl/health",
+            "asl_predict": "/api/asl/predict",
+            "asl_ws": "/ws/asl",
             "auth_login": "/auth/login",
             "auth_callback": "/auth/callback",
             "auth_me": "/auth/me",
@@ -574,6 +602,7 @@ def health():
 
     azure_ok = bool(os.environ.get("AZURE_TRANSLATOR_KEY"))
     tts_info = tts_status()
+    asl_info = asl_service.health()
 
     return {
         "ok": True,
@@ -584,6 +613,9 @@ def health():
         "azureConfigured": azure_ok,
         "ttsConfigured": bool(tts_info.get("configured")),
         "ttsCreds": tts_info.get("creds"),
+        "aslEnabled": bool(asl_info.get("enabled")),
+        "aslReady": bool(asl_info.get("ready")),
+        "aslError": asl_info.get("error"),
     }
 
 
@@ -627,6 +659,146 @@ async def api_translate(req: TranslateRequest, request: Request):
         "from": result.get("from", from_norm),
         "sourceText": result.get("sourceText") if req.include_source else None,
     }
+
+
+@app.get("/api/asl/health")
+def asl_health():
+    return asl_service.health()
+
+
+@app.post("/api/asl/predict", response_model=ASLPredictResponse)
+async def api_asl_predict(
+    request: Request,
+    file: UploadFile = File(...),
+    top_k: int = Form(5),
+):
+    _require_user_http(request)
+    try:
+        blob = await file.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Unable to read upload: {e}")
+    if not blob:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    try:
+        result = asl_service.predict_media_bytes(
+            blob,
+            content_type=(file.content_type or ""),
+            top_k=top_k,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception as e:
+        logger.exception("ASL prediction failed")
+        raise HTTPException(status_code=500, detail=f"ASL prediction failed: {e}")
+    return result
+
+
+@app.websocket("/ws/asl")
+async def ws_asl(ws: WebSocket):
+    user = _get_user_ws(ws)
+    if not user:
+        await ws.close(code=4401)
+        return
+
+    await ws.accept()
+    frame_buffer: List[np.ndarray] = []
+    cfg = {"windowFrames": 24, "strideFrames": 8, "topK": 3}
+    chunk_counter = 0
+
+    async def send(obj: Dict[str, Any]):
+        try:
+            await ws.send_text(json.dumps(obj))
+        except Exception:
+            pass
+
+    async def emit_prediction(msg_type: str, frames: List[np.ndarray]):
+        if not frames:
+            return
+        try:
+            pred = asl_service.predict_frames(frames, top_k=int(cfg.get("topK", 3)))
+            await send({
+                "type": msg_type,
+                "text": pred.get("prediction"),
+                "confidence": pred.get("confidence"),
+                "topK": pred.get("topK", []),
+                "numFrames": pred.get("numFrames"),
+            })
+        except Exception as e:
+            await send({"type": "error", "text": str(e)})
+
+    try:
+        await send({"type": "status", "text": "ASL stream ready"})
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+
+            data_bytes = msg.get("bytes")
+            data_text = msg.get("text")
+            if data_text is not None:
+                try:
+                    obj = json.loads(data_text)
+                except Exception:
+                    continue
+                m_type = str(obj.get("type") or "").lower()
+
+                if m_type == "config":
+                    try:
+                        cfg["windowFrames"] = int(obj.get("windowFrames", cfg["windowFrames"]))
+                        cfg["strideFrames"] = int(obj.get("strideFrames", cfg["strideFrames"]))
+                        cfg["topK"] = int(obj.get("topK", cfg["topK"]))
+                    except Exception:
+                        pass
+                    await send({"type": "status", "text": "ASL config applied", **cfg})
+                    continue
+
+                if m_type == "chunk":
+                    image_b64 = obj.get("image") or obj.get("frame")
+                    frame = asl_service.decode_base64_image(str(image_b64 or ""))
+                    if frame is None:
+                        await send({"type": "error", "text": "Invalid frame payload"})
+                        continue
+                    frame_buffer.append(frame)
+                    chunk_counter += 1
+
+                elif m_type == "stop":
+                    await emit_prediction("final", frame_buffer)
+                    await send({"type": "status", "text": "ASL stream stopping"})
+                    break
+                else:
+                    continue
+
+            elif data_bytes is not None:
+                arr = np.frombuffer(data_bytes, dtype=np.uint8)
+                frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if frame is None:
+                    await send({"type": "error", "text": "Invalid binary frame"})
+                    continue
+                frame_buffer.append(frame)
+                chunk_counter += 1
+
+            if (
+                frame_buffer
+                and len(frame_buffer) >= max(2, int(cfg["windowFrames"]))
+                and chunk_counter % max(1, int(cfg["strideFrames"])) == 0
+            ):
+                window = frame_buffer[-int(cfg["windowFrames"]):]
+                await emit_prediction("interim", window)
+
+    except Exception as e:
+        logger.exception("ASL websocket failed")
+        try:
+            await send({"type": "error", "text": str(e)})
+        except Exception:
+            pass
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 @app.websocket("/ws/stt")
