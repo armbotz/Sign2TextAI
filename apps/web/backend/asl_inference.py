@@ -126,14 +126,51 @@ class ASLInferenceService:
 
         config = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
         input_shape = tuple(1 if x is None else int(x) for x in config.get("data", {}).get("input_shape", [1, 64, 86, 28]))
-        self._expected_channels = int(input_shape[-1])
+        configured_in_dim = int(input_shape[-1])
 
         self.device_name = "cuda" if self.device_name == "cuda" and torch.cuda.is_available() else "cpu"
         device = torch.device(self.device_name)
 
-        model = ModelBuilder().build_model(config["model"], input_shape=input_shape)
         checkpoint = torch.load(str(self.checkpoint_path), map_location="cpu")
         state = checkpoint.get("state_dict", checkpoint)
+        ckpt_in_dim = None
+        if isinstance(state, dict):
+            bn_w = state.get("0.bn.weight")
+            if bn_w is not None and hasattr(bn_w, "shape") and len(bn_w.shape) == 1:
+                ckpt_in_dim = int(bn_w.shape[0])
+
+        if ckpt_in_dim and ckpt_in_dim != configured_in_dim:
+            logger.warning(
+                "Config channel dim (%d) mismatches checkpoint dim (%d). "
+                "Adapting model in_dim for serving.",
+                configured_in_dim,
+                ckpt_in_dim,
+            )
+
+            def _rewrite_in_dim(node):
+                if isinstance(node, dict):
+                    out = {}
+                    for k, v in node.items():
+                        if k == "in_dim" and isinstance(v, int) and v == configured_in_dim:
+                            out[k] = ckpt_in_dim
+                        else:
+                            out[k] = _rewrite_in_dim(v)
+                    # ParallelStreamsBlock defaults to in_dim=28 internally if not provided.
+                    # Force it to match checkpoint channel width to avoid sub-stream dry-run mismatches.
+                    if out.get("type") == "ParallelStreamsBlock":
+                        out["in_dim"] = ckpt_in_dim
+                    return out
+                if isinstance(node, list):
+                    return [_rewrite_in_dim(x) for x in node]
+                return node
+
+            config["model"] = _rewrite_in_dim(config["model"])
+            mutable_shape = list(input_shape)
+            mutable_shape[-1] = ckpt_in_dim
+            input_shape = tuple(mutable_shape)
+
+        self._expected_channels = int(input_shape[-1])
+        model = ModelBuilder().build_model(config["model"], input_shape=input_shape)
         missing, unexpected = model.load_state_dict(state, strict=False)
         if missing:
             logger.warning("ASL checkpoint missing keys: %d", len(missing))
