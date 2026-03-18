@@ -43,4 +43,3 @@ asl_pipeline.egg-info/
 htmlcov/
 .idea/
 .vscode/
-AGENT_HANDOFF_SUMMARY.md
