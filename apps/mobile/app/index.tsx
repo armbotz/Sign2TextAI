@@ -97,6 +97,7 @@ export default function CameraScreen() {
   const [translation, setTranslation] = useState<string>("");
   const intervalRef = useRef<any>(null);
   const aslRequestInFlight = useRef(false);
+  const isFlippingCamera = useRef(false);
   const [cameraKey, setCameraKey] = useState(0);
   const cameraRef = useRef<any>(null);
   const mountErrorAttempts = useRef(0);
@@ -165,6 +166,7 @@ export default function CameraScreen() {
 
   const predictAslFrame = async () => {
     if (aslRequestInFlight.current) return;
+    if (isFlippingCamera.current) return;
     if (mode !== 'asl' || status !== 'recording') return;
     if (!cameraRef.current?.takePictureAsync) return;
 
@@ -213,7 +215,7 @@ export default function CameraScreen() {
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
-  }, [mode, status]);
+  }, [mode, status, cameraKey]);
 
   // Speech recognition handled by useSpeechRecognition() hook
 
@@ -283,11 +285,24 @@ export default function CameraScreen() {
 
   // Flip the dang camera
   const flipCamera = () => {
+    if (isFlippingCamera.current) return;
+    isFlippingCamera.current = true;
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    // Stop in-flight ASL capture attempts while CameraView remounts.
+    aslRequestInFlight.current = false;
+    cameraRef.current = null;
+
     setFacing(f => {
       const next = f === 'front' ? 'back' : 'front';
       setCameraKey(k => k + 1);
       return next;
     });
+    setTimeout(() => {
+      isFlippingCamera.current = false;
+    }, 450);
   };
 
   // Save translation text
