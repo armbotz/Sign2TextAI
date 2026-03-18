@@ -110,7 +110,11 @@ document.addEventListener('DOMContentLoaded', () => {
       droppedBusy: 0,
       avgLatencyMs: 0,
       lastFramesPerWindow: 0,
+      apiErrors: 0,
     },
+    aslSkippedTicks: 0,
+    aslBackoffUntil: 0,
+    aslLastError: '',
   };
 
   let dirty = false;
@@ -900,11 +904,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const sent = Number(s.sent || 0);
         const completed = Number(s.completed || 0);
         const dropped = Number(s.droppedBusy || 0);
+        const errors = Number(s.apiErrors || 0);
         const avg = Math.round(Number(s.avgLatencyMs || 0));
         const frames = Number(s.lastFramesPerWindow || 0);
         const inflight = appState.aslBusy ? 'yes' : 'no';
         aslDebugBadge.textContent =
-          `ASL debug • sent:${sent} done:${completed} dropped:${dropped} avg:${avg}ms frames:${frames} inflight:${inflight}`;
+          `ASL debug • sent:${sent} done:${completed} dropped:${dropped} err:${errors} avg:${avg}ms frames:${frames} inflight:${inflight}`;
       }
     }
 
@@ -960,7 +965,10 @@ document.addEventListener('DOMContentLoaded', () => {
     appState.aslLastAt = 0;
     appState.aslPendingStep = false;
     appState.aslFrameBuffer = [];
-    appState.aslStats = { sent: 0, completed: 0, droppedBusy: 0, avgLatencyMs: 0, lastFramesPerWindow: 0 };
+    appState.aslStats = { sent: 0, completed: 0, droppedBusy: 0, avgLatencyMs: 0, lastFramesPerWindow: 0, apiErrors: 0 };
+    appState.aslSkippedTicks = 0;
+    appState.aslBackoffUntil = 0;
+    appState.aslLastError = '';
 
     const captureFrameDataUrl = () => {
       if (!videoEl || videoEl.readyState < 2) return '';
@@ -986,11 +994,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const processStep = async () => {
       if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
       const now = Date.now();
+      if (now < appState.aslBackoffUntil) return;
       const windowMs = getAslWindowMs();
       const minConf = getAslMinConfidence();
-      const frames = appState.aslFrameBuffer
+      let frames = appState.aslFrameBuffer
         .filter(x => (now - x.ts) <= windowMs)
         .map(x => x.frame);
+
+      // Cap payload size to keep request latency bounded on CPU.
+      const MAX_FRAMES_PER_WINDOW = 24;
+      if (frames.length > MAX_FRAMES_PER_WINDOW) {
+        const stride = Math.ceil(frames.length / MAX_FRAMES_PER_WINDOW);
+        frames = frames.filter((_, i) => i % stride === 0).slice(-MAX_FRAMES_PER_WINDOW);
+      }
 
       if (!frames.length) return;
 
@@ -1005,7 +1021,21 @@ document.addEventListener('DOMContentLoaded', () => {
           credentials: 'include',
           body: JSON.stringify({ frames, top_k: 3 }),
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          let detail = `ASL API ${res.status}`;
+          try {
+            const errData = await res.json();
+            if (errData?.detail) detail = String(errData.detail);
+          } catch { }
+          appState.aslStats.apiErrors += 1;
+          appState.aslLastError = detail;
+          if (res.status === 503) {
+            // Prevent hammering while model is unavailable/loading.
+            appState.aslBackoffUntil = Date.now() + 2000;
+          }
+          if (uiStatusText) uiStatusText.textContent = `ASL error: ${detail}`;
+          return;
+        }
         const data = await res.json();
         const text = String(data?.prediction || '').trim();
         const confidence = Number(data?.confidence || 0);
@@ -1018,12 +1048,19 @@ document.addEventListener('DOMContentLoaded', () => {
         await handleFinalTranscript(text);
       } catch {
         // keep ASL mode resilient even when backend is warming up
+        appState.aslStats.apiErrors += 1;
+        appState.aslLastError = 'ASL request failed';
+        appState.aslBackoffUntil = Date.now() + 1200;
       } finally {
         const dt = performance.now() - started;
         appState.aslStats.completed += 1;
         appState.aslStats.avgLatencyMs =
           (appState.aslStats.avgLatencyMs * 0.8) + (dt * 0.2);
         appState.aslBusy = false;
+        if (appState.aslSkippedTicks > 0) {
+          appState.aslStats.droppedBusy += appState.aslSkippedTicks;
+          appState.aslSkippedTicks = 0;
+        }
         setStatusForState();
         if (appState.aslPendingStep) {
           appState.aslPendingStep = false;
@@ -1035,28 +1072,35 @@ document.addEventListener('DOMContentLoaded', () => {
     const tick = async () => {
       if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
       if (appState.aslBusy) {
-        appState.aslStats.droppedBusy += 1;
+        appState.aslSkippedTicks += 1;
         appState.aslPendingStep = true;
-        setStatusForState();
-        if (uiStatusText && appState.aslStats.droppedBusy % 5 === 0) {
-          uiStatusText.textContent =
-            `ASL backlog: dropped ${appState.aslStats.droppedBusy}, avg ${Math.round(appState.aslStats.avgLatencyMs)}ms`;
-        }
         return;
       }
       await processStep();
     };
 
+    const scheduleTick = () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      // If backend is slower than requested step, adapt so we don't flood.
+      const adaptiveMs = Math.max(
+        getAslStepMs(),
+        Math.round((appState.aslStats.avgLatencyMs || 0) * 0.9),
+      );
+      appState.aslTimer = window.setTimeout(() => {
+        tick().catch(() => { }).finally(() => scheduleTick());
+      }, Math.max(250, adaptiveMs));
+    };
+
     const sampleMs = Math.max(80, Math.floor(getAslStepMs() / 3));
     appState.aslFrameSampler = window.setInterval(sampleFrame, sampleMs);
     sampleFrame();
-    appState.aslTimer = window.setInterval(() => { tick().catch(() => { }); }, getAslStepMs());
     tick().catch(() => { });
+    scheduleTick();
   }
 
   function stopAslPipeline() {
     if (appState.aslTimer) {
-      clearInterval(appState.aslTimer);
+      clearTimeout(appState.aslTimer);
       appState.aslTimer = null;
     }
     if (appState.aslFrameSampler) {
