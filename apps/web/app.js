@@ -234,7 +234,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const old = localStorage.getItem(oldKey);
       if (old == null) return;
       localStorage.setItem(newKey, old);
-    } catch {}
+    } catch { }
   }
 
   function onAuthScopeMaybeChanged() {
@@ -467,7 +467,7 @@ document.addEventListener('DOMContentLoaded', () => {
       osc.connect(gain).connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.15);
-      setTimeout(() => { try { ctx.close?.(); } catch {} }, 300);
+      setTimeout(() => { try { ctx.close?.(); } catch { } }, 300);
     } catch { }
   }
 
@@ -602,7 +602,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function getAslMinConfidence() {
     const raw = parseFloat((aslMinConfInput?.value || '').trim());
-    return Number.isFinite(raw) ? Math.min(0.99, Math.max(0.1, raw)) : 0.4;
+    return Number.isFinite(raw) ? Math.min(0.99, Math.max(0.0, raw)) : 0.4;
   }
 
   function updateAslTuningLabels() {
@@ -623,7 +623,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (aslMinConfInput) {
         const saved = parseFloat(localStorage.getItem(scopedKey(KEY_BASE.ASL_MIN_CONF)) || '0.40');
-        aslMinConfInput.value = String(Number.isFinite(saved) ? Math.min(0.99, Math.max(0.1, saved)) : 0.4);
+        aslMinConfInput.value = String(Number.isFinite(saved) ? Math.min(0.99, Math.max(0.0, saved)) : 0.4);
       }
     } catch { }
     updateAslTuningLabels();
@@ -1039,9 +1039,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = await res.json();
         const text = String(data?.prediction || '').trim();
         const confidence = Number(data?.confidence || 0);
+        console.log(`[ASL API] Predicted: "${text}" with ${(confidence * 100).toFixed(1)}% confidence. Output: `, data.topK);
         if (!text || confidence < minConf) return;
 
-        const minGap = Math.max(450, Math.floor(getAslStepMs() * 0.9));
+        const minGap = Math.max(450, Math.floor(windowMs * 0.9));
         if (text === appState.aslLastPrediction && (now - appState.aslLastAt) < minGap) return;
         appState.aslLastPrediction = text;
         appState.aslLastAt = now;
@@ -1069,29 +1070,34 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     };
 
+    let activeApiRequests = 0;
+
     const tick = async () => {
       if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      if (appState.aslBusy) {
-        appState.aslSkippedTicks += 1;
-        appState.aslPendingStep = true;
+      if (activeApiRequests >= 10) {
+        if (uiStatusText) uiStatusText.textContent = "ASL Error: Model overloaded. Restarting stream...";
+        stopAslPipeline();
+        setTimeout(() => startAslPipeline().catch(() => { }), 1000);
         return;
       }
-      await processStep();
+      activeApiRequests++;
+      try {
+        await processStep();
+      } finally {
+        activeApiRequests--;
+      }
     };
 
     const scheduleTick = () => {
       if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      // If backend is slower than requested step, adapt so we don't flood.
-      const adaptiveMs = Math.max(
-        getAslStepMs(),
-        Math.round((appState.aslStats.avgLatencyMs || 0) * 0.9),
-      );
+      const stepMs = Math.max(200, getAslStepMs());
       appState.aslTimer = window.setTimeout(() => {
-        tick().catch(() => { }).finally(() => scheduleTick());
-      }, Math.max(250, adaptiveMs));
+        scheduleTick(); // immediately queue the next tick exactly on time
+        tick().catch(() => { }); // fire the API request asynchronously
+      }, stepMs);
     };
 
-    const sampleMs = Math.max(80, Math.floor(getAslStepMs() / 3));
+    const sampleMs = Math.max(40, Math.floor(getAslWindowMs() / 20)); // Ensure ~20 frames per window independently of step hop
     appState.aslFrameSampler = window.setInterval(sampleFrame, sampleMs);
     sampleFrame();
     tick().catch(() => { });
@@ -1107,8 +1113,6 @@ document.addEventListener('DOMContentLoaded', () => {
       clearInterval(appState.aslFrameSampler);
       appState.aslFrameSampler = null;
     }
-    appState.aslBusy = false;
-    appState.aslPendingStep = false;
     appState.aslFrameBuffer = [];
     try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
     appState.camStream = null;
@@ -1236,14 +1240,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const text = captions.getText();
     if (text.trim()) addHistoryEntry(text);
 
-    if (dirty && text.trim()) {
-      const saveIt = confirm('Save transcript before discarding? Click OK to save, Cancel to discard.');
-      if (saveIt) saveTranscript();
-      else {
-        captions.clearAll();
-        dirty = false;
-      }
-    }
     await stopPipeline();
   }
 
@@ -1332,7 +1328,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  const handleAslTuningChanged = () => {
+  const handleAslTuningInput = () => {
+    updateAslTuningLabels();
+  };
+
+  const handleAslTuningChange = () => {
     updateAslTuningLabels();
     persistAslTuning();
     if (appState.running && appState.mode === 'asl') {
@@ -1340,9 +1340,19 @@ document.addEventListener('DOMContentLoaded', () => {
       startAslPipeline().catch(() => { });
     }
   };
-  if (aslWindowMsInput) aslWindowMsInput.addEventListener('input', handleAslTuningChanged);
-  if (aslStepMsInput) aslStepMsInput.addEventListener('input', handleAslTuningChanged);
-  if (aslMinConfInput) aslMinConfInput.addEventListener('input', handleAslTuningChanged);
+
+  if (aslWindowMsInput) {
+    aslWindowMsInput.addEventListener('input', handleAslTuningInput);
+    aslWindowMsInput.addEventListener('change', handleAslTuningChange);
+  }
+  if (aslStepMsInput) {
+    aslStepMsInput.addEventListener('input', handleAslTuningInput);
+    aslStepMsInput.addEventListener('change', handleAslTuningChange);
+  }
+  if (aslMinConfInput) {
+    aslMinConfInput.addEventListener('input', handleAslTuningInput);
+    aslMinConfInput.addEventListener('change', handleAslTuningChange);
+  }
 
   // ---- Language prefs (scoped) ----
   loadSavedVoiceLangs();

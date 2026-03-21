@@ -130,6 +130,7 @@ class ASLInferenceService:
 
         self.device_name = "cuda" if self.device_name == "cuda" and torch.cuda.is_available() else "cpu"
         device = torch.device(self.device_name)
+        logger.info(f"ASL Inference initialized on device: {self.device_name.upper()}")
 
         checkpoint = torch.load(str(self.checkpoint_path), map_location="cpu")
         state = checkpoint.get("state_dict", checkpoint)
