@@ -89,6 +89,8 @@ export default function CameraScreen() {
 
   const [status, setStatus] = useState<RecordingStatus>('idle');
   const [translation, setTranslation] = useState<string>("");
+  const [pendingAsl, setPendingAsl] = useState<string>("");
+  const [isTranslatingAsl, setIsTranslatingAsl] = useState<boolean>(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
 
   const [mode, setMode] = useState<'asl' | 'stt'>('asl');
@@ -141,18 +143,28 @@ export default function CameraScreen() {
       es.addEventListener('error', (e: any) => console.error("❌ SSE Stream Error:", e.message || e));
 
       es.addEventListener('gloss_updated' as any, (event: any) => {
-         console.log("📥 Received gloss_updated:", event.data);
          try {
            const data = JSON.parse(event.data);
-           if (mounted && data.gloss_str !== undefined) setTranslation(data.gloss_str);
+           if (mounted && data.gloss_str !== undefined) {
+               setPendingAsl(data.gloss_str === "NOTHING" ? "" : data.gloss_str);
+           }
          } catch(e) {}
+      });
+
+      es.addEventListener('sentence_boundary' as any, (event: any) => {
+         if (mounted) {
+             setIsTranslatingAsl(true);
+             setPendingAsl("");
+         }
       });
       
       es.addEventListener('translation' as any, (event: any) => {
-         console.log("📥 Received translation:", event.data);
          try {
            const data = JSON.parse(event.data);
-           if (mounted && data.english) setTranslation(data.english);
+           if (mounted && data.english) {
+               setTranslation(prev => (prev ? prev + " " + data.english : data.english));
+               setIsTranslatingAsl(false);
+           }
          } catch(e) {}
       });
     };
@@ -222,6 +234,9 @@ export default function CameraScreen() {
       clearSTT();
     } else {
       setTranslation('');
+      setPendingAsl('');
+      setIsTranslatingAsl(false);
+      fetch(`${BACKEND_URL}/clear`, { method: 'POST' }).catch(() => {});
       if (status === 'paused') setStatus('idle');
     }
   };
@@ -287,6 +302,8 @@ export default function CameraScreen() {
 
         <TranslationBubble
           translation={translation}
+          pendingAsl={pendingAsl}
+          isTranslatingAsl={isTranslatingAsl}
           status={status}
           onCopy={handleCopy}
           onSave={handleSaveAction}

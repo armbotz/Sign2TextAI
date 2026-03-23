@@ -7,6 +7,8 @@ type RecordingStatus = 'idle' | 'recording' | 'paused';
 
 export default function TranslationBubble({
   translation,
+  pendingAsl = "",
+  isTranslatingAsl = false,
   status,
   onCopy,
   onSave,
@@ -20,6 +22,8 @@ export default function TranslationBubble({
   onFontSizeChange,
 }: {
   translation: string;
+  pendingAsl?: string;
+  isTranslatingAsl?: boolean;
   status: RecordingStatus;
   onCopy: () => void;
   onSave: () => void;
@@ -53,10 +57,22 @@ export default function TranslationBubble({
         </View>
       </View>
       <Text style={[styles.translationText, { fontSize, lineHeight: Math.round(fontSize * 1.4) }]}>
-        {displayed}
-        {mode === 'asl' && status === 'recording' && <View style={styles.cursor} />}
-        {!displayed && mode === 'asl' && <Text style={styles.placeholderText}>Waiting for ASL...</Text>}
-        {!displayed && mode === 'stt' && <Text style={styles.placeholderText}>{recognizing ? 'Listening...' : 'No speech detected'}</Text>}
+        {mode === 'stt' ? (
+          sttTranscript || <Text style={styles.placeholderText}>{recognizing ? 'Listening...' : 'No speech detected'}</Text>
+        ) : (
+          <Text>
+            {translation ? <Text>{translation}{' '}</Text> : null}
+            {isTranslatingAsl ? (
+              <Text style={styles.translatingText}>[Translating...]</Text>
+            ) : pendingAsl ? (
+              <Text style={styles.pendingText}>{pendingAsl}</Text>
+            ) : null}
+            {(!translation && !pendingAsl && !isTranslatingAsl) && (
+              <Text style={styles.placeholderText}>Waiting for ASL...</Text>
+            )}
+            {status === 'recording' && <View style={styles.cursor} />}
+          </Text>
+        )}
       </Text>
 
       <View style={styles.sliderContainer}>
@@ -83,6 +99,8 @@ const styles = StyleSheet.create({
   actionIcon: { padding: 4 },
   translationText: { color: 'white', fontSize: 18, fontWeight: '500', lineHeight: 24 },
   placeholderText: { color: 'rgba(255,255,255,0.3)', fontStyle: 'italic' },
+  pendingText: { color: 'rgba(255,255,255,0.5)' },
+  translatingText: { color: '#fbbf24', fontStyle: 'italic' },
   cursor: { width: 8, height: 20, backgroundColor: '#ffffffff', marginBottom: -4 },
   sliderContainer: { marginTop: 12, flexDirection: 'row', alignItems: 'center' },
   sliderValue: { color: '#9ca3af', marginLeft: 12, width: 56, textAlign: 'right', fontWeight: '600' },
