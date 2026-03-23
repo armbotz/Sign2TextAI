@@ -285,11 +285,6 @@ class EventBus:
         q: queue.Queue = queue.Queue(maxsize=self._maxsize)
         with self._lock:
             self._subscribers.add(q)
-            for event in self._recent:
-                try:
-                    q.put_nowait(event)
-                except queue.Full:
-                    pass
         return q
 
     def unsubscribe(self, q: queue.Queue):

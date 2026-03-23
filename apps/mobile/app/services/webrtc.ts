@@ -12,7 +12,7 @@ let localStream: MediaStream | null = null;
 
 export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
   // 1. Get local camera stream
-  const devices = await mediaDevices.enumerateDevices();
+  const devices: any[] = await mediaDevices.enumerateDevices() as any[];
   const videoSourceId = devices.find(
     (device: any) => device.kind === 'videoinput' && device.facing === (isFront ? 'front' : 'environment')
   );
@@ -27,7 +27,7 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
       },
       facingMode: isFront ? 'user' : 'environment',
       optional: videoSourceId ? [{ sourceId: videoSourceId }] : [],
-    },
+    } as any,
   });
 
   localStream = stream as MediaStream;
@@ -53,13 +53,13 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
     } else {
       const checkState = () => {
         if (peerConnection?.iceGatheringState === 'complete') {
-          if (peerConnection) peerConnection.onicegatheringstatechange = null;
+          if (peerConnection) (peerConnection as any).onicegatheringstatechange = null;
           resolve();
         }
       };
-      if (peerConnection) peerConnection.onicegatheringstatechange = checkState;
+      if (peerConnection) (peerConnection as any).onicegatheringstatechange = checkState;
       setTimeout(() => {
-        if (peerConnection) peerConnection.onicegatheringstatechange = null;
+        if (peerConnection) (peerConnection as any).onicegatheringstatechange = null;
         resolve();
       }, 2000);
     }
