@@ -81,7 +81,90 @@ from pydantic import BaseModel
 # ─────────────────────────────────────────────────────────────────────
 # Import everything from the inference module — no logic duplication
 # ─────────────────────────────────────────────────────────────────────
-import new_Inference as inf
+import sys
+import os
+import threading
+import time
+
+# Import webcam_pro_final as inf instead of new_Inference
+backend_dir = os.path.dirname(os.path.abspath(__file__))
+tools_dir = os.path.abspath(os.path.join(backend_dir, "..", "..", "tools", "kokos_model_code_checkpoint"))
+if tools_dir not in sys.path:
+    sys.path.append(tools_dir)
+
+import webcam_pro_final as inf
+
+# --- Mocking missing constants ---
+inf.DEFAULT_OLLAMA_URL = "http://localhost:11434"
+inf.DEFAULT_OLLAMA_MODEL = "llama3"
+inf.SENTENCE_REST_FRAMES = 15
+inf.SENTENCE_MIN_SIGNS = 2
+
+# --- Mocking missing classes ---
+class MockGlossBuffer:
+    def __init__(self):
+        self.is_active = True
+        self.current_gloss = []
+        self.current_gloss_str = ""
+        self.translations = []
+        self.last_translation = None
+        self.size = 0
+
+    def add(self, label, conf):
+        self.current_gloss.append(label)
+        self.current_gloss_str = " ".join(self.current_gloss)
+        self.size = len(self.current_gloss)
+        return True
+
+    def flush(self):
+        tokens = list(self.current_gloss)
+        self.clear()
+        return tokens
+
+    def clear(self):
+        self.current_gloss.clear()
+        self.current_gloss_str = ""
+        self.size = 0
+
+    def add_translation(self, text):
+        self.translations.append(text)
+        self.last_translation = text
+
+class MockSentenceBoundaryDetector:
+    def __init__(self, rest_frames_threshold=15, min_signs=2):
+        self.rest_frames_threshold = rest_frames_threshold
+
+    def notify_sign_added(self):
+        pass
+
+    def update(self, hands_raised, motion, gloss_size):
+        # Mock triggering a sentence boundary every 3 signs
+        return gloss_size >= 3
+
+    def reset(self):
+        pass
+
+class MockOllamaTranslator:
+    def __init__(self, url="", model="", timeout=15.0):
+        self.is_available = True
+        self.is_translating = False
+
+    def check_availability(self):
+        pass
+
+    def translate_async(self, tokens, callback):
+        def _run():
+            self.is_translating = True
+            time.sleep(1.0)
+            mock_trans = "Mock translation for: " + " ".join(tokens)
+            callback(mock_trans)
+            self.is_translating = False
+        threading.Thread(target=_run, daemon=True).start()
+
+# Bind mocks to inf
+inf.GlossBuffer = MockGlossBuffer
+inf.SentenceBoundaryDetector = MockSentenceBoundaryDetector
+inf.OllamaTranslator = MockOllamaTranslator
 
 logger = logging.getLogger("asl_api")
 logging.basicConfig(

@@ -44,3 +44,4 @@ google-cloud-speech
 google-cloud-texttospeech
 httpx
 itsdangerous
+rtmlib
