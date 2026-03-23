@@ -80,6 +80,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from dotenv import load_dotenv
+load_dotenv()
+import google.generativeai as genai
+
 # ─────────────────────────────────────────────────────────────────────
 # Import everything from the inference module — no logic duplication
 # ─────────────────────────────────────────────────────────────────────
@@ -146,10 +150,23 @@ class MockSentenceBoundaryDetector:
     def reset(self):
         pass
 
-class MockOllamaTranslator:
+import os
+from dotenv import load_dotenv
+load_dotenv()
+import google.generativeai as genai
+
+class GeminiTranslator:
     def __init__(self, url="", model="", timeout=15.0):
         self.is_available = True
         self.is_translating = False
+        self._model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite-preview")
+        
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if api_key and api_key != "your_gemini_api_key_here":
+            genai.configure(api_key=api_key)
+            self._model = genai.GenerativeModel(self._model_name)
+        else:
+            self._model = None
 
     def check_availability(self):
         pass
@@ -157,16 +174,37 @@ class MockOllamaTranslator:
     def translate_async(self, tokens, callback):
         def _run():
             self.is_translating = True
-            time.sleep(1.0)
-            mock_trans = "Mock translation for: " + " ".join(tokens)
-            callback(mock_trans)
+            
+            if not self._model:
+                time.sleep(1.0)
+                callback("Mock: " + " ".join(tokens))
+                self.is_translating = False
+                return
+                
+            prompt = (
+                "You are an expert ASL to English translator. "
+                "Convert the following exact sequence of raw ASL gloss tokens into a natural, grammatically correct English sentence. "
+                "Respond ONLY with the final translated English sentence, nothing else.\n\n"
+                f"ASL Glosses: {' '.join(tokens)}\n"
+            )
+            
+            try:
+                response = self._model.generate_content(prompt)
+                english = response.text.strip().replace('\n', ' ')
+                callback(english)
+            except Exception as e:
+                print(f"Gemini error: {e}")
+                callback(" ".join(tokens).capitalize() + ".")
+                
             self.is_translating = False
+            
+        import threading
         threading.Thread(target=_run, daemon=True).start()
 
 # Bind mocks to inf
 inf.GlossBuffer = MockGlossBuffer
 inf.SentenceBoundaryDetector = MockSentenceBoundaryDetector
-inf.OllamaTranslator = MockOllamaTranslator
+inf.OllamaTranslator = GeminiTranslator
 
 logger = logging.getLogger("asl_api")
 logging.basicConfig(
@@ -182,6 +220,7 @@ class WebRTCFrameBuffer:
     def __init__(self):
         self._frame = None
         self._lock = threading.Lock()
+        self._new_frame_event = threading.Event()
         self.W = 640
         self.H = 480
 
@@ -189,10 +228,15 @@ class WebRTCFrameBuffer:
         with self._lock:
             self._frame = frame
             self.H, self.W = frame.shape[:2]
+        self._new_frame_event.set()
 
     def read(self):
-        with self._lock:
-            return self._frame.copy() if self._frame is not None else None
+        if self._new_frame_event.wait(timeout=1.0):
+            with self._lock:
+                f = self._frame.copy() if self._frame is not None else None
+            self._new_frame_event.clear()
+            return f
+        return None
 
     def release(self):
         pass
@@ -1492,7 +1536,9 @@ async def sse_stream(request: Request):
                 try:
                     event = q.get_nowait()
                     last_data_time = time.time()
-                    yield f"data: {json.dumps(event)}\n\n"
+                    e_type = event.get("event", "message")
+                    e_data = event.get("data", event)
+                    yield f"event: {e_type}\ndata: {json.dumps(e_data)}\n\n"
                 except queue.Empty:
                     now = time.time()
                     if now - last_data_time > 15.0:

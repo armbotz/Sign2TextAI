@@ -18,7 +18,7 @@ import Svg, { Path } from 'react-native-svg';
 
 // WebRTC & SSE
 import { RTCView, MediaStream } from 'react-native-webrtc';
-import { initWebRTC, cleanupWebRTC, BACKEND_URL, toggleCameraFacing } from './services/webrtc';
+import { initWebRTC, cleanupWebRTC, BACKEND_URL } from './services/webrtc';
 import EventSource from 'react-native-sse';
 
 const { width } = Dimensions.get('window');
@@ -97,7 +97,7 @@ export default function CameraScreen() {
   const [fontSize, setFontSize] = useState<number>(20);
   const { sttCombined, recognizing, start: startSTT, stop: stopSTT, clear: clearSTT } = useSpeechRecognition();
 
-  const [facing, setFacing] = useState<'front' | 'back'>('back');
+  const [facing, setFacing] = useState<'front' | 'back'>('front');
 
   const leftGlowAnim = useRef(new Animated.Value(0)).current;
   const rightGlowAnim = useRef(new Animated.Value(0)).current;
@@ -136,13 +136,24 @@ export default function CameraScreen() {
       if (mounted) setLocalStream(stream);
 
       es = new EventSource(`${BACKEND_URL}/stream`);
+      
+      es.addEventListener('open', () => console.log("✅ SSE Stream Opened!"));
+      es.addEventListener('error', (e: any) => console.error("❌ SSE Stream Error:", e.message || e));
+
       es.addEventListener('gloss_updated' as any, (event: any) => {
-         const data = JSON.parse(event.data);
-         if (mounted && data.gloss_str) setTranslation(data.gloss_str);
+         console.log("📥 Received gloss_updated:", event.data);
+         try {
+           const data = JSON.parse(event.data);
+           if (mounted && data.gloss_str !== undefined) setTranslation(data.gloss_str);
+         } catch(e) {}
       });
+      
       es.addEventListener('translation' as any, (event: any) => {
-         const data = JSON.parse(event.data);
-         console.log("Full translation:", data.english);
+         console.log("📥 Received translation:", event.data);
+         try {
+           const data = JSON.parse(event.data);
+           if (mounted && data.english) setTranslation(data.english);
+         } catch(e) {}
       });
     };
 
@@ -156,7 +167,7 @@ export default function CameraScreen() {
          es.close();
       }
     };
-  }, []);
+  }, [facing]);
 
   // Send starts and stops to the backend API when mode changes
   useEffect(() => {
@@ -217,10 +228,7 @@ export default function CameraScreen() {
 
   // Flip the dang camera
   const flipCamera = () => {
-    setFacing(f => {
-      toggleCameraFacing();
-      return f === 'front' ? 'back' : 'front';
-    });
+    setFacing(f => (f === 'front' ? 'back' : 'front'));
   };
 
   // Save translation text

@@ -46,4 +46,5 @@ httpx
 itsdangerous
 rtmlib
 aiortc
-aiohttp
+aiohttpgoogle-generativeai
+python-dotenv

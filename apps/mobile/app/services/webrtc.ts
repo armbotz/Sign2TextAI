@@ -46,14 +46,35 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
   const offer = await peerConnection.createOffer({});
   await peerConnection.setLocalDescription(offer);
 
+  // Wait for ICE gathering so the SDP actually contains the phone's networking candidates
+  await new Promise<void>((resolve) => {
+    if (peerConnection?.iceGatheringState === 'complete') {
+      resolve();
+    } else {
+      const checkState = () => {
+        if (peerConnection?.iceGatheringState === 'complete') {
+          if (peerConnection) peerConnection.onicegatheringstatechange = null;
+          resolve();
+        }
+      };
+      if (peerConnection) peerConnection.onicegatheringstatechange = checkState;
+      setTimeout(() => {
+        if (peerConnection) peerConnection.onicegatheringstatechange = null;
+        resolve();
+      }, 2000);
+    }
+  });
+
+  const finalOffer = peerConnection.localDescription || offer;
+
   // 5. Signal the Backend to get the Answer
   try {
     const response = await fetch(`${BACKEND_URL}/offer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        sdp: offer.sdp,
-        type: offer.type,
+        sdp: finalOffer.sdp,
+        type: finalOffer.type,
       }),
     });
     
@@ -82,14 +103,4 @@ export const cleanupWebRTC = () => {
   }
   localStream = null;
   peerConnection = null;
-};
-
-export const toggleCameraFacing = () => {
-  if (localStream) {
-    localStream.getVideoTracks().forEach((track: any) => {
-      if (typeof track._switchCamera === 'function') {
-        track._switchCamera();
-      }
-    });
-  }
 };
