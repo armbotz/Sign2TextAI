@@ -73,6 +73,8 @@ from typing import Any, Dict, List, Optional, Set
 import cv2
 import numpy as np
 import torch
+import uuid
+from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -174,11 +176,40 @@ logging.basicConfig(
 
 
 # ═════════════════════════════════════════════════════════════════════
+# WEBRTC GLOBAL STATE
+# ═════════════════════════════════════════════════════════════════════
+class WebRTCFrameBuffer:
+    def __init__(self):
+        self._frame = None
+        self._lock = threading.Lock()
+        self.W = 640
+        self.H = 480
+
+    def update(self, frame):
+        with self._lock:
+            self._frame = frame
+            self.H, self.W = frame.shape[:2]
+
+    def read(self):
+        with self._lock:
+            return self._frame.copy() if self._frame is not None else None
+
+    def release(self):
+        pass
+
+active_webrtc_camera = None
+pcs = set()
+
+class OfferRequest(BaseModel):
+    sdp: str
+    type: str
+
+# ═════════════════════════════════════════════════════════════════════
 # REQUEST / RESPONSE MODELS
 # ═════════════════════════════════════════════════════════════════════
 class StartRequest(BaseModel):
     checkpoint: Optional[str] = None
-    camera_id: Optional[int] = None
+    camera_id: Optional[str] = None
     conf_threshold: Optional[float] = None
     ollama_model: Optional[str] = None
     disable_translation: Optional[bool] = None
@@ -339,7 +370,7 @@ class InferencePipeline:
     def start(
         self,
         checkpoint: str,
-        camera_id: int = 0,
+        camera_id="webrtc",
         conf_threshold: float = 0.25,
         rtmw_mode: str = "performance",
         rtmw_backend: str = "onnxruntime",
@@ -385,7 +416,13 @@ class InferencePipeline:
         # Every per-run component is brand new — no stale state.
         logger.info(f"Opening camera {camera_id}...")
         try:
-            self._camera = inf.CameraThread(camera_id)
+            if str(camera_id).startswith("webrtc"):
+                global active_webrtc_camera
+                if active_webrtc_camera is None:
+                    active_webrtc_camera = WebRTCFrameBuffer()
+                self._camera = active_webrtc_camera
+            else:
+                self._camera = inf.CameraThread(int(camera_id))
         except Exception as e:
             logger.error(f"Failed to open camera {camera_id}: {e}")
             raise RuntimeError(f"Camera {camera_id} failed: {e}")
@@ -1097,10 +1134,11 @@ class InferencePipeline:
                 self._current_feat = feat
 
                 # ── Sign spotting (auto-detect) ──
-                segment = self._spotter.update(feat)
-                if segment is not None:
+                result = self._spotter.update(feat)
+                if result is not None:
+                    seg, _ = result
                     try:
-                        self._do_classify(segment)
+                        self._do_classify(seg)
                     except Exception as e:
                         logger.error(f"Classification failed: {e}")
                         logger.error(traceback.format_exc())
@@ -1245,7 +1283,7 @@ pipeline = InferencePipeline(event_bus)
 # Default config — can be overridden via CLI args or /start request
 _default_config = {
     "checkpoint": str(inf.DEFAULT_CHECKPOINT),
-    "camera_id": 0,
+    "camera_id": "webrtc",
     "conf_threshold": 0.25,
     "rtmw_mode": "performance",
     "rtmw_backend": "onnxruntime",
@@ -1287,6 +1325,48 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# POST /offer — WebRTC signaling endpoint
+# ─────────────────────────────────────────────────────────────────────
+@app.post("/offer")
+async def offer(params: OfferRequest):
+    offer = RTCSessionDescription(sdp=params.sdp, type=params.type)
+    pc = RTCPeerConnection()
+    pcs.add(pc)
+
+    @pc.on("connectionstatechange")
+    async def on_connectionstatechange():
+        logger.info(f"WebRTC Connection state is {pc.connectionState}")
+        if pc.connectionState == "failed" or pc.connectionState == "closed":
+            pcs.discard(pc)
+
+    @pc.on("track")
+    def on_track(track):
+        logger.info(f"WebRTC Track received: {track.kind}")
+        if track.kind == "video":
+            global active_webrtc_camera
+            if active_webrtc_camera is None:
+                active_webrtc_camera = WebRTCFrameBuffer()
+
+            async def consume_track():
+                while True:
+                    try:
+                        frame = await track.recv()
+                        img = frame.to_ndarray(format="bgr24")
+                        active_webrtc_camera.update(img)
+                    except Exception as e:
+                        logger.info(f"WebRTC Track ended: {e}")
+                        break
+            
+            asyncio.create_task(consume_track())
+
+    await pc.setRemoteDescription(offer)
+    answer = await pc.createAnswer()
+    await pc.setLocalDescription(answer)
+
+    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1525,6 +1605,7 @@ async def root():
             "GET /status": "Current state snapshot (JSON)",
             "GET /stream": "Server-Sent Events (real-time)",
             "GET /video_feed": "MJPEG camera stream",
+            "POST /offer": "WebRTC signaling endpoint",
             "POST /manual_sign": "Toggle manual recording [S]",
             "POST /threshold": "Set confidence {value: 0.25}",
             "POST /clear": "Clear translations/history [C]",
@@ -1549,7 +1630,7 @@ def parse_args():
         help="Override default checkpoint path",
     )
     p.add_argument(
-        "--camera", type=int, default=None,
+        "--camera", type=str, default="webrtc",
         help="Override camera ID",
     )
     p.add_argument(

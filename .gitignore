@@ -43,3 +43,5 @@ asl_pipeline.egg-info/
 htmlcov/
 .idea/
 .vscode/
+
+package-lock.json

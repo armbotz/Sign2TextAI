@@ -45,3 +45,5 @@ google-cloud-texttospeech
 httpx
 itsdangerous
 rtmlib
+aiortc
+aiohttp

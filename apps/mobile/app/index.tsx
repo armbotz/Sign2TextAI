@@ -1,4 +1,3 @@
-import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,14 +16,12 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
-const { width } = Dimensions.get('window');
+// WebRTC & SSE
+import { RTCView, MediaStream } from 'react-native-webrtc';
+import { initWebRTC, cleanupWebRTC, BACKEND_URL, toggleCameraFacing } from './services/webrtc';
+import EventSource from 'react-native-sse';
 
-const MOCK_WORDS: string[] = [
-  "Can", "you", "get", "the", "door.",
-  "The", "moon", "fell", "again.",
-  "There", "are", "no", "more", "hotdogs.",
-  "I", "think", "I", "left", "the", "oven", "on."
-];
+const { width } = Dimensions.get('window');
 
 type RecordingStatus = 'idle' | 'recording' | 'paused';
 
@@ -44,34 +41,20 @@ function TopBar({ top, onSettings }: { top?: number, onSettings?: () => void }) 
   );
 }
 
-function CameraBackground({ permission, onRequestPermission, cameraKey, cameraRef, facing, onMountError }:
-  { permission: any, onRequestPermission: () => void, cameraKey: number, cameraRef: React.MutableRefObject<any>, facing: 'front' | 'back', onMountError?: (err: any) => void }) {
-  // Placeholder while checking permission
-  if (!permission || !permission.camera) {
-    return <View style={styles.cameraPlaceholder} />;
-  }
-
-  // Need both camera and speech permissions
-  if (!permission.camera.granted || !permission.speech?.granted) {
+function CameraBackground({ stream }: { stream: MediaStream | null }) {
+  if (!stream) {
     return (
       <View style={[styles.cameraPlaceholder, styles.permissionDeniedContainer]}>
-        <Text style={styles.permissionText}>We need your permission to use the camera and speech recognition</Text>
-        <TouchableOpacity onPress={onRequestPermission} style={styles.requestButton}>
-          <Text style={styles.requestButtonText}>Grant permission</Text>
-        </TouchableOpacity>
+        <Text style={styles.permissionText}>Initializing Camera...</Text>
       </View>
     );
   }
 
   return (
-    // Camera!!!!!!!
-    <CameraView
-      key={cameraKey}
-      ref={(r: any) => (cameraRef.current = r)}
+    <RTCView
+      streamURL={stream.toURL()}
       style={StyleSheet.absoluteFill}
-      facing={facing}
-      onCameraReady={() => console.log('Camera worky')}
-      onMountError={(err: any) => { console.warn('Camera mount error', err); onMountError?.(err); }}
+      objectFit="cover"
     />
   );
 }
@@ -106,103 +89,83 @@ export default function CameraScreen() {
 
   const [status, setStatus] = useState<RecordingStatus>('idle');
   const [translation, setTranslation] = useState<string>("");
-  const intervalRef = useRef<any>(null);
-  const [cameraKey, setCameraKey] = useState(0);
-  const cameraRef = useRef<any>(null);
-  const mountErrorAttempts = useRef(0);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
 
   const [mode, setMode] = useState<'asl' | 'stt'>('asl');
   const [prevASL, setPrevASL] = useState<string>('');
   const [prevStatus, setPrevStatus] = useState<RecordingStatus>('idle');
   const [fontSize, setFontSize] = useState<number>(20);
-  const { sttCombined, recognizing, start: startSTT, stop: stopSTT, requestPermissions: requestSpeechPermissions, clear: clearSTT } = useSpeechRecognition();
+  const { sttCombined, recognizing, start: startSTT, stop: stopSTT, clear: clearSTT } = useSpeechRecognition();
 
   const [facing, setFacing] = useState<'front' | 'back'>('back');
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
-  const [speechPermission, setSpeechPermission] = useState<any>(null);
 
   const leftGlowAnim = useRef(new Animated.Value(0)).current;
   const rightGlowAnim = useRef(new Animated.Value(0)).current;
   const warningOpacity = useRef(new Animated.Value(0)).current;
 
+  // Render glow functionality
   const triggerGlow = (side: 'left' | 'right') => {
     const animValue = side === 'left' ? leftGlowAnim : rightGlowAnim;
     animValue.setValue(0);
     warningOpacity.setValue(0);
 
-    // Animate glow and text simultaneously
     const animations = [
       Animated.sequence([
-        Animated.timing(animValue, {
-          toValue: 1,
-          duration: 300,
-          useNativeDriver: true,
-        }),
-        Animated.timing(animValue, {
-          toValue: 0,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
+        Animated.timing(animValue, { toValue: 1, duration: 300, useNativeDriver: true }),
+        Animated.timing(animValue, { toValue: 0, duration: 1000, useNativeDriver: true }),
       ])
     ];
 
-    // Only show text if we're actively recording
     if (status === 'recording') {
-      animations.push(
-        Animated.sequence([
-          Animated.timing(warningOpacity, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(warningOpacity, {
-            toValue: 0,
-            duration: 1000,
-            useNativeDriver: true,
-          }),
-        ])
-      );
+      animations.push(Animated.sequence([
+        Animated.timing(warningOpacity, { toValue: 1, duration: 300, useNativeDriver: true }),
+        Animated.timing(warningOpacity, { toValue: 0, duration: 1000, useNativeDriver: true }),
+      ]));
     }
-
     Animated.parallel(animations).start();
   };
 
+  // WebRTC & SSE Initialization
   useEffect(() => {
-    // Get current speech permissions on mount
-    ExpoSpeechRecognitionModule.getPermissionsAsync()
-      .then(res => setSpeechPermission(res))
-      .catch(err => console.warn('Speech permission check failed', err));
+    let es: EventSource | null = null;
+    let mounted = true;
 
-    if (status === 'recording') {
-      intervalRef.current = setInterval(() => {
-        const randomWord = MOCK_WORDS[Math.floor(Math.random() * MOCK_WORDS.length)];
-        setTranslation(prev => prev + (prev ? " " : "") + randomWord);
-      }, 1500);
-    } else {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    }
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
+    const setup = async () => {
+      cleanupWebRTC();
+      const stream = await initWebRTC(facing === 'front');
+      if (mounted) setLocalStream(stream);
+
+      es = new EventSource(`${BACKEND_URL}/stream`);
+      es.addEventListener('gloss_updated' as any, (event: any) => {
+         const data = JSON.parse(event.data);
+         if (mounted && data.gloss_str) setTranslation(data.gloss_str);
+      });
+      es.addEventListener('translation' as any, (event: any) => {
+         const data = JSON.parse(event.data);
+         console.log("Full translation:", data.english);
+      });
     };
-  }, [status]);
 
-  // Speech recognition handled by useSpeechRecognition() hook
+    setup();
 
-  // Request both camera and speech permissions together
-  const requestPermission = async () => {
-    try {
-      const camRes = await requestCameraPermission?.();
-      const speechRes = await requestSpeechPermissions();
-      setSpeechPermission(speechRes);
-      if (!camRes?.granted || !speechRes?.granted) {
-        console.warn('Permissions not granted', camRes, speechRes);
-        return;
+    return () => {
+      mounted = false;
+      cleanupWebRTC();
+      if (es) {
+         es.removeAllEventListeners();
+         es.close();
       }
-      console.log('Camera and speech permissions granted');
-    } catch (err) {
-      console.warn('Error requesting permissions', err);
+    };
+  }, []);
+
+  // Send starts and stops to the backend API when mode changes
+  useEffect(() => {
+    if (status === 'recording') {
+        fetch(`${BACKEND_URL}/start`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+    } else if (status === 'paused' || status === 'idle') {
+        fetch(`${BACKEND_URL}/stop`, { method: 'POST' }).catch(() => {});
     }
-  };
+  }, [status]);
 
   // STT start/stop are handled by the hook
 
@@ -254,7 +217,10 @@ export default function CameraScreen() {
 
   // Flip the dang camera
   const flipCamera = () => {
-    setFacing(f => (f === 'front' ? 'back' : 'front'));
+    setFacing(f => {
+      toggleCameraFacing();
+      return f === 'front' ? 'back' : 'front';
+    });
   };
 
   // Save translation text
@@ -272,19 +238,7 @@ export default function CameraScreen() {
       <TopBar top={insets.top + 12} onSettings={() => router.push('/settings' as any)} />
 
       <View style={styles.cameraContainer} pointerEvents="box-none">
-        <CameraBackground
-          permission={{ camera: cameraPermission, speech: speechPermission }}
-          onRequestPermission={requestPermission}
-          cameraKey={cameraKey}
-          cameraRef={cameraRef}
-          facing={facing}
-          onMountError={(err: any) => {
-            if (mountErrorAttempts.current < 2) {
-              mountErrorAttempts.current++;
-              setTimeout(() => setCameraKey(k => k + 1), 40);
-            }
-          }}
-        />
+        <CameraBackground stream={localStream} />
 
         <Animated.View style={[styles.glowOverlay, styles.glowLeft, {
           opacity: leftGlowAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.7] }),
