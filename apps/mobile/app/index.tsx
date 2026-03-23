@@ -9,7 +9,7 @@ import TranslationBubble from './components/TranslationBubble';
 import useSpeechRecognition from './hooks/useSpeechRecognition';
 import BottomControls from './components/BottomControls';
 
-import { RotateCw } from 'lucide-react-native';
+import { RotateCw, Settings } from 'lucide-react-native';
 
 import {
   Animated, Clipboard, Dimensions, StyleSheet,
@@ -28,10 +28,16 @@ const MOCK_WORDS: string[] = [
 
 type RecordingStatus = 'idle' | 'recording' | 'paused';
 
-function TopBar({ top }: { top?: number }) {
+function TopBar({ top, onSettings }: { top?: number, onSettings?: () => void }) {
   return (
     <View style={[styles.topBar, top ? { top } : null]}>
-      <View style={{ flex: 1 }} />
+      <View style={{ flex: 1, alignItems: 'flex-start' }}>
+        {onSettings && (
+          <TouchableOpacity style={styles.iconButton} onPress={onSettings}>
+            <Settings color="white" size={20} />
+          </TouchableOpacity>
+        )}
+      </View>
       <Text style={styles.appName}>SIGN2TEXT</Text>
       <View style={{ flex: 1 }} />
     </View>
@@ -248,11 +254,7 @@ export default function CameraScreen() {
 
   // Flip the dang camera
   const flipCamera = () => {
-    setFacing(f => {
-      const next = f === 'front' ? 'back' : 'front';
-      setCameraKey(k => k + 1);
-      return next;
-    });
+    setFacing(f => (f === 'front' ? 'back' : 'front'));
   };
 
   // Save translation text
@@ -267,7 +269,7 @@ export default function CameraScreen() {
 
   return (
     <View style={styles.screenContainer}>
-      <TopBar top={insets.top + 12} />
+      <TopBar top={insets.top + 12} onSettings={() => router.push('/settings' as any)} />
 
       <View style={styles.cameraContainer} pointerEvents="box-none">
         <CameraBackground

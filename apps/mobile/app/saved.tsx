@@ -63,22 +63,22 @@ export default function SavedScreen() {
           savedTranslations.map((item) => (
             <View key={item.id} style={styles.card}>
               <View style={styles.cardHeader}>
-                 <Text style={styles.dateText}>{item.date}</Text>
+                <Text style={styles.dateText}>{item.date}</Text>
               </View>
               <Text style={styles.cardText}>{item.text}</Text>
               <View style={styles.cardActions}>
-                  <TouchableOpacity onPress={() => Clipboard.setString(item.text)} style={styles.cardBtn}>
-                    <Copy size={14} color="#cfefff" />
-                    <Text style={styles.cardBtnText}>Copy</Text>
-                 </TouchableOpacity>
-                  <TouchableOpacity onPress={() => exportTranslation(item)} style={[styles.cardBtn, styles.exportBtn]}>
-                   <Save size={14} color="#cfefff" />
-                   <Text style={styles.cardBtnText}>Export</Text>
-                 </TouchableOpacity>
-                  <TouchableOpacity onPress={() => deleteTranslation(item.id)} style={[styles.cardBtn, styles.deleteBtn]}>
-                    <Trash2 size={14} color="#ff9494" />
-                    <Text style={[styles.cardBtnText, styles.deleteText]}>Delete</Text>
-                 </TouchableOpacity>
+                <TouchableOpacity onPress={() => Clipboard.setString(item.text)} style={styles.cardBtn}>
+                  <Copy size={14} color="#cfefff" />
+                  <Text style={styles.cardBtnText}>Copy</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => exportTranslation(item)} style={[styles.cardBtn, styles.exportBtn]}>
+                  <Save size={14} color="#cfefff" />
+                  <Text style={styles.cardBtnText}>Export</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => deleteTranslation(item.id)} style={[styles.cardBtn, styles.deleteBtn]}>
+                  <Trash2 size={14} color="#ff9494" />
+                  <Text style={[styles.cardBtnText, styles.deleteText]}>Delete</Text>
+                </TouchableOpacity>
               </View>
             </View>
           ))
@@ -89,7 +89,7 @@ export default function SavedScreen() {
 }
 
 const styles = StyleSheet.create({
-  savedContainer: { flex: 1, backgroundColor: '#131828' },
+  savedContainer: { flex: 1, backgroundColor: '#17151fff' },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 60, paddingBottom: 16, backgroundColor: '##0c1020', borderBottomWidth: 1, borderBottomColor: '#141825ff' },
   backButton: { padding: 8, marginLeft: -8 },
   headerTitle: { fontSize: 18, fontWeight: 'bold', color: '#e6f5ff' },
@@ -97,7 +97,7 @@ const styles = StyleSheet.create({
   emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', marginTop: 100 },
   emptyIconCircle: { width: 80, height: 80, borderRadius: 40, backgroundColor: '#0e2630ff', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
   emptyText: { color: '#9fb6c8', fontSize: 14, fontWeight: '500' },
-  card: { backgroundColor: '#1a283bff', borderRadius: 16, padding: 16, marginBottom: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 3, borderWidth: 1, borderColor: '#08304a' },
+  card: { backgroundColor: '#222234ff', borderRadius: 16, padding: 16, marginBottom: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 3, borderWidth: 1, borderColor: '#08304a' },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   langBadge: { backgroundColor: 'rgba(10,126,164,0.12)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
   langText: { color: '#bfefff', fontSize: 10, fontWeight: '700' },
