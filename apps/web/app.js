@@ -956,11 +956,14 @@ document.addEventListener('DOMContentLoaded', () => {
     abortInFlight();
   }
 
-  async function startAslPipeline() {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-    appState.camStream = stream;
-    if (videoEl) videoEl.srcObject = stream;
-    if (videoEl) await videoEl.play().catch(() => { });
+  async function startAslPipeline(keepCamera = false) {
+    if (!keepCamera || !appState.camStream) {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      appState.camStream = stream;
+      if (videoEl) videoEl.srcObject = stream;
+      if (videoEl) await videoEl.play().catch(() => { });
+    }
+    appState.abort = new AbortController();
     appState.aslLastPrediction = '';
     appState.aslLastAt = 0;
     appState.aslPendingStep = false;
@@ -1019,6 +1022,7 @@ document.addEventListener('DOMContentLoaded', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
+          signal: appState.abort?.signal,
           body: JSON.stringify({ frames, top_k: 3 }),
         });
         if (!res.ok) {
@@ -1047,7 +1051,8 @@ document.addEventListener('DOMContentLoaded', () => {
         appState.aslLastPrediction = text;
         appState.aslLastAt = now;
         await handleFinalTranscript(text);
-      } catch {
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
         // keep ASL mode resilient even when backend is warming up
         appState.aslStats.apiErrors += 1;
         appState.aslLastError = 'ASL request failed';
@@ -1076,8 +1081,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
       if (activeApiRequests >= 10) {
         if (uiStatusText) uiStatusText.textContent = "ASL Error: Model overloaded. Restarting stream...";
-        stopAslPipeline();
-        setTimeout(() => startAslPipeline().catch(() => { }), 1000);
+        stopAslPipeline(true);
+        setTimeout(() => startAslPipeline(true).catch(() => { }), 1000);
         return;
       }
       activeApiRequests++;
@@ -1104,7 +1109,7 @@ document.addEventListener('DOMContentLoaded', () => {
     scheduleTick();
   }
 
-  function stopAslPipeline() {
+  function stopAslPipeline(keepCamera = false) {
     if (appState.aslTimer) {
       clearTimeout(appState.aslTimer);
       appState.aslTimer = null;
@@ -1114,8 +1119,10 @@ document.addEventListener('DOMContentLoaded', () => {
       appState.aslFrameSampler = null;
     }
     appState.aslFrameBuffer = [];
-    try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
-    appState.camStream = null;
+    if (!keepCamera) {
+      try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
+      appState.camStream = null;
+    }
   }
 
   async function switchMode(next) {
@@ -1336,8 +1343,8 @@ document.addEventListener('DOMContentLoaded', () => {
     updateAslTuningLabels();
     persistAslTuning();
     if (appState.running && appState.mode === 'asl') {
-      stopAslPipeline();
-      startAslPipeline().catch(() => { });
+      stopAslPipeline(true);
+      startAslPipeline(true).catch(() => { });
     }
   };
 

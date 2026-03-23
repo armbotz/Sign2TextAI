@@ -5,11 +5,13 @@ import os
 import sys
 import tempfile
 import time
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+from cachetools import LRUCache
 
 logger = logging.getLogger("asl_inference")
 
@@ -69,6 +71,8 @@ class ASLInferenceService:
         self._id_to_gloss: Dict[int, str] = {}
         self._holistic = None
         self._mp = None
+        self._mp_lock = threading.Lock()
+        self._landmark_cache = LRUCache(maxsize=1024)
 
     def health(self) -> Dict[str, Any]:
         ok, err = self.ensure_loaded()
@@ -197,7 +201,7 @@ class ASLInferenceService:
 
         self._holistic = mp.solutions.holistic.Holistic(
             static_image_mode=False,
-            model_complexity=1,
+            model_complexity=0,
             min_detection_confidence=0.5,
             min_tracking_confidence=0.5,
         )
@@ -331,9 +335,19 @@ class ASLInferenceService:
         for frame in frames_bgr:
             if frame is None:
                 continue
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = self._holistic.process(rgb)
-            coords, conf = self._extract_frame_landmarks(results)
+            
+            # Hash the raw bytes to bypass Mediapipe for overlapping sliding-window frames
+            h = hash(frame.tobytes())
+            
+            if h in self._landmark_cache:
+                coords, conf = self._landmark_cache[h]
+            else:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                with self._mp_lock:
+                    results = self._holistic.process(rgb)
+                coords, conf = self._extract_frame_landmarks(results)
+                self._landmark_cache[h] = (coords, conf)
+
             coords_all.append(coords)
             conf_all.append(conf)
 
