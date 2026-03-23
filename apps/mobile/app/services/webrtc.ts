@@ -4,17 +4,8 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 // Backend URL resolution
-// Tries to auto-resolve the backend IP. The Android Emulator uses 10.0.2.2 to route to the host PC's localhost.
-const getBackendHost = () => {
-  if (Platform.OS === 'android') {
-      return Constants.isDevice ? '192.168.1.20' : '10.0.2.2';
-  }
-  return Constants.expoConfig?.hostUri?.split(':')[0] || '127.0.0.1';
-};
-
-export const BACKEND_URL = __DEV__ 
-  ? `http://${getBackendHost()}:8000` 
-  : 'https://your-production-url.com';
+export const BACKEND_URL = 'http://192.168.1.20:8000';
+console.log("🚀 FORCING BACKEND_URL TO:", BACKEND_URL);
 
 let peerConnection: RTCPeerConnection | null = null;
 let localStream: MediaStream | null = null;
