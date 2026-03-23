@@ -1,0 +1,179 @@
+name: "asl_signnet_v16b_ctr_mstcn"
+run_dir: "experiments/asl_signnet_v16b_ctr_mstcn"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8  
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 28]  # 28 channels (7 raw + 21 feature engineered)
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"  
+  force_reprocess: false  
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+  use_synonym_map: false
+  
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+    
+  
+  feature_engineering:
+    - type: "KinematicsBlock"             # +6 channels (accel/jerk)
+    - type: "BoneFeatureBlock"            # +3 channels (bone vectors)
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+training:
+  optimizer: "adamw"         
+  lr: 0.001                  
+  weight_decay: 0.05         
+  epochs: 100
+  batch_size: 256            
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 20000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.05
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "cosine"
+    warmup_steps: 15         
+    epochs: 100
+
+model:
+  layers:
+    - type: "FeatureNormalizationBlock"
+      in_dim: 28
+
+    - type: "ParallelStreamsBlock"
+      streams:
+        - name: "macro_body"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [0,1,2,3,4,5,6,7, 8,9,10, 44, 65]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 128
+              dropout: 0.2
+            - type: "CTRGCNBlock"               
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 13
+            - type: "SpatialAttentionPool"
+              in_dim: 128             
+              
+        - name: "micro_left_hand"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 128
+              dropout: 0.2
+            - type: "CTRGCNBlock"               
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 21
+            - type: "SpatialAttentionPool"
+              in_dim: 128
+              
+        - name: "micro_right_hand"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 128
+              dropout: 0.2
+            - type: "CTRGCNBlock"               
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 21
+            - type: "SpatialAttentionPool"
+              in_dim: 128
+              
+        - name: "micro_face"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43]
+            - type: "LinearBlock"
+              in_dim: 28
+              out_dim: 64
+              dropout: 0.2
+            - type: "CTRGCNBlock"               
+              in_dim: 64
+              out_dim: 64
+              num_nodes: 33
+            - type: "SpatialAttentionPool"
+              in_dim: 64
+              
+    - type: "ConcatBlock"
+      dim: -1
+      
+    - type: "LinearBlock"
+      in_dim: 448
+      out_dim: 256
+      dropout: 0.2
+      
+    - type: "PositionalEncoding"
+      in_dim: 256
+
+    - type: "MSTCNBlock"
+      in_dim: 256
+      dilations: [1, 2, 4, 8]
+      dropout: 0.2
+    - type: "MSTCNBlock"
+      in_dim: 256
+      dilations: [1, 2, 4]
+      dropout: 0.2
+
+    - type: "TemporalPoolBlock"
+      stride: 2
+      pool_type: "max"
+
+    - type: "MSTCNBlock"
+      in_dim: 256
+      dilations: [1, 2]
+      dropout: 0.2      
+    - type: "MSTCNBlock"
+      in_dim: 256
+      dilations: [1]
+      dropout: 0.2
+
+    - type: "TemporalAttentionPool"
+      in_dim: 256             
+      
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3

@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Environments
+.venv/
+env/
+venv/
+ENV/
+
+# Data & Artifacts
+# Add leading slash to anchor these to the root only
+/data/
+/experiments/
+/runs/
+*.arrow
+# Allow keeping the folder structure but ignoring content
+!/data/.gitkeep
+!/experiments/.gitkeep
+
+# IDEs
+.vscode/
+.idea/
+*.swp

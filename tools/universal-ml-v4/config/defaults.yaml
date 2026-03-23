@@ -1,0 +1,20 @@
+
+system:
+  root: "."
+  num_workers: 4
+  persistent_workers: True
+  prefetch_factor: 2
+  priority: "normal"
+
+data:
+  train_path: "data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  batch_size: 32
+  use_synonym_map: false
+
+training:
+  lr: 0.001
+  epochs: 10
+  batch_size: 32
+  use_amp: false
+  loss: "CrossEntropy"
