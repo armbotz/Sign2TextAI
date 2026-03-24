@@ -68,26 +68,72 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
   const finalOffer = peerConnection.localDescription || offer;
 
   // 5. Signal the Backend to get the Answer
-  try {
-    const response = await fetch(`${BACKEND_URL}/offer`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sdp: finalOffer.sdp,
-        type: finalOffer.type,
-      }),
-    });
-    
-    if (response.ok) {
+  const tryConnect = async (url: string): Promise<boolean> => {
+    try {
+      console.log(`📡 Attempting to connect to: ${url}/offer`);
+      const response = await fetch(`${url}/offer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sdp: finalOffer.sdp,
+          type: finalOffer.type,
+        }),
+      });
+
+      if (response.ok) {
         const answer = await response.json();
-        await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+        await peerConnection?.setRemoteDescription(new RTCSessionDescription(answer));
         console.log("✅ WebRTC Connected to FastApi Backend!");
-    } else {
+        return true;
+      } else {
         const err = await response.text();
         console.error("❌ Backend WebRTC offer failed:", err);
+        return false;
+      }
+    } catch (e) {
+      console.error(`❌ Failed to reach FastApi /offer endpoint at ${url}:`, e);
+      return false;
     }
-  } catch (e) {
-    console.error("❌ Failed to reach FastApi /offer endpoint:", e);
+  };
+
+  let connected = await tryConnect(BACKEND_URL);
+
+  if (!connected) {
+    // Fallback prompt logic
+    const promptForUrl = (): Promise<string | null> => {
+      return new Promise((resolve) => {
+        if (Platform.OS === 'ios') {
+          const { Alert } = require('react-native');
+          Alert.prompt(
+            "Connection Failed",
+            "Could not connect to local API. Enter ngrok URL:",
+            [
+              { text: "Cancel", onPress: () => resolve(null), style: "cancel" },
+              { text: "Connect", onPress: (url: string) => resolve(url) }
+            ],
+            "plain-text",
+            BACKEND_URL.includes('ngrok') ? BACKEND_URL : ""
+          );
+        } else {
+          // Simplest fallback for Android without a custom modal
+          // In a real app we'd use a Modal component, but for a demo patch:
+          console.warn("Auto-prompt not fully supported on Android. Please update BACKEND_URL in webrtc.ts or use the Web App for remote demo.");
+          resolve(null); 
+        }
+      });
+    };
+
+    const newUrl = await promptForUrl();
+    if (newUrl) {
+      const cleanUrl = newUrl.trim().replace(/\/$/, '');
+      // Update the global constant (if possible) or just use locally
+      connected = await tryConnect(cleanUrl);
+      if (!connected) {
+        // One more try or alert
+        const { Alert } = require('react-native');
+        Alert.alert("Error", `Still could not connect to ${cleanUrl}`);
+      }
+    }
   }
 
   return localStream;

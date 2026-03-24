@@ -243,23 +243,85 @@ document.addEventListener('DOMContentLoaded', () => {
   // -----------------------------
   // Backend endpoints
   // -----------------------------
-  const meta = document.querySelector('meta[name="backend-base"]');
-  const BACKEND_HTTP_BASE = (window.APP_CONFIG?.BACKEND || meta?.content || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+  let BACKEND_HTTP_BASE = window.APP_CONFIG?.BACKEND || 'http://127.0.0.1:8000';
+  let BACKEND_WS_URL = '';
+  let TRANSLATE_URL = '';
+  let TTS_URL = '';
+  let HEALTH_URL = '';
 
-  const BACKEND_WS_URL = (() => {
+  function updateBackendUrls(base) {
+    BACKEND_HTTP_BASE = base.replace(/\/+$/, '');
     try {
       const u = new URL(BACKEND_HTTP_BASE);
       const wsOrigin = u.origin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return `${wsOrigin}/ws/stt`;
+      BACKEND_WS_URL = `${wsOrigin}/ws/stt`;
     } catch {
-      const base = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return `${base.replace(/\/+$/, '')}/ws/stt`;
+      const b = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+      BACKEND_WS_URL = `${b.replace(/\/+$/, '')}/ws/stt`;
     }
-  })();
+    TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
+    TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
+    HEALTH_URL = `${BACKEND_HTTP_BASE}/`;
+    
+    // Also update global config if needed by other modules
+    if (window.APP_CONFIG) window.APP_CONFIG.BACKEND = BACKEND_HTTP_BASE;
+  }
 
-  const TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
-  const TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
-  const HEALTH_URL = `${BACKEND_HTTP_BASE}/health`;
+  updateBackendUrls(BACKEND_HTTP_BASE);
+
+  async function ensureBackendReachable() {
+    // 1. Try currently configured URL
+    let health = await backendHealthCheck(2000);
+    if (health.ok) return true;
+
+    // 2. If it's not the default local, try local
+    const localHost = 'http://127.0.0.1:8000';
+    if (BACKEND_HTTP_BASE !== localHost) {
+      console.log("Trying local fallback...");
+      const oldBase = BACKEND_HTTP_BASE;
+      updateBackendUrls(localHost);
+      health = await backendHealthCheck(1500);
+      if (health.ok) {
+        localStorage.removeItem('demo_api_url');
+        return true;
+      }
+      updateBackendUrls(oldBase); // Restore
+    }
+
+    // 3. Prompt for ngrok
+    const promptMsg = "Could not connect to API at " + BACKEND_HTTP_BASE + "\n\nPlease enter the ngrok URL (e.g. https://xyz.ngrok-free.app):";
+    const newUrl = prompt(promptMsg, BACKEND_HTTP_BASE.includes('ngrok') ? BACKEND_HTTP_BASE : '');
+    
+    if (newUrl && newUrl.trim()) {
+      const cleanUrl = newUrl.trim().replace(/\/$/, '');
+      updateBackendUrls(cleanUrl);
+      health = await backendHealthCheck(2500);
+      if (health.ok) {
+        localStorage.setItem('demo_api_url', cleanUrl);
+        alert("Connected to " + cleanUrl);
+        return true;
+      } else {
+        alert("Failed to connect to " + cleanUrl + ". Please try again.");
+        return ensureBackendReachable(); // Recursive retry
+      }
+    }
+    
+    return false;
+  }
+
+  const resetApiBtn = document.getElementById('reset-api-button');
+  if (resetApiBtn) {
+    resetApiBtn.addEventListener('click', () => {
+      const current = localStorage.getItem('demo_api_url') || 'http://127.0.0.1:8000';
+      const n = prompt("Reset API URL:", current);
+      if (n !== null) {
+        const clean = n.trim() || 'http://127.0.0.1:8000';
+        localStorage.setItem('demo_api_url', clean);
+        updateBackendUrls(clean);
+        location.reload();
+      }
+    });
+  }
 
   // ---- HISTORY ----
   let selectedHistoryId = null;
@@ -540,7 +602,7 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'GET',
         signal: ctrl.signal,
         cache: 'no-store',
-        credentials: 'include',
+        credentials: 'omit', // Use 'omit' for health check to be more CORS-friendly
       });
       if (!res.ok) return { ok: false, status: res.status };
       const data = await res.json().catch(() => ({}));
@@ -822,8 +884,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function startSpeechPipeline() {
-    const health = await backendHealthCheck(1800);
-    if (!health.ok) throw new Error('Backend not reachable.');
+    try {
+      const ok = await ensureBackendReachable();
+      if (!ok) throw new Error('Backend not reachable after check.');
+    } catch (e) {
+      console.error("Health check error:", e);
+      throw new Error('Backend not reachable: ' + e.message);
+    }
 
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     appState.micStream = stream;
@@ -900,7 +967,15 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
     });
-    if (!res2.ok) throw new Error("Backend /start rejected");
+    if (!res2.ok) {
+        const errData = await res2.json().catch(() => ({}));
+        const errMsg = errData.error || "Unknown Error";
+        console.error("Backend /start failed:", res2.status, errMsg);
+
+        const ok = await ensureBackendReachable();
+        if (ok) return startAslPipeline(); // Retry with new URL
+        throw new Error(`Backend /start rejected (${res2.status}): ${errMsg}`);
+    }
 
     appState.sseSource = new EventSource(`${BACKEND_HTTP_BASE}/stream`);
     appState.sseSource.addEventListener('gloss_updated', (e) => {
