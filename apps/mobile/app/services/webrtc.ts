@@ -4,7 +4,8 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 // Backend URL resolution
-let currentBackendUrl = 'http://192.168.1.20:8000';
+export const DEFAULT_BACKEND_URL = 'http://192.168.1.20:8000';
+let currentBackendUrl = DEFAULT_BACKEND_URL;
 export const getBackendUrl = () => currentBackendUrl;
 export const setBackendUrl = (url: string) => {
   currentBackendUrl = url.trim().replace(/\/$/, '');
@@ -74,8 +75,11 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
 
   // 5. Signal the Backend to get the Answer
   const tryConnect = async (url: string): Promise<boolean> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout
+
     try {
-      console.log(`📡 Attempting to connect to: ${url}/offer`);
+      console.log(`📡 Attempting to connect to: ${url}/offer (Timeout: 15s)`);
       const response = await fetch(`${url}/offer`, {
         method: 'POST',
         headers: { 
@@ -86,7 +90,10 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
           sdp: finalOffer.sdp,
           type: finalOffer.type,
         }),
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
 
       if (response.ok) {
         const answer = await response.json();
@@ -98,8 +105,13 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
         console.error("❌ Backend WebRTC offer failed:", err);
         return false;
       }
-    } catch (e) {
-      console.error(`❌ Failed to reach FastApi /offer endpoint at ${url}:`, e);
+    } catch (e: any) {
+      clearTimeout(timeoutId);
+      if (e.name === 'AbortError') {
+        console.error(`❌ Connection to ${url}/offer timed out (5s)`);
+      } else {
+        console.error(`❌ Failed to reach FastApi /offer endpoint at ${url}:`, e);
+      }
       return false;
     }
   };
@@ -123,10 +135,15 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
             BACKEND_URL.includes('ngrok') ? BACKEND_URL : ""
           );
         } else {
-          // Simplest fallback for Android without a custom modal
-          // In a real app we'd use a Modal component, but for a demo patch:
-          console.warn("Auto-prompt not fully supported on Android. Please update BACKEND_URL in webrtc.ts or use the Web App for remote demo.");
-          resolve(null); 
+          const { Alert } = require('react-native');
+          Alert.alert(
+            "Connection Failed",
+            "Could not connect to the backend API. If you are using ngrok, please update the URL in Settings.",
+            [
+              { text: "Dismiss", onPress: () => resolve(null), style: "cancel" },
+              { text: "Check Settings", onPress: () => resolve(null) } // index.tsx can handle redirect if needed, but for now we just notify
+            ]
+          );
         }
       });
     };

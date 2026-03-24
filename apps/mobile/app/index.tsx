@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useRouter, useNavigation } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslations } from './TranslationContext';
@@ -84,6 +84,17 @@ function FocusFrame({ status, verticalOffset = 0 }: { status: RecordingStatus, v
 // Main Screen
 export default function CameraScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
+  const [isFocused, setIsFocused] = useState(true);
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => setIsFocused(true));
+    const unsubscribeBlur = navigation.addListener('blur', () => setIsFocused(false));
+    return () => {
+      unsubscribe();
+      unsubscribeBlur();
+    };
+  }, [navigation]);
   const insets = useSafeAreaInsets();
   const { addTranslation } = useTranslations();
 
@@ -171,6 +182,8 @@ export default function CameraScreen() {
       });
     };
 
+    if (!isFocused) return;
+
     setup();
 
     return () => {
@@ -181,7 +194,7 @@ export default function CameraScreen() {
          es.close();
       }
     };
-  }, [facing]);
+  }, [facing, isFocused]);
 
   // Send starts and stops to the backend API when mode changes
   useEffect(() => {
@@ -232,7 +245,13 @@ export default function CameraScreen() {
     if (mode === 'stt') stopSTT();
     setStatus('paused');
   };
-  const handleResume = () => {
+  const handleResume = async () => {
+    // If we're not connected (no stream), try to re-initiate
+    if (!localStream) {
+      cleanupWebRTC();
+      const stream = await initWebRTC(facing === 'front');
+      setLocalStream(stream);
+    }
     if (mode === 'stt') {
       startSTT();
     }
