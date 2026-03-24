@@ -602,7 +602,8 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'GET',
         signal: ctrl.signal,
         cache: 'no-store',
-        credentials: 'omit', // Use 'omit' for health check to be more CORS-friendly
+        credentials: 'omit',
+        headers: { 'ngrok-skip-browser-warning': 'true' }, // Bypass ngrok landing page
       });
       if (!res.ok) return { ok: false, status: res.status };
       const data = await res.json().catch(() => ({}));
@@ -959,7 +960,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const finalOffer = appState.peerConnection.localDescription || offer;
     const res = await fetch(`${BACKEND_HTTP_BASE}/offer`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true' // Bypass ngrok landing page
+        },
         body: JSON.stringify({ sdp: finalOffer.sdp, type: finalOffer.type }),
     });
     
@@ -972,7 +976,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const res2 = await fetch(`${BACKEND_HTTP_BASE}/start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true' // Bypass ngrok landing page
+        },
         body: JSON.stringify({}),
     });
     if (!res2.ok) {
@@ -1014,7 +1021,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function stopAslPipeline() {
-    fetch(`${BACKEND_HTTP_BASE}/stop`, { method: 'POST' }).catch(() => {});
+    fetch(`${BACKEND_HTTP_BASE}/stop`, { 
+        method: 'POST',
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+    }).catch(() => {});
     if (appState.sseSource) {
         appState.sseSource.close();
         appState.sseSource = null;
