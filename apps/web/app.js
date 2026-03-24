@@ -93,6 +93,8 @@ document.addEventListener('DOMContentLoaded', () => {
     peerConnection: null,
     sseSource: null,
     sseController: null,
+    currentGlosses: '',
+    lastGlossesBeforeTranslate: '',
   };
 
   let dirty = false;
@@ -868,15 +870,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (uiStatusText) {
       let uiText;
-      if (!appState.running) uiText = 'Ready • Press Start to begin';
-      else if (appState.paused) uiText = 'Paused • Press Resume to continue';
-      else {
+      if (!appState.running) {
+        uiText = appState.busy ? 'Connecting… (Backend handshake)' : 'Ready • Press Start to begin';
+      } else if (appState.paused) {
+        uiText = 'Paused • Press Resume to continue';
+      } else {
         if (appState.mode === 'speech') {
           uiText = shouldTranslate()
             ? `Translating… (Voice: ${langLabel(from)} → ${langLabel(to)})`
             : `Listening… (Voice: ${langLabel(from)})`;
         } else {
-          uiText = 'Translating… (ASL → English)';
+          // If there are glosses, show them plus translating state
+          if (appState.currentGlosses && appState.currentGlosses !== "NOTHING") {
+            uiText = `Signs: ${appState.currentGlosses} ➔ Translating…`;
+          } else {
+            uiText = 'Translating… (ASL → English)';
+          }
         }
       }
       uiStatusText.textContent = uiText;
@@ -939,11 +948,13 @@ document.addEventListener('DOMContentLoaded', () => {
       throw new Error('Backend not reachable: ' + e.message);
     }
 
+    if (uiStatusText) uiStatusText.textContent = "Starting camera...";
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
     appState.camStream = stream;
     if (videoEl) videoEl.srcObject = stream;
     if (videoEl) await videoEl.play().catch(() => { });
 
+    if (uiStatusText) uiStatusText.textContent = "Negotiating connection (WebRTC)...";
     appState.peerConnection = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     stream.getTracks().forEach(track => appState.peerConnection.addTrack(track, stream));
 
@@ -958,6 +969,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(resolve, 2000);
     });
 
+    if (uiStatusText) uiStatusText.textContent = "Handshaking with backend...";
     const finalOffer = appState.peerConnection.localDescription || offer;
     const res = await fetch(`${BACKEND_HTTP_BASE}/offer`, {
         method: 'POST',
@@ -975,6 +987,7 @@ document.addEventListener('DOMContentLoaded', () => {
         throw new Error("Backend /offer rejected: " + await res.text());
     }
 
+    if (uiStatusText) uiStatusText.textContent = "Opening stream...";
     const res2 = await fetch(`${BACKEND_HTTP_BASE}/start`, {
         method: 'POST',
         headers: { 
@@ -1035,18 +1048,38 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function handleSseEvent(eventType, data) {
     if (eventType === 'gloss_updated') {
-        if (data.gloss_str && data.gloss_str !== "NOTHING" && uiStatusText) {
-            uiStatusText.textContent = `Pending Sign: ${data.gloss_str}`;
+        if (data.gloss_str && data.gloss_str !== "NOTHING") {
+            appState.currentGlosses = data.gloss_str;
+            if (uiStatusText) {
+                uiStatusText.textContent = `Signs: ${data.gloss_str}`;
+            }
         }
     } else if (eventType === 'sentence_boundary') {
-        if (uiStatusText) uiStatusText.textContent = "Translating...";
+        if (uiStatusText) {
+            const glosses = appState.currentGlosses || "pending";
+            appState.lastGlossesBeforeTranslate = glosses;
+            // Clear current glosses so we know we are waiting for next sentence
+            appState.currentGlosses = ''; 
+            uiStatusText.textContent = `Signs: ${glosses} ➔ Translating...`;
+        }
     } else if (eventType === 'translation') {
         if (data.english) {
             captions.appendLine(data.english);
             dirty = true;
             enqueueTts(data.english, 'en');
-            if (uiStatusText) uiStatusText.textContent = "Finished translation";
-            setTimeout(() => setStatusForState(), 2000);
+            
+            // Only update status bar if we haven't already started showing new glosses
+            if (uiStatusText && (!appState.currentGlosses || appState.currentGlosses === "NOTHING")) {
+                const prevGlosses = appState.lastGlossesBeforeTranslate;
+                uiStatusText.textContent = `Signs: ${prevGlosses} ➔ ${data.english}`;
+                
+                setTimeout(() => {
+                    // Only reset if we still haven't started a new bunch of signs
+                    if (!appState.currentGlosses || appState.currentGlosses === "NOTHING") {
+                        setStatusForState();
+                    }
+                }, 3500);
+            }
         }
     }
   }
