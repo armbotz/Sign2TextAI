@@ -827,7 +827,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (pauseBtn) pauseBtn.disabled = lock || !appState.running || appState.paused;
     if (resumeBtn) resumeBtn.disabled = lock || !appState.running || !appState.paused;
     if (stopBtn) stopBtn.disabled = lock || !appState.running;
-    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty);
+    
+    // Clear button should be enabled if there is ANY text in the transcript
+    const hasText = captions && captions.getText && captions.getText().trim().length > 0;
+    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty && !hasText);
 
     updateLanguageUI();
   }
@@ -1249,13 +1252,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function clearCaptions() {
-    const text = captions.getText();
-    if (!text.trim()) return;
-    if (confirm('Clear captions?')) {
+    const text = (captions.getText() || '').trim();
+    if (!text) return;
+    
+    if (confirm('Clear transcript?')) {
       captions.clearAll();
       fetch(`${BACKEND_HTTP_BASE}/clear`, { method: 'POST' }).catch(() => {});
-      if (uiStatusText) uiStatusText.textContent = "Cleared. Ready.";
+      if (uiStatusText) uiStatusText.textContent = "Transcript cleared. Ready.";
       dirty = false;
+      setStatusForState();
     }
   }
 
