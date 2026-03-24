@@ -438,7 +438,7 @@
   <script type="module">
     const meta = document.querySelector('meta[name="backend-base"]');
     const BACKEND = (meta?.content || document.body.dataset.backendBase || "http://127.0.0.1:8000").replace(/\/$/, "");
-    window.APP_CONFIG = { BACKEND };
+    window.APP_CONFIG = { BACKEND, AUTH_REQUIRED: false };
 
     const qs = (id) => document.getElementById(id);
 
@@ -503,6 +503,10 @@
     }
 
     async function fetchMe() {
+      if (window.APP_CONFIG?.AUTH_REQUIRED === false) {
+        setAuthedUI(null);
+        return;
+      }
       try {
         const res = await fetch(`${BACKEND}/auth/me`, { credentials: "include" });
         if (!res.ok) return setAuthedUI(null);
@@ -540,6 +544,7 @@
 
     if (loginBtn) {
       loginBtn.addEventListener("click", () => {
+        if (window.APP_CONFIG?.AUTH_REQUIRED === false) return;
         const next = encodeURIComponent(window.location.origin);
         window.location.href = `${BACKEND}/auth/login?next=${next}`;
       });
@@ -547,6 +552,7 @@
 
     if (logoutBtn) {
       logoutBtn.addEventListener("click", async () => {
+        if (window.APP_CONFIG?.AUTH_REQUIRED === false) return;
         try {
           await fetch(`${BACKEND}/auth/logout`, { method: "POST", credentials: "include" });
         } catch { }
@@ -557,12 +563,27 @@
 
     await fetchMe();
 
-    window.AUTH = {
-      backend: BACKEND,
-      refresh: fetchMe,
-      showRequiredBanner: () => banner && banner.classList.remove("hidden"),
-      hideRequiredBanner: () => banner && banner.classList.add("hidden"),
-    };
+    if (window.APP_CONFIG?.AUTH_REQUIRED === false) {
+      if (signedOut) signedOut.classList.add("hidden");
+      if (signedIn) signedIn.classList.add("hidden");
+      if (banner) banner.classList.add("hidden");
+      if (pill) pill.textContent = "Live Captioning";
+      setHeaderAvatar(null);
+
+      window.AUTH = {
+        backend: BACKEND,
+        refresh: async () => {},
+        showRequiredBanner: () => banner && banner.classList.add("hidden"),
+        hideRequiredBanner: () => banner && banner.classList.add("hidden"),
+      };
+    } else {
+      window.AUTH = {
+        backend: BACKEND,
+        refresh: fetchMe,
+        showRequiredBanner: () => banner && banner.classList.remove("hidden"),
+        hideRequiredBanner: () => banner && banner.classList.add("hidden"),
+      };
+    }
   </script>
 
   <script type="module" src="app.js"></script>

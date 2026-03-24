@@ -73,15 +73,138 @@ from typing import Any, Dict, List, Optional, Set
 import cv2
 import numpy as np
 import torch
+import uuid
+from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from dotenv import load_dotenv
+load_dotenv()
+import google.generativeai as genai
+
 # ─────────────────────────────────────────────────────────────────────
 # Import everything from the inference module — no logic duplication
 # ─────────────────────────────────────────────────────────────────────
-import new_Inference as inf
+import sys
+import os
+import threading
+import time
+
+# Import webcam_pro_final as inf instead of new_Inference
+backend_dir = os.path.dirname(os.path.abspath(__file__))
+tools_dir = os.path.abspath(os.path.join(backend_dir, "..", "..", "tools", "kokos_model_code_checkpoint"))
+if tools_dir not in sys.path:
+    sys.path.append(tools_dir)
+
+import webcam_pro_final as inf
+
+# --- Mocking missing constants ---
+inf.DEFAULT_OLLAMA_URL = "http://localhost:11434"
+inf.DEFAULT_OLLAMA_MODEL = "llama3"
+inf.SENTENCE_REST_FRAMES = 15
+inf.SENTENCE_MIN_SIGNS = 2
+
+# --- Mocking missing classes ---
+class MockGlossBuffer:
+    def __init__(self):
+        self.is_active = True
+        self.current_gloss = []
+        self.current_gloss_str = ""
+        self.translations = []
+        self.last_translation = None
+        self.size = 0
+
+    def add(self, label, conf):
+        self.current_gloss.append(label)
+        self.current_gloss_str = " ".join(self.current_gloss)
+        self.size = len(self.current_gloss)
+        return True
+
+    def flush(self):
+        tokens = list(self.current_gloss)
+        self.clear()
+        return tokens
+
+    def clear(self):
+        self.current_gloss.clear()
+        self.current_gloss_str = ""
+        self.size = 0
+
+    def add_translation(self, text):
+        self.translations.append(text)
+        self.last_translation = text
+
+class MockSentenceBoundaryDetector:
+    def __init__(self, rest_frames_threshold=15, min_signs=2):
+        self.rest_frames_threshold = rest_frames_threshold
+
+    def notify_sign_added(self):
+        pass
+
+    def update(self, hands_raised, motion, gloss_size):
+        # Mock triggering a sentence boundary every 3 signs
+        return gloss_size >= 3
+
+    def reset(self):
+        pass
+
+import os
+from dotenv import load_dotenv
+load_dotenv()
+import google.generativeai as genai
+
+class GeminiTranslator:
+    def __init__(self, url="", model="", timeout=15.0):
+        self.is_available = True
+        self.is_translating = False
+        self._model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite-preview")
+        
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if api_key and api_key != "your_gemini_api_key_here":
+            genai.configure(api_key=api_key)
+            self._model = genai.GenerativeModel(self._model_name)
+        else:
+            self._model = None
+
+    def check_availability(self):
+        pass
+
+    def translate_async(self, tokens, callback):
+        def _run():
+            self.is_translating = True
+            
+            if not self._model:
+                time.sleep(1.0)
+                callback("Mock: " + " ".join(tokens))
+                self.is_translating = False
+                return
+                
+            prompt = (
+                "You are an expert ASL to English translator. "
+                "Convert the following exact sequence of raw ASL gloss tokens into a natural, grammatically correct English sentence. "
+                "Respond ONLY with the final translated English sentence, nothing else.\n\n"
+                f"ASL Glosses: {' '.join(tokens)}\n"
+            )
+            
+            try:
+                response = self._model.generate_content(prompt)
+                english = response.text.strip().replace('\n', ' ')
+                callback(english)
+            except Exception as e:
+                print(f"Gemini error: {e}")
+                callback(" ".join(tokens).capitalize() + ".")
+                
+            self.is_translating = False
+            
+        import threading
+        threading.Thread(target=_run, daemon=True).start()
+
+# Bind mocks to inf
+inf.GlossBuffer = MockGlossBuffer
+inf.SentenceBoundaryDetector = MockSentenceBoundaryDetector
+inf.OllamaTranslator = GeminiTranslator
 
 logger = logging.getLogger("asl_api")
 logging.basicConfig(
@@ -91,11 +214,46 @@ logging.basicConfig(
 
 
 # ═════════════════════════════════════════════════════════════════════
+# WEBRTC GLOBAL STATE
+# ═════════════════════════════════════════════════════════════════════
+class WebRTCFrameBuffer:
+    def __init__(self):
+        self._frame = None
+        self._lock = threading.Lock()
+        self._new_frame_event = threading.Event()
+        self.W = 640
+        self.H = 480
+
+    def update(self, frame):
+        with self._lock:
+            self._frame = frame
+            self.H, self.W = frame.shape[:2]
+        self._new_frame_event.set()
+
+    def read(self):
+        if self._new_frame_event.wait(timeout=1.0):
+            with self._lock:
+                f = self._frame.copy() if self._frame is not None else None
+            self._new_frame_event.clear()
+            return f
+        return None
+
+    def release(self):
+        pass
+
+active_webrtc_camera = None
+pcs = set()
+
+class OfferRequest(BaseModel):
+    sdp: str
+    type: str
+
+# ═════════════════════════════════════════════════════════════════════
 # REQUEST / RESPONSE MODELS
 # ═════════════════════════════════════════════════════════════════════
 class StartRequest(BaseModel):
     checkpoint: Optional[str] = None
-    camera_id: Optional[int] = None
+    camera_id: Optional[str] = None
     conf_threshold: Optional[float] = None
     ollama_model: Optional[str] = None
     disable_translation: Optional[bool] = None
@@ -127,11 +285,6 @@ class EventBus:
         q: queue.Queue = queue.Queue(maxsize=self._maxsize)
         with self._lock:
             self._subscribers.add(q)
-            for event in self._recent:
-                try:
-                    q.put_nowait(event)
-                except queue.Full:
-                    pass
         return q
 
     def unsubscribe(self, q: queue.Queue):
@@ -256,7 +409,7 @@ class InferencePipeline:
     def start(
         self,
         checkpoint: str,
-        camera_id: int = 0,
+        camera_id="webrtc",
         conf_threshold: float = 0.25,
         rtmw_mode: str = "performance",
         rtmw_backend: str = "onnxruntime",
@@ -302,7 +455,13 @@ class InferencePipeline:
         # Every per-run component is brand new — no stale state.
         logger.info(f"Opening camera {camera_id}...")
         try:
-            self._camera = inf.CameraThread(camera_id)
+            if str(camera_id).startswith("webrtc"):
+                global active_webrtc_camera
+                if active_webrtc_camera is None:
+                    active_webrtc_camera = WebRTCFrameBuffer()
+                self._camera = active_webrtc_camera
+            else:
+                self._camera = inf.CameraThread(int(camera_id))
         except Exception as e:
             logger.error(f"Failed to open camera {camera_id}: {e}")
             raise RuntimeError(f"Camera {camera_id} failed: {e}")
@@ -1014,10 +1173,11 @@ class InferencePipeline:
                 self._current_feat = feat
 
                 # ── Sign spotting (auto-detect) ──
-                segment = self._spotter.update(feat)
-                if segment is not None:
+                result = self._spotter.update(feat)
+                if result is not None:
+                    seg, _ = result
                     try:
-                        self._do_classify(segment)
+                        self._do_classify(seg)
                     except Exception as e:
                         logger.error(f"Classification failed: {e}")
                         logger.error(traceback.format_exc())
@@ -1162,7 +1322,7 @@ pipeline = InferencePipeline(event_bus)
 # Default config — can be overridden via CLI args or /start request
 _default_config = {
     "checkpoint": str(inf.DEFAULT_CHECKPOINT),
-    "camera_id": 0,
+    "camera_id": "webrtc",
     "conf_threshold": 0.25,
     "rtmw_mode": "performance",
     "rtmw_backend": "onnxruntime",
@@ -1204,6 +1364,48 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# POST /offer — WebRTC signaling endpoint
+# ─────────────────────────────────────────────────────────────────────
+@app.post("/offer")
+async def offer(params: OfferRequest):
+    offer = RTCSessionDescription(sdp=params.sdp, type=params.type)
+    pc = RTCPeerConnection()
+    pcs.add(pc)
+
+    @pc.on("connectionstatechange")
+    async def on_connectionstatechange():
+        logger.info(f"WebRTC Connection state is {pc.connectionState}")
+        if pc.connectionState == "failed" or pc.connectionState == "closed":
+            pcs.discard(pc)
+
+    @pc.on("track")
+    def on_track(track):
+        logger.info(f"WebRTC Track received: {track.kind}")
+        if track.kind == "video":
+            global active_webrtc_camera
+            if active_webrtc_camera is None:
+                active_webrtc_camera = WebRTCFrameBuffer()
+
+            async def consume_track():
+                while True:
+                    try:
+                        frame = await track.recv()
+                        img = frame.to_ndarray(format="bgr24")
+                        active_webrtc_camera.update(img)
+                    except Exception as e:
+                        logger.info(f"WebRTC Track ended: {e}")
+                        break
+            
+            asyncio.create_task(consume_track())
+
+    await pc.setRemoteDescription(offer)
+    answer = await pc.createAnswer()
+    await pc.setLocalDescription(answer)
+
+    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1329,7 +1531,9 @@ async def sse_stream(request: Request):
                 try:
                     event = q.get_nowait()
                     last_data_time = time.time()
-                    yield f"data: {json.dumps(event)}\n\n"
+                    e_type = event.get("event", "message")
+                    e_data = event.get("data", event)
+                    yield f"event: {e_type}\ndata: {json.dumps(e_data)}\n\n"
                 except queue.Empty:
                     now = time.time()
                     if now - last_data_time > 15.0:
@@ -1442,6 +1646,7 @@ async def root():
             "GET /status": "Current state snapshot (JSON)",
             "GET /stream": "Server-Sent Events (real-time)",
             "GET /video_feed": "MJPEG camera stream",
+            "POST /offer": "WebRTC signaling endpoint",
             "POST /manual_sign": "Toggle manual recording [S]",
             "POST /threshold": "Set confidence {value: 0.25}",
             "POST /clear": "Clear translations/history [C]",
@@ -1466,7 +1671,7 @@ def parse_args():
         help="Override default checkpoint path",
     )
     p.add_argument(
-        "--camera", type=int, default=None,
+        "--camera", type=str, default="webrtc",
         help="Override camera ID",
     )
     p.add_argument(
