@@ -4,8 +4,13 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 // Backend URL resolution
-export const BACKEND_URL = 'http://192.168.1.20:8000';
-console.log("🚀 FORCING BACKEND_URL TO:", BACKEND_URL);
+let currentBackendUrl = 'http://192.168.1.20:8000';
+export const getBackendUrl = () => currentBackendUrl;
+export const setBackendUrl = (url: string) => {
+  currentBackendUrl = url.trim().replace(/\/$/, '');
+  console.log("🚀 BACKEND_URL UPDATED TO:", currentBackendUrl);
+};
+export const BACKEND_URL = getBackendUrl(); // For backward compatibility if needed, but preferred is getBackendUrl()
 
 let peerConnection: RTCPeerConnection | null = null;
 let localStream: MediaStream | null = null;
@@ -73,7 +78,10 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
       console.log(`📡 Attempting to connect to: ${url}/offer`);
       const response = await fetch(`${url}/offer`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        },
         body: JSON.stringify({
           sdp: finalOffer.sdp,
           type: finalOffer.type,
@@ -125,13 +133,11 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
 
     const newUrl = await promptForUrl();
     if (newUrl) {
-      const cleanUrl = newUrl.trim().replace(/\/$/, '');
-      // Update the global constant (if possible) or just use locally
-      connected = await tryConnect(cleanUrl);
+      setBackendUrl(newUrl);
+      connected = await tryConnect(getBackendUrl());
       if (!connected) {
-        // One more try or alert
         const { Alert } = require('react-native');
-        Alert.alert("Error", `Still could not connect to ${cleanUrl}`);
+        Alert.alert("Error", `Still could not connect to ${getBackendUrl()}`);
       }
     }
   }

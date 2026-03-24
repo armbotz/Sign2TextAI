@@ -18,7 +18,7 @@ import Svg, { Path } from 'react-native-svg';
 
 // WebRTC & SSE
 import { RTCView, MediaStream } from 'react-native-webrtc';
-import { initWebRTC, cleanupWebRTC, BACKEND_URL } from './services/webrtc';
+import { initWebRTC, cleanupWebRTC, getBackendUrl } from './services/webrtc';
 import EventSource from 'react-native-sse';
 
 const { width } = Dimensions.get('window');
@@ -137,7 +137,9 @@ export default function CameraScreen() {
       const stream = await initWebRTC(facing === 'front');
       if (mounted) setLocalStream(stream);
 
-      es = new EventSource(`${BACKEND_URL}/stream`);
+      es = new EventSource(`${getBackendUrl()}/stream`, {
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      });
       
       es.addEventListener('open', () => console.log("✅ SSE Stream Opened!"));
       es.addEventListener('error', (e: any) => console.error("❌ SSE Stream Error:", e.message || e));
@@ -184,9 +186,19 @@ export default function CameraScreen() {
   // Send starts and stops to the backend API when mode changes
   useEffect(() => {
     if (status === 'recording') {
-        fetch(`${BACKEND_URL}/start`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+        fetch(`${getBackendUrl()}/start`, { 
+            method: 'POST', 
+            body: '{}', 
+            headers: { 
+                'Content-Type': 'application/json',
+                'ngrok-skip-browser-warning': 'true'
+            } 
+        }).catch(() => {});
     } else if (status === 'paused' || status === 'idle') {
-        fetch(`${BACKEND_URL}/stop`, { method: 'POST' }).catch(() => {});
+        fetch(`${getBackendUrl()}/stop`, { 
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        }).catch(() => {});
     }
   }, [status]);
 
@@ -236,7 +248,10 @@ export default function CameraScreen() {
       setTranslation('');
       setPendingAsl('');
       setIsTranslatingAsl(false);
-      fetch(`${BACKEND_URL}/clear`, { method: 'POST' }).catch(() => {});
+      fetch(`${getBackendUrl()}/clear`, { 
+          method: 'POST',
+          headers: { 'ngrok-skip-browser-warning': 'true' }
+      }).catch(() => {});
       if (status === 'paused') setStatus('idle');
     }
   };
