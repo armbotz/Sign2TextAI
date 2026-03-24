@@ -929,6 +929,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function startAslPipeline() {
+    try {
+      const ok = await ensureBackendReachable();
+      if (!ok) throw new Error('Backend not reachable after check.');
+    } catch (e) {
+      console.error("Health check error:", e);
+      throw new Error('Backend not reachable: ' + e.message);
+    }
+
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
     appState.camStream = stream;
     if (videoEl) videoEl.srcObject = stream;
