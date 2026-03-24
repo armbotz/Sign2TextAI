@@ -90,6 +90,8 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionStartedAt: null,
     voiceFromLang: 'en',
     voiceToLang: 'en',
+    peerConnection: null,
+    sseSource: null,
   };
 
   let dirty = false;
@@ -706,7 +708,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function enqueueTts(text, lang) {
     if (!tts.enabled) return;
     if (!appState.running || appState.paused) return;
-    if (!shouldTranslate()) return;
 
     const clean = (text || '').trim();
     if (!clean) return;
@@ -865,9 +866,80 @@ document.addEventListener('DOMContentLoaded', () => {
     appState.camStream = stream;
     if (videoEl) videoEl.srcObject = stream;
     if (videoEl) await videoEl.play().catch(() => { });
+
+    appState.peerConnection = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    stream.getTracks().forEach(track => appState.peerConnection.addTrack(track, stream));
+
+    const offer = await appState.peerConnection.createOffer();
+    await appState.peerConnection.setLocalDescription(offer);
+
+    await new Promise((resolve) => {
+        if (appState.peerConnection.iceGatheringState === 'complete') return resolve();
+        appState.peerConnection.onicegatheringstatechange = () => {
+            if (appState.peerConnection.iceGatheringState === 'complete') resolve();
+        };
+        setTimeout(resolve, 2000);
+    });
+
+    const finalOffer = appState.peerConnection.localDescription || offer;
+    const res = await fetch(`${BACKEND_HTTP_BASE}/offer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sdp: finalOffer.sdp, type: finalOffer.type }),
+    });
+    
+    if (res.ok) {
+        const answer = await res.json();
+        await appState.peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+    } else {
+        throw new Error("Backend /offer rejected: " + await res.text());
+    }
+
+    const res2 = await fetch(`${BACKEND_HTTP_BASE}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+    });
+    if (!res2.ok) throw new Error("Backend /start rejected");
+
+    appState.sseSource = new EventSource(`${BACKEND_HTTP_BASE}/stream`);
+    appState.sseSource.addEventListener('gloss_updated', (e) => {
+        try {
+            const data = JSON.parse(e.data);
+            if (data.gloss_str && data.gloss_str !== "NOTHING" && uiStatusText) {
+                uiStatusText.textContent = `Pending Sign: ${data.gloss_str}`;
+            }
+        } catch(err) {}
+    });
+
+    appState.sseSource.addEventListener('sentence_boundary', (e) => {
+        if (uiStatusText) uiStatusText.textContent = "Translating...";
+    });
+
+    appState.sseSource.addEventListener('translation', (e) => {
+        try {
+            const data = JSON.parse(e.data);
+            if (data.english) {
+                captions.appendLine(data.english);
+                dirty = true;
+                enqueueTts(data.english, 'en');
+                if (uiStatusText) uiStatusText.textContent = "Finished translation";
+                setTimeout(() => setStatusForState(), 2000);
+            }
+        } catch(err) {}
+    });
   }
 
   function stopAslPipeline() {
+    fetch(`${BACKEND_HTTP_BASE}/stop`, { method: 'POST' }).catch(() => {});
+    if (appState.sseSource) {
+        appState.sseSource.close();
+        appState.sseSource = null;
+    }
+    if (appState.peerConnection) {
+        appState.peerConnection.close();
+        appState.peerConnection = null;
+    }
     try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
     appState.camStream = null;
   }
@@ -931,7 +1003,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function pausePipeline() {
     if (!appState.running || appState.paused) return;
-    if (appState.mode === 'speech') pauseSpeechPipeline();
+    if (appState.mode === 'speech') {
+        pauseSpeechPipeline();
+    } else if (appState.camStream) {
+        appState.camStream.getTracks().forEach(t => t.enabled = false);
+        if (uiStatusText) uiStatusText.textContent = "Paused (ASL)";
+    }
     appState.paused = true;
 
     stopTtsNow();
@@ -940,7 +1017,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function resumePipeline() {
     if (!appState.running || !appState.paused) return;
-    if (appState.mode === 'speech') resumeSpeechPipeline();
+    if (appState.mode === 'speech') {
+        resumeSpeechPipeline();
+    } else if (appState.camStream) {
+        appState.camStream.getTracks().forEach(t => t.enabled = true);
+        if (uiStatusText) uiStatusText.textContent = "Resumed (ASL)";
+    }
     appState.paused = false;
     setStatusForState();
   }
@@ -1010,6 +1092,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!text.trim()) return;
     if (confirm('Clear captions?')) {
       captions.clearAll();
+      fetch(`${BACKEND_HTTP_BASE}/clear`, { method: 'POST' }).catch(() => {});
+      if (uiStatusText) uiStatusText.textContent = "Cleared. Ready.";
       dirty = false;
     }
   }
