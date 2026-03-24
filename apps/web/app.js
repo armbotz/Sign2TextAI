@@ -92,6 +92,7 @@ document.addEventListener('DOMContentLoaded', () => {
     voiceToLang: 'en',
     peerConnection: null,
     sseSource: null,
+    sseController: null,
   };
 
   let dirty = false;
@@ -992,32 +993,62 @@ document.addEventListener('DOMContentLoaded', () => {
         throw new Error(`Backend /start rejected (${res2.status}): ${errMsg}`);
     }
 
-    appState.sseSource = new EventSource(`${BACKEND_HTTP_BASE}/stream`);
-    appState.sseSource.addEventListener('gloss_updated', (e) => {
+    // Replace EventSource with a fetch-based stream reader to support custom headers
+    const sseCtrl = new AbortController();
+    appState.sseController = sseCtrl;
+    
+    (async () => {
         try {
-            const data = JSON.parse(e.data);
-            if (data.gloss_str && data.gloss_str !== "NOTHING" && uiStatusText) {
-                uiStatusText.textContent = `Pending Sign: ${data.gloss_str}`;
+            const response = await fetch(`${BACKEND_HTTP_BASE}/stream`, {
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                signal: sseCtrl.signal
+            });
+            
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split("\n\n");
+                buffer = lines.pop(); // Keep partial line in buffer
+                
+                for (const line of lines) {
+                    if (line.startsWith("event: ")) {
+                        const eventMatch = line.match(/^event: (.*)\ndata: (.*)$/m);
+                        if (eventMatch) {
+                            const eventType = eventMatch[1];
+                            const eventData = JSON.parse(eventMatch[2]);
+                            handleSseEvent(eventType, eventData);
+                        }
+                    }
+                }
             }
-        } catch(err) {}
-    });
+        } catch (err) {
+            if (err.name !== 'AbortError') console.error("SSE stream error:", err);
+        }
+    })();
+  }
 
-    appState.sseSource.addEventListener('sentence_boundary', (e) => {
+  function handleSseEvent(eventType, data) {
+    if (eventType === 'gloss_updated') {
+        if (data.gloss_str && data.gloss_str !== "NOTHING" && uiStatusText) {
+            uiStatusText.textContent = `Pending Sign: ${data.gloss_str}`;
+        }
+    } else if (eventType === 'sentence_boundary') {
         if (uiStatusText) uiStatusText.textContent = "Translating...";
-    });
-
-    appState.sseSource.addEventListener('translation', (e) => {
-        try {
-            const data = JSON.parse(e.data);
-            if (data.english) {
-                captions.appendLine(data.english);
-                dirty = true;
-                enqueueTts(data.english, 'en');
-                if (uiStatusText) uiStatusText.textContent = "Finished translation";
-                setTimeout(() => setStatusForState(), 2000);
-            }
-        } catch(err) {}
-    });
+    } else if (eventType === 'translation') {
+        if (data.english) {
+            captions.appendLine(data.english);
+            dirty = true;
+            enqueueTts(data.english, 'en');
+            if (uiStatusText) uiStatusText.textContent = "Finished translation";
+            setTimeout(() => setStatusForState(), 2000);
+        }
+    }
   }
 
   function stopAslPipeline() {
@@ -1025,6 +1056,10 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         headers: { 'ngrok-skip-browser-warning': 'true' }
     }).catch(() => {});
+    if (appState.sseController) {
+        appState.sseController.abort();
+        appState.sseController = null;
+    }
     if (appState.sseSource) {
         appState.sseSource.close();
         appState.sseSource = null;
