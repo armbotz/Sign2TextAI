@@ -189,7 +189,10 @@ class GeminiTranslator:
             )
             
             try:
-                response = self._model.generate_content(prompt)
+                response = self._model.generate_content(
+                    prompt, 
+                    request_options={"timeout": 5.0}
+                )
                 english = response.text.strip().replace('\n', ' ')
                 callback(english)
             except Exception as e:
