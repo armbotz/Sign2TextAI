@@ -1362,7 +1362,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex="https?://.*", # Better for dev/ngrok when credentials are included
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
