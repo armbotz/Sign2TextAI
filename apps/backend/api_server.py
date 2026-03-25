@@ -74,6 +74,7 @@ import cv2
 import numpy as np
 import torch
 import uuid
+import requests
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -102,7 +103,7 @@ import webcam_pro_final as inf
 
 # --- Mocking missing constants ---
 inf.DEFAULT_OLLAMA_URL = "http://localhost:11434"
-inf.DEFAULT_OLLAMA_MODEL = "llama3"
+inf.DEFAULT_OLLAMA_MODEL = "qwen2.5:3b"
 inf.SENTENCE_REST_FRAMES = 15
 inf.SENTENCE_MIN_SIGNS = 2
 
@@ -155,59 +156,72 @@ from dotenv import load_dotenv
 load_dotenv()
 import google.generativeai as genai
 
-class GeminiTranslator:
-    def __init__(self, url="", model="", timeout=15.0):
-        self.is_available = True
+class OllamaTranslator:
+    """
+    Real Ollama translator using the requests library.
+    Communicates with local Ollama service (default: http://localhost:11434).
+    """
+    def __init__(self, url=inf.DEFAULT_OLLAMA_URL, model=inf.DEFAULT_OLLAMA_MODEL, timeout=15.0):
+        self.url = url
+        self.model = model
+        self.timeout = timeout
+        self.is_available = False
         self.is_translating = False
-        self._model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite-preview")
-        
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if api_key and api_key != "your_gemini_api_key_here":
-            genai.configure(api_key=api_key)
-            self._model = genai.GenerativeModel(self._model_name)
-        else:
-            self._model = None
 
     def check_availability(self):
-        pass
+        try:
+            resp = requests.get(f"{self.url}/api/tags", timeout=2.0)
+            self.is_available = resp.status_code == 200
+        except:
+            self.is_available = False
 
     def translate_async(self, tokens, callback):
         def _run():
             self.is_translating = True
-            
-            if not self._model:
-                time.sleep(1.0)
-                callback("Mock: " + " ".join(tokens))
-                self.is_translating = False
-                return
-                
             prompt = (
                 "You are an expert ASL to English translator. "
-                "Convert the following exact sequence of raw ASL gloss tokens into a natural, grammatically correct English sentence. "
-                "Respond ONLY with the final translated English sentence, nothing else.\n\n"
-                f"ASL Glosses: {' '.join(tokens)}\n"
+                "Convert the following exact sequence of raw ASL gloss tokens into a natural, "
+                "grammatically correct English sentence. Do not add any preamble. "
+                "Respond ONLY with the final translated English sentence.\n\n"
+                f"ASL Glosses: {' '.join(tokens)}"
             )
             
-            try:
-                response = self._model.generate_content(
-                    prompt, 
-                    request_options={"timeout": 5.0}
-                )
-                english = response.text.strip().replace('\n', ' ')
-                callback(english)
-            except Exception as e:
-                print(f"Gemini error: {e}")
-                callback(" ".join(tokens).capitalize() + ".")
-                
-            self.is_translating = False
+            payload = {
+                "model": self.model,
+                "prompt": prompt,
+                "stream": False,
+                "options": {
+                    "temperature": 0.3,
+                    "top_p": 0.9,
+                    "stop": ["\n"]
+                }
+            }
             
+            try:
+                resp = requests.post(
+                    f"{self.url}/api/generate",
+                    json=payload,
+                    timeout=self.timeout
+                )
+                if resp.status_code == 200:
+                    result = resp.json()
+                    callback(result.get("response", "").strip())
+                else:
+                    logger.error(f"Ollama error {resp.status_code}: {resp.text}")
+                    callback(" ".join(tokens).capitalize() + ".")
+            except Exception as e:
+                logger.error(f"Ollama translation failed: {e}")
+                callback(" ".join(tokens).capitalize() + ".")
+            finally:
+                self.is_translating = False
+
         import threading
         threading.Thread(target=_run, daemon=True).start()
 
-# Bind mocks to inf
+# Bind real translator to inf
 inf.GlossBuffer = MockGlossBuffer
 inf.SentenceBoundaryDetector = MockSentenceBoundaryDetector
-inf.OllamaTranslator = GeminiTranslator
+inf.OllamaTranslator = OllamaTranslator
 
 logger = logging.getLogger("asl_api")
 logging.basicConfig(
@@ -1362,10 +1376,11 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex="https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*", "ngrok-skip-browser-warning", "Authorization"],
+    expose_headers=["*"],
 )
 
 

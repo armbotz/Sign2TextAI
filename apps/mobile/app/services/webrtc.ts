@@ -1,14 +1,43 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RTCPeerConnection, RTCSessionDescription, mediaDevices, MediaStream } from 'react-native-webrtc';
 
 
 // Backend URL resolution
-export const BACKEND_URL = 'http://192.168.1.20:8000';
-console.log("🚀 FORCING BACKEND_URL TO:", BACKEND_URL);
+const STORAGE_KEY = 'backend_url';
+export const DEFAULT_BACKEND_URL = 'http://192.168.1.44:8000';
+let currentBackendUrl = DEFAULT_BACKEND_URL;
+
+// Initial load from storage
+let isLoaded = false;
+const loadPromise = AsyncStorage.getItem(STORAGE_KEY).then(val => {
+  if (val) {
+    currentBackendUrl = val;
+    console.log("📍 UI: LOADED BACKEND_URL FROM STORAGE:", currentBackendUrl);
+  }
+  isLoaded = true;
+  return currentBackendUrl;
+});
+
+export const ensureBackendUrlLoaded = () => loadPromise;
+
+export const getBackendUrl = () => currentBackendUrl;
+export const setBackendUrl = async (url: string) => {
+  currentBackendUrl = url.trim().replace(/\/$/, '');
+  console.log("🚀 BACKEND_URL UPDATED TO:", currentBackendUrl);
+  try {
+    await AsyncStorage.setItem(STORAGE_KEY, currentBackendUrl);
+  } catch (e) {
+    console.error("❌ Failed to save backend URL to storage:", e);
+  }
+};
 
 let peerConnection: RTCPeerConnection | null = null;
 let localStream: MediaStream | null = null;
 
 export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
+  // Ensure we have the latest URL from storage before starting
+  await ensureBackendUrlLoaded();
+
   // 1. Get local camera stream
   const devices: any[] = await mediaDevices.enumerateDevices() as any[];
   const videoSourceId = devices.find(
@@ -66,26 +95,89 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
   const finalOffer = peerConnection.localDescription || offer;
 
   // 5. Signal the Backend to get the Answer
-  try {
-    const response = await fetch(`${BACKEND_URL}/offer`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sdp: finalOffer.sdp,
-        type: finalOffer.type,
-      }),
-    });
-    
-    if (response.ok) {
+  const tryConnect = async (url: string): Promise<boolean> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout
+
+    try {
+      console.log(`📡 Attempting to connect to: ${url}/offer (Timeout: 15s)`);
+      const response = await fetch(`${url}/offer`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        },
+        body: JSON.stringify({
+          sdp: finalOffer.sdp,
+          type: finalOffer.type,
+        }),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (response.ok) {
         const answer = await response.json();
-        await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+        await peerConnection?.setRemoteDescription(new RTCSessionDescription(answer));
         console.log("✅ WebRTC Connected to FastApi Backend!");
-    } else {
+        return true;
+      } else {
         const err = await response.text();
         console.error("❌ Backend WebRTC offer failed:", err);
+        return false;
+      }
+    } catch (e: any) {
+      clearTimeout(timeoutId);
+      if (e.name === 'AbortError') {
+        console.error(`❌ Connection to ${url}/offer timed out (5s)`);
+      } else {
+        console.error(`❌ Failed to reach FastApi /offer endpoint at ${url}:`, e);
+      }
+      return false;
     }
-  } catch (e) {
-    console.error("❌ Failed to reach FastApi /offer endpoint:", e);
+  };
+
+  let connected = await tryConnect(getBackendUrl());
+
+  if (!connected) {
+    // Fallback prompt logic
+    const promptForUrl = (): Promise<string | null> => {
+      return new Promise((resolve) => {
+        if (Platform.OS === 'ios') {
+          const { Alert } = require('react-native');
+          Alert.prompt(
+            "Connection Failed",
+            "Could not connect to local API. Enter ngrok URL:",
+            [
+              { text: "Cancel", onPress: () => resolve(null), style: "cancel" },
+              { text: "Connect", onPress: (url: string) => resolve(url) }
+            ],
+            "plain-text",
+            getBackendUrl().includes('ngrok') ? getBackendUrl() : ""
+          );
+        } else {
+          const { Alert } = require('react-native');
+          Alert.alert(
+            "Connection Failed",
+            "Could not connect to the backend API. If you are using ngrok, please update the URL in Settings.",
+            [
+              { text: "Dismiss", onPress: () => resolve(null), style: "cancel" },
+              { text: "Check Settings", onPress: () => resolve(null) } // index.tsx can handle redirect if needed, but for now we just notify
+            ]
+          );
+        }
+      });
+    };
+
+    const newUrl = await promptForUrl();
+    if (newUrl) {
+      setBackendUrl(newUrl);
+      connected = await tryConnect(getBackendUrl());
+      if (!connected) {
+        const { Alert } = require('react-native');
+        Alert.alert("Error", `Still could not connect to ${getBackendUrl()}`);
+      }
+    }
   }
 
   return localStream;

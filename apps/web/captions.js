@@ -14,7 +14,7 @@ export function initCaptions(container) {
   const entries = [];
 
   // Only SHOW a rolling window (ms)
-  const WINDOW_MS = 20000;
+  const WINDOW_MS = 120000;
 
   // Safety cap so memory can't grow forever
   const MAX_ENTRIES = 4000;

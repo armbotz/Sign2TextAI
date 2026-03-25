@@ -92,6 +92,9 @@ document.addEventListener('DOMContentLoaded', () => {
     voiceToLang: 'en',
     peerConnection: null,
     sseSource: null,
+    sseController: null,
+    currentGlosses: '',
+    lastGlossesBeforeTranslate: '',
   };
 
   let dirty = false;
@@ -243,23 +246,85 @@ document.addEventListener('DOMContentLoaded', () => {
   // -----------------------------
   // Backend endpoints
   // -----------------------------
-  const meta = document.querySelector('meta[name="backend-base"]');
-  const BACKEND_HTTP_BASE = (window.APP_CONFIG?.BACKEND || meta?.content || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+  let BACKEND_HTTP_BASE = window.APP_CONFIG?.BACKEND || 'http://127.0.0.1:8000';
+  let BACKEND_WS_URL = '';
+  let TRANSLATE_URL = '';
+  let TTS_URL = '';
+  let HEALTH_URL = '';
 
-  const BACKEND_WS_URL = (() => {
+  function updateBackendUrls(base) {
+    BACKEND_HTTP_BASE = base.replace(/\/+$/, '');
     try {
       const u = new URL(BACKEND_HTTP_BASE);
       const wsOrigin = u.origin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return `${wsOrigin}/ws/stt`;
+      BACKEND_WS_URL = `${wsOrigin}/ws/stt`;
     } catch {
-      const base = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return `${base.replace(/\/+$/, '')}/ws/stt`;
+      const b = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+      BACKEND_WS_URL = `${b.replace(/\/+$/, '')}/ws/stt`;
     }
-  })();
+    TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
+    TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
+    HEALTH_URL = `${BACKEND_HTTP_BASE}/`;
+    
+    // Also update global config if needed by other modules
+    if (window.APP_CONFIG) window.APP_CONFIG.BACKEND = BACKEND_HTTP_BASE;
+  }
 
-  const TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
-  const TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
-  const HEALTH_URL = `${BACKEND_HTTP_BASE}/health`;
+  updateBackendUrls(BACKEND_HTTP_BASE);
+
+  async function ensureBackendReachable() {
+    // 1. Try currently configured URL
+    let health = await backendHealthCheck(2000);
+    if (health.ok) return true;
+
+    // 2. If it's not the default local, try local
+    const localHost = 'http://127.0.0.1:8000';
+    if (BACKEND_HTTP_BASE !== localHost) {
+      console.log("Trying local fallback...");
+      const oldBase = BACKEND_HTTP_BASE;
+      updateBackendUrls(localHost);
+      health = await backendHealthCheck(1500);
+      if (health.ok) {
+        localStorage.removeItem('demo_api_url');
+        return true;
+      }
+      updateBackendUrls(oldBase); // Restore
+    }
+
+    // 3. Prompt for ngrok
+    const promptMsg = "Could not connect to API at " + BACKEND_HTTP_BASE + "\n\nPlease enter the ngrok URL (e.g. https://xyz.ngrok-free.app):";
+    const newUrl = prompt(promptMsg, BACKEND_HTTP_BASE.includes('ngrok') ? BACKEND_HTTP_BASE : '');
+    
+    if (newUrl && newUrl.trim()) {
+      const cleanUrl = newUrl.trim().replace(/\/$/, '');
+      updateBackendUrls(cleanUrl);
+      health = await backendHealthCheck(2500);
+      if (health.ok) {
+        localStorage.setItem('demo_api_url', cleanUrl);
+        alert("Connected to " + cleanUrl);
+        return true;
+      } else {
+        alert("Failed to connect to " + cleanUrl + ". Please try again.");
+        return ensureBackendReachable(); // Recursive retry
+      }
+    }
+    
+    return false;
+  }
+
+  const resetApiBtn = document.getElementById('reset-api-button');
+  if (resetApiBtn) {
+    resetApiBtn.addEventListener('click', () => {
+      const current = localStorage.getItem('demo_api_url') || 'http://127.0.0.1:8000';
+      const n = prompt("Reset API URL:", current);
+      if (n !== null) {
+        const clean = n.trim() || 'http://127.0.0.1:8000';
+        localStorage.setItem('demo_api_url', clean);
+        updateBackendUrls(clean);
+        location.reload();
+      }
+    });
+  }
 
   // ---- HISTORY ----
   let selectedHistoryId = null;
@@ -540,7 +605,8 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'GET',
         signal: ctrl.signal,
         cache: 'no-store',
-        credentials: 'include',
+        credentials: 'omit',
+        headers: { 'ngrok-skip-browser-warning': 'true' }, // Bypass ngrok landing page
       });
       if (!res.ok) return { ok: false, status: res.status };
       const data = await res.json().catch(() => ({}));
@@ -761,7 +827,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (pauseBtn) pauseBtn.disabled = lock || !appState.running || appState.paused;
     if (resumeBtn) resumeBtn.disabled = lock || !appState.running || !appState.paused;
     if (stopBtn) stopBtn.disabled = lock || !appState.running;
-    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty);
+    
+    // Clear button should be enabled if there is ANY text in the transcript
+    const hasText = captions && captions.getText && captions.getText().trim().length > 0;
+    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty && !hasText);
 
     updateLanguageUI();
   }
@@ -804,15 +873,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (uiStatusText) {
       let uiText;
-      if (!appState.running) uiText = 'Ready • Press Start to begin';
-      else if (appState.paused) uiText = 'Paused • Press Resume to continue';
-      else {
+      if (!appState.running) {
+        uiText = appState.busy ? 'Connecting… (Backend handshake)' : 'Ready • Press Start to begin';
+      } else if (appState.paused) {
+        uiText = 'Paused • Press Resume to continue';
+      } else {
         if (appState.mode === 'speech') {
           uiText = shouldTranslate()
             ? `Translating… (Voice: ${langLabel(from)} → ${langLabel(to)})`
             : `Listening… (Voice: ${langLabel(from)})`;
         } else {
-          uiText = 'Translating… (ASL → English)';
+          // If there are glosses, show them plus translating state
+          if (appState.currentGlosses && appState.currentGlosses !== "NOTHING") {
+            uiText = `Signs: ${appState.currentGlosses} ➔ Translating…`;
+          } else {
+            uiText = 'Translating… (ASL → English)';
+          }
         }
       }
       uiStatusText.textContent = uiText;
@@ -822,8 +898,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function startSpeechPipeline() {
-    const health = await backendHealthCheck(1800);
-    if (!health.ok) throw new Error('Backend not reachable.');
+    try {
+      const ok = await ensureBackendReachable();
+      if (!ok) throw new Error('Backend not reachable after check.');
+    } catch (e) {
+      console.error("Health check error:", e);
+      throw new Error('Backend not reachable: ' + e.message);
+    }
 
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     appState.micStream = stream;
@@ -862,11 +943,21 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function startAslPipeline() {
+    try {
+      const ok = await ensureBackendReachable();
+      if (!ok) throw new Error('Backend not reachable after check.');
+    } catch (e) {
+      console.error("Health check error:", e);
+      throw new Error('Backend not reachable: ' + e.message);
+    }
+
+    if (uiStatusText) uiStatusText.textContent = "Starting camera...";
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
     appState.camStream = stream;
     if (videoEl) videoEl.srcObject = stream;
     if (videoEl) await videoEl.play().catch(() => { });
 
+    if (uiStatusText) uiStatusText.textContent = "Negotiating connection (WebRTC)...";
     appState.peerConnection = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     stream.getTracks().forEach(track => appState.peerConnection.addTrack(track, stream));
 
@@ -881,10 +972,14 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(resolve, 2000);
     });
 
+    if (uiStatusText) uiStatusText.textContent = "Handshaking with backend...";
     const finalOffer = appState.peerConnection.localDescription || offer;
     const res = await fetch(`${BACKEND_HTTP_BASE}/offer`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true' // Bypass ngrok landing page
+        },
         body: JSON.stringify({ sdp: finalOffer.sdp, type: finalOffer.type }),
     });
     
@@ -895,43 +990,112 @@ document.addEventListener('DOMContentLoaded', () => {
         throw new Error("Backend /offer rejected: " + await res.text());
     }
 
+    if (uiStatusText) uiStatusText.textContent = "Opening stream...";
     const res2 = await fetch(`${BACKEND_HTTP_BASE}/start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true' // Bypass ngrok landing page
+        },
         body: JSON.stringify({}),
     });
-    if (!res2.ok) throw new Error("Backend /start rejected");
+    if (!res2.ok) {
+        const errData = await res2.json().catch(() => ({}));
+        const errMsg = errData.error || "Unknown Error";
+        console.error("Backend /start failed:", res2.status, errMsg);
 
-    appState.sseSource = new EventSource(`${BACKEND_HTTP_BASE}/stream`);
-    appState.sseSource.addEventListener('gloss_updated', (e) => {
+        const ok = await ensureBackendReachable();
+        if (ok) return startAslPipeline(); // Retry with new URL
+        throw new Error(`Backend /start rejected (${res2.status}): ${errMsg}`);
+    }
+
+    // Replace EventSource with a fetch-based stream reader to support custom headers
+    const sseCtrl = new AbortController();
+    appState.sseController = sseCtrl;
+    
+    (async () => {
         try {
-            const data = JSON.parse(e.data);
-            if (data.gloss_str && data.gloss_str !== "NOTHING" && uiStatusText) {
-                uiStatusText.textContent = `Pending Sign: ${data.gloss_str}`;
+            const response = await fetch(`${BACKEND_HTTP_BASE}/stream`, {
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                signal: sseCtrl.signal
+            });
+            
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split("\n\n");
+                buffer = lines.pop(); // Keep partial line in buffer
+                
+                for (const line of lines) {
+                    if (line.startsWith("event: ")) {
+                        const eventMatch = line.match(/^event: (.*)\ndata: (.*)$/m);
+                        if (eventMatch) {
+                            const eventType = eventMatch[1];
+                            const eventData = JSON.parse(eventMatch[2]);
+                            handleSseEvent(eventType, eventData);
+                        }
+                    }
+                }
             }
-        } catch(err) {}
-    });
+        } catch (err) {
+            if (err.name !== 'AbortError') console.error("SSE stream error:", err);
+        }
+    })();
+  }
 
-    appState.sseSource.addEventListener('sentence_boundary', (e) => {
-        if (uiStatusText) uiStatusText.textContent = "Translating...";
-    });
-
-    appState.sseSource.addEventListener('translation', (e) => {
-        try {
-            const data = JSON.parse(e.data);
-            if (data.english) {
-                captions.appendLine(data.english);
-                dirty = true;
-                enqueueTts(data.english, 'en');
-                if (uiStatusText) uiStatusText.textContent = "Finished translation";
-                setTimeout(() => setStatusForState(), 2000);
+  function handleSseEvent(eventType, data) {
+    if (eventType === 'gloss_updated') {
+        if (data.gloss_str && data.gloss_str !== "NOTHING") {
+            appState.currentGlosses = data.gloss_str;
+            if (uiStatusText) {
+                uiStatusText.textContent = `Signs: ${data.gloss_str}`;
             }
-        } catch(err) {}
-    });
+        }
+    } else if (eventType === 'sentence_boundary') {
+        if (uiStatusText) {
+            const glosses = appState.currentGlosses || "pending";
+            appState.lastGlossesBeforeTranslate = glosses;
+            // Clear current glosses so we know we are waiting for next sentence
+            appState.currentGlosses = ''; 
+            uiStatusText.textContent = `Signs: ${glosses} ➔ Translating...`;
+        }
+    } else if (eventType === 'translation') {
+        if (data.english) {
+            captions.appendLine(data.english);
+            dirty = true;
+            enqueueTts(data.english, 'en');
+            
+            // Only update status bar if we haven't already started showing new glosses
+            if (uiStatusText && (!appState.currentGlosses || appState.currentGlosses === "NOTHING")) {
+                const prevGlosses = appState.lastGlossesBeforeTranslate;
+                uiStatusText.textContent = `Signs: ${prevGlosses} ➔ ${data.english}`;
+                
+                setTimeout(() => {
+                    // Only reset if we still haven't started a new bunch of signs
+                    if (!appState.currentGlosses || appState.currentGlosses === "NOTHING") {
+                        setStatusForState();
+                    }
+                }, 3500);
+            }
+        }
+    }
   }
 
   function stopAslPipeline() {
-    fetch(`${BACKEND_HTTP_BASE}/stop`, { method: 'POST' }).catch(() => {});
+    fetch(`${BACKEND_HTTP_BASE}/stop`, { 
+        method: 'POST',
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+    }).catch(() => {});
+    if (appState.sseController) {
+        appState.sseController.abort();
+        appState.sseController = null;
+    }
     if (appState.sseSource) {
         appState.sseSource.close();
         appState.sseSource = null;
@@ -1088,13 +1252,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function clearCaptions() {
-    const text = captions.getText();
-    if (!text.trim()) return;
-    if (confirm('Clear captions?')) {
+    const text = (captions.getText() || '').trim();
+    if (!text) return;
+    
+    if (confirm('Clear transcript?')) {
       captions.clearAll();
       fetch(`${BACKEND_HTTP_BASE}/clear`, { method: 'POST' }).catch(() => {});
-      if (uiStatusText) uiStatusText.textContent = "Cleared. Ready.";
+      if (uiStatusText) uiStatusText.textContent = "Transcript cleared. Ready.";
       dirty = false;
+      setStatusForState();
     }
   }
 

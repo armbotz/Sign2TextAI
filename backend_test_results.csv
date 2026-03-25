@@ -1,0 +1,8 @@
+timestamp,test_name,file_path,suite,status,duration,error_message
+2026-03-23 19:45:05,test_person_tracker_init,tests\test_backend.py,backend,PASSED,0.0006,
+2026-03-23 19:45:05,test_person_tracker_reset,tests\test_backend.py,backend,PASSED,0.0005,
+2026-03-23 19:45:05,test_feature_extractor_init,tests\test_backend.py,backend,PASSED,0.0004,
+2026-03-23 19:45:05,test_sign_spotter_init,tests\test_backend.py,backend,PASSED,0.0004,
+2026-03-23 19:45:05,test_featureizer_init,tests\test_backend.py,backend,PASSED,0.0012,
+2026-03-23 19:45:05,test_featureizer_from_bgr_no_hands,tests\test_backend.py,backend,PASSED,0.0014,
+2026-03-23 19:45:05,test_featureizer_from_bgr_with_hands,tests\test_backend.py,backend,PASSED,0.0026,

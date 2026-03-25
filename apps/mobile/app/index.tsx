@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useRouter, useNavigation } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslations } from './TranslationContext';
@@ -17,7 +17,7 @@ import Svg, { Path } from 'react-native-svg';
 
 // WebRTC & SSE
 import { RTCView, MediaStream } from 'react-native-webrtc';
-import { initWebRTC, cleanupWebRTC, BACKEND_URL } from './services/webrtc';
+import { initWebRTC, cleanupWebRTC, getBackendUrl, ensureBackendUrlLoaded } from './services/webrtc';
 import EventSource from 'react-native-sse';
 
 const { width } = Dimensions.get('window');
@@ -83,6 +83,17 @@ function FocusFrame({ status, verticalOffset = 0 }: { status: RecordingStatus, v
 // Main Screen
 export default function CameraScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
+  const [isFocused, setIsFocused] = useState(true);
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => setIsFocused(true));
+    const unsubscribeBlur = navigation.addListener('blur', () => setIsFocused(false));
+    return () => {
+      unsubscribe();
+      unsubscribeBlur();
+    };
+  }, [navigation]);
   const insets = useSafeAreaInsets();
   const { addTranslation } = useTranslations();
 
@@ -132,11 +143,14 @@ export default function CameraScreen() {
     let mounted = true;
 
     const setup = async () => {
+      await ensureBackendUrlLoaded();
       cleanupWebRTC();
       const stream = await initWebRTC(facing === 'front');
       if (mounted) setLocalStream(stream);
 
-      es = new EventSource(`${BACKEND_URL}/stream`);
+      es = new EventSource(`${getBackendUrl()}/stream`, {
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      });
       
       es.addEventListener('open', () => console.log("✅ SSE Stream Opened!"));
       es.addEventListener('error', () => console.error("❌ SSE Stream Error"));
@@ -168,6 +182,8 @@ export default function CameraScreen() {
       });
     };
 
+    if (!isFocused) return;
+
     setup();
 
     return () => {
@@ -178,14 +194,24 @@ export default function CameraScreen() {
          es.close();
       }
     };
-  }, [facing]);
+  }, [facing, isFocused]);
 
   // Send starts and stops to the backend API when mode changes
   useEffect(() => {
     if (status === 'recording') {
-        fetch(`${BACKEND_URL}/start`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+        fetch(`${getBackendUrl()}/start`, { 
+            method: 'POST', 
+            body: '{}', 
+            headers: { 
+                'Content-Type': 'application/json',
+                'ngrok-skip-browser-warning': 'true'
+            } 
+        }).catch(() => {});
     } else if (status === 'paused' || status === 'idle') {
-        fetch(`${BACKEND_URL}/stop`, { method: 'POST' }).catch(() => {});
+        fetch(`${getBackendUrl()}/stop`, { 
+            method: 'POST',
+            headers: { 'ngrok-skip-browser-warning': 'true' }
+        }).catch(() => {});
     }
   }, [status]);
 
@@ -219,7 +245,13 @@ export default function CameraScreen() {
     if (mode === 'stt') stopSTT();
     setStatus('paused');
   };
-  const handleResume = () => {
+  const handleResume = async () => {
+    // If we're not connected (no stream), try to re-initiate
+    if (!localStream) {
+      cleanupWebRTC();
+      const stream = await initWebRTC(facing === 'front');
+      setLocalStream(stream);
+    }
     if (mode === 'stt') {
       startSTT();
     }
@@ -235,7 +267,10 @@ export default function CameraScreen() {
       setTranslation('');
       setPendingAsl('');
       setIsTranslatingAsl(false);
-      fetch(`${BACKEND_URL}/clear`, { method: 'POST' }).catch(() => {});
+      fetch(`${getBackendUrl()}/clear`, { 
+          method: 'POST',
+          headers: { 'ngrok-skip-browser-warning': 'true' }
+      }).catch(() => {});
       if (status === 'paused') setStatus('idle');
     }
   };
