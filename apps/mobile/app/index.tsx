@@ -3,7 +3,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslations } from './TranslationContext';
 
-import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
 import TranslationBubble from './components/TranslationBubble';
 import useSpeechRecognition from './hooks/useSpeechRecognition';
 import BottomControls from './components/BottomControls';
@@ -140,7 +139,7 @@ export default function CameraScreen() {
       es = new EventSource(`${BACKEND_URL}/stream`);
       
       es.addEventListener('open', () => console.log("✅ SSE Stream Opened!"));
-      es.addEventListener('error', (e: any) => console.error("❌ SSE Stream Error:", e.message || e));
+      es.addEventListener('error', () => console.error("❌ SSE Stream Error"));
 
       es.addEventListener('gloss_updated' as any, (event: any) => {
          try {
@@ -148,7 +147,7 @@ export default function CameraScreen() {
            if (mounted && data.gloss_str !== undefined) {
                setPendingAsl(data.gloss_str === "NOTHING" ? "" : data.gloss_str);
            }
-         } catch(e) {}
+         } catch {}
       });
 
       es.addEventListener('sentence_boundary' as any, (event: any) => {
@@ -165,7 +164,7 @@ export default function CameraScreen() {
                setTranslation(prev => (prev ? prev + " " + data.english : data.english));
                setIsTranslatingAsl(false);
            }
-         } catch(e) {}
+         } catch {}
       });
     };
 

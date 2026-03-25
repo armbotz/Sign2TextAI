@@ -1,7 +1,5 @@
 import { RTCPeerConnection, RTCSessionDescription, mediaDevices, MediaStream } from 'react-native-webrtc';
-import Constants from 'expo-constants';
 
-import { Platform } from 'react-native';
 
 // Backend URL resolution
 export const BACKEND_URL = 'http://192.168.1.20:8000';
