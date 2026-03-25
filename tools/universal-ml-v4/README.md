@@ -27,7 +27,7 @@ $env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_s
 ### 3. Resume Training
 If training is interrupted or you want to extend a run from a specific checkpoint:
 ```powershell
-$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config\asl_signnet_v16a_ctr_conformer_best.yaml --resume experiments/2026-03-08/asl_signnet_v16a_ctr_v001/checkpoints/best_val_Accuracy.ckpt --eval-only
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config\asl_signnet_v16a_ctr_conformer_best.yaml --resume experiments/2026-03-08/asl_signnet_v16a_ctr_v001/checkpoints/best_val_Accuracy.ckpt --eval_only
 
 
 ```
