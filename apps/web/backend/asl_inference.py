@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+import pandas as pd
 from cachetools import LRUCache
 
 logger = logging.getLogger("asl_inference")
@@ -197,7 +198,31 @@ class ASLInferenceService:
             self._feature_modules.append(mod)
 
         gloss_to_id = json.loads(self.vocab_path.read_text(encoding="utf-8"))
-        self._id_to_gloss = {int(v): str(k) for k, v in gloss_to_id.items()}
+        
+        # Build Whitelist from ASL Citizen CSVs (Source of Truth)
+        # This ensures we only show signs that were in the original isolated sign dataset.
+        asl_citizen_glosses = set()
+        csv_dir = self.repo_root / "data" / "ASLCitizen" / "ASL_Citizen" / "splits"
+        for split in ["train", "val", "test"]:
+            p = csv_dir / f"{split}.csv"
+            if p.exists():
+                try:
+                    df = pd.read_csv(p)
+                    col = "Gloss" if "Gloss" in df.columns else "GLOSS"
+                    if col in df.columns:
+                        asl_citizen_glosses.update(df[col].dropna().str.upper().str.strip().unique())
+                except Exception as e:
+                    logger.warning(f"Error reading ASL Citizen CSV {p.name}: {e}")
+
+        # Map non-ASL Citizen glosses to an empty string (masking them)
+        # Special tokens like <unk> and <blank> are preserved.
+        self._id_to_gloss = {}
+        for gloss_str, class_id in gloss_to_id.items():
+            g_upper = str(gloss_str).upper().strip()
+            if g_upper in asl_citizen_glosses or (g_upper.startswith("<") and g_upper.endswith(">")):
+                self._id_to_gloss[int(class_id)] = str(gloss_str)
+            else:
+                self._id_to_gloss[int(class_id)] = ""
 
         self._holistic = mp.solutions.holistic.Holistic(
             static_image_mode=False,
