@@ -1,22 +1,45 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RTCPeerConnection, RTCSessionDescription, mediaDevices, MediaStream } from 'react-native-webrtc';
 import Constants from 'expo-constants';
 
 import { Platform } from 'react-native';
 
 // Backend URL resolution
-export const DEFAULT_BACKEND_URL = 'http://192.168.1.20:8000';
+const STORAGE_KEY = 'backend_url';
+export const DEFAULT_BACKEND_URL = 'http://192.168.1.44:8000';
 let currentBackendUrl = DEFAULT_BACKEND_URL;
+
+// Initial load from storage
+let isLoaded = false;
+const loadPromise = AsyncStorage.getItem(STORAGE_KEY).then(val => {
+  if (val) {
+    currentBackendUrl = val;
+    console.log("📍 UI: LOADED BACKEND_URL FROM STORAGE:", currentBackendUrl);
+  }
+  isLoaded = true;
+  return currentBackendUrl;
+});
+
+export const ensureBackendUrlLoaded = () => loadPromise;
+
 export const getBackendUrl = () => currentBackendUrl;
-export const setBackendUrl = (url: string) => {
+export const setBackendUrl = async (url: string) => {
   currentBackendUrl = url.trim().replace(/\/$/, '');
   console.log("🚀 BACKEND_URL UPDATED TO:", currentBackendUrl);
+  try {
+    await AsyncStorage.setItem(STORAGE_KEY, currentBackendUrl);
+  } catch (e) {
+    console.error("❌ Failed to save backend URL to storage:", e);
+  }
 };
-export const BACKEND_URL = getBackendUrl(); // For backward compatibility if needed, but preferred is getBackendUrl()
 
 let peerConnection: RTCPeerConnection | null = null;
 let localStream: MediaStream | null = null;
 
 export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
+  // Ensure we have the latest URL from storage before starting
+  await ensureBackendUrlLoaded();
+
   // 1. Get local camera stream
   const devices: any[] = await mediaDevices.enumerateDevices() as any[];
   const videoSourceId = devices.find(
@@ -82,7 +105,7 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
       console.log(`📡 Attempting to connect to: ${url}/offer (Timeout: 15s)`);
       const response = await fetch(`${url}/offer`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'ngrok-skip-browser-warning': 'true'
         },
@@ -116,7 +139,7 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
     }
   };
 
-  let connected = await tryConnect(BACKEND_URL);
+  let connected = await tryConnect(getBackendUrl());
 
   if (!connected) {
     // Fallback prompt logic
@@ -132,7 +155,7 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
               { text: "Connect", onPress: (url: string) => resolve(url) }
             ],
             "plain-text",
-            BACKEND_URL.includes('ngrok') ? BACKEND_URL : ""
+            getBackendUrl().includes('ngrok') ? getBackendUrl() : ""
           );
         } else {
           const { Alert } = require('react-native');

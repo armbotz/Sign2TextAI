@@ -1,12 +1,17 @@
 import { useRouter } from 'expo-router';
 import { ChevronLeft, Info, Server, Settings as SettingsIcon } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View, ScrollView, TextInput } from 'react-native';
-import { getBackendUrl, setBackendUrl, DEFAULT_BACKEND_URL } from './services/webrtc';
+import { getBackendUrl, setBackendUrl, DEFAULT_BACKEND_URL, ensureBackendUrlLoaded } from './services/webrtc';
 
 export default function SettingsScreen() {
   const router = useRouter();
   const [url, setUrl] = useState(getBackendUrl());
+
+  useEffect(() => {
+    // Sync on mount in case it was loaded in background
+    ensureBackendUrlLoaded().then(setUrl);
+  }, []);
 
   const handleUrlChange = (newUrl: string) => {
     setUrl(newUrl);

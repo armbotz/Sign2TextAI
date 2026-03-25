@@ -18,7 +18,7 @@ import Svg, { Path } from 'react-native-svg';
 
 // WebRTC & SSE
 import { RTCView, MediaStream } from 'react-native-webrtc';
-import { initWebRTC, cleanupWebRTC, getBackendUrl } from './services/webrtc';
+import { initWebRTC, cleanupWebRTC, getBackendUrl, ensureBackendUrlLoaded } from './services/webrtc';
 import EventSource from 'react-native-sse';
 
 const { width } = Dimensions.get('window');
@@ -144,6 +144,7 @@ export default function CameraScreen() {
     let mounted = true;
 
     const setup = async () => {
+      await ensureBackendUrlLoaded();
       cleanupWebRTC();
       const stream = await initWebRTC(facing === 'front');
       if (mounted) setLocalStream(stream);
