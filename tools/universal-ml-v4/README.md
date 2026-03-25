@@ -54,8 +54,11 @@ python scripts/benchmarks/cpu_throughput.py
 # Auto-generate Markdown documentation for all active Neural Blocks based on internal PyTorch @register dictionary
 $env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/dump_registry.py
 
+# Documentation for the philosophy of each script is located in g:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml-v4\docs\scripts
+# For example, see docs/scripts/analyze_model_errors.md for detailed breakdown of diagnostic columns.
+
 # Cross-Model Error Diagnostics: Identify Top-1 identical ASL failures across experimental models
-$env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/diagnose_errors.py
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/analyze_model_errors.py --config [CONFIG] --checkpoints [CKPT1] [CKPT2]
 
 # Auto-extract Semantic Overlaps (Synonyms) via high confidence Softmax collision mapping
 $env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/find_synonyms.py
