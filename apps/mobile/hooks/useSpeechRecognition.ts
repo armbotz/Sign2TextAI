@@ -5,11 +5,15 @@ export default function useSpeechRecognition() {
   const [sttFinal, setSttFinal] = useState<string>('');
   const [sttInterim, setSttInterim] = useState<string>('');
   const [recognizing, setRecognizing] = useState<boolean>(false);
+  
+  const isAvailable = !!ExpoSpeechRecognitionModule;
 
   useEffect(() => {
     // fetch current permissions on mount
-    ExpoSpeechRecognitionModule.getPermissionsAsync().catch(() => {});
-  }, []);
+    if (isAvailable) {
+      ExpoSpeechRecognitionModule.getPermissionsAsync().catch(() => {});
+    }
+  }, [isAvailable]);
 
   useSpeechRecognitionEvent('start', () => setRecognizing(true));
   useSpeechRecognitionEvent('end', () => setRecognizing(false));
@@ -29,6 +33,15 @@ export default function useSpeechRecognition() {
   });
 
   const start = async (opts?: { lang?: string }) => {
+    if (!isAvailable) {
+       console.warn('Speech Recognition is not available in this environment (Expo Go). Using mock mode.');
+       setRecognizing(true);
+       setTimeout(() => {
+          setSttFinal("Hello, this is a mock transcription because native speech is missing.");
+          setRecognizing(false);
+       }, 2000);
+       return true;
+    }
     try {
       const res = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if (!res.granted) {
@@ -41,12 +54,15 @@ export default function useSpeechRecognition() {
       ExpoSpeechRecognitionModule.start({ lang: opts?.lang ?? 'en-US', interimResults: true, continuous: true });
       return true;
     } catch (err) {
-      console.warn('Failed to start STT', err);
-      return false;
+      console.warn('Failed to stop STT', err);
     }
   };
 
   const stop = () => {
+    if (!isAvailable) {
+      setRecognizing(false);
+      return;
+    }
     try {
       ExpoSpeechRecognitionModule.stop();
     } catch (err) {
@@ -60,6 +76,7 @@ export default function useSpeechRecognition() {
   };
 
   const requestPermissions = async () => {
+    if (!isAvailable) return { granted: true };
     try {
       const res = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       return res;

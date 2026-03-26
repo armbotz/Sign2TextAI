@@ -1,5 +1,18 @@
 {
   "android": {
     "package": "com.anonymous.sign2textaimonorepo"
+  },
+  "extra": {
+    "eas": {
+      "projectId": "47a6e0f0-91ac-42a9-8ad0-407637afce47"
+    }
+  },
+  "expo": {
+    "ios": {
+      "bundleIdentifier": "com.anonymous.sign2textaimonorepo",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    }
   }
 }

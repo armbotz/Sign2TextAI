@@ -41,10 +41,12 @@ function TopBar({ top, onSettings }: { top?: number, onSettings?: () => void }) 
 }
 
 function CameraBackground({ stream }: { stream: MediaStream | null }) {
-  if (!stream) {
+  if (!stream || !RTCView) {
     return (
       <View style={[styles.cameraPlaceholder, styles.permissionDeniedContainer]}>
-        <Text style={styles.permissionText}>Initializing Camera...</Text>
+        <Text style={styles.permissionText}>
+          {!RTCView ? "Sign Translation requires a Development Build.\nRunning in Preview Mode." : "Initializing Camera..."}
+        </Text>
       </View>
     );
   }

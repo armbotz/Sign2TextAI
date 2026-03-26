@@ -1132,3 +1132,83 @@ class LateScoreFusionBlock(nn.Module):
             return torch.max(stacked, dim=0)[0]
         else:
             raise ValueError(f"Unknown reduction type: {self.reduction}")
+
+@register("layers", "HandshapeClassifierBlock")
+class HandshapeClassifierBlock(nn.Module):
+    """
+    Dedicated classifier for 21 hand landmarks to recognize static ASL alphabet handshapes.
+    Input: (B, T, 42) or (B, T, 21, C) representing hand nodes
+    Output: (B, T, Handshape_Classes) or an embedding
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config.get("in_dim", 42) # Flattened 21 * x,y or similar
+        hidden_dim = config.get("hidden_dim", 64)
+        out_dim = config.get("out_dim", 32)
+        dropout = config.get("dropout", 0.2)
+        
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden_dim),
+            nn.BatchNorm1d(hidden_dim) if config.get("use_bn", True) else nn.Identity(),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.BatchNorm1d(hidden_dim) if config.get("use_bn", True) else nn.Identity(),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, out_dim)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() == 4:
+            B, T, V, C = x.shape
+            x = x.reshape(B * T, V * C)
+            x = self.net(x)
+            return x.reshape(B, T, -1)
+        elif x.dim() == 3:
+            B, T, C = x.shape
+            x = x.reshape(B * T, C)
+            x = self.net(x)
+            return x.reshape(B, T, -1)
+        return self.net(x)
+
+@register("layers", "LSTMSequenceBlock")
+class LSTMSequenceBlock(nn.Module):
+    """
+    Temporal sequence modeling using LSTM as per PRD requirements.
+    Input: (B, T, C)
+    Output: (B, T, C_out) or (B, C_out) depending on return_sequences
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_dim = config["in_dim"]
+        hidden_dim = config.get("hidden_dim", 128)
+        num_layers = config.get("num_layers", 2)
+        dropout = config.get("dropout", 0.2)
+        bidirectional = config.get("bidirectional", True)
+        self.return_sequences = config.get("return_sequences", True)
+        
+        self.lstm = nn.LSTM(
+            input_size=in_dim,
+            hidden_size=hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0,
+            bidirectional=bidirectional
+        )
+        
+        self.out_dim = hidden_dim * 2 if bidirectional else hidden_dim
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x is assumed to be (B, T, C)
+        output, (hn, cn) = self.lstm(x)
+        if self.return_sequences:
+            return output
+        else:
+            # Return last hidden state
+            if self.lstm.bidirectional:
+                # Concat the forward and backward hidden states from the last layer
+                return torch.cat((hn[-2], hn[-1]), dim=-1)
+            else:
+                return hn[-1]
+

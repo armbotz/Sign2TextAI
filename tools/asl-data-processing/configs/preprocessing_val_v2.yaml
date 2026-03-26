@@ -1,0 +1,32 @@
+# ══════════════════════════════════════════════════════════════════
+# PREPROCESSING CONFIG v2 — VAL — PRD-aligned
+# ══════════════════════════════════════════════════════════════════
+
+data_root: "G:/PythonProjects/_for_classes/Sign2TextAI/data"
+split: "val"
+
+paths:
+  labels_csv: "{data_root}/How2Sign/{split}_raw_videos/how2sign_realigned_{split}.csv"
+  gloss_csv: "{data_root}/How2Sign/{split}_raw_videos/how2sign_gloss_{split}.csv"
+  raw_keypoints_dir: "{data_root}/keypoints2/{split}_video_keypoints"
+  output_dir: "{data_root}/processed_data_v2"
+
+processing:
+  shard_size_mb: 500
+  num_workers: 8
+  target_fps: 24
+  limit: null
+
+pipeline:
+  - name: "imputation"
+    params: { method: "linear" }
+  - name: "resampling"
+    params: { target_fps: 24 }
+  - name: "selection"
+    params: { }
+  - name: "normalization"
+    params: { method: "rotation_agnostic" }
+  - name: "kinematics"
+    params: { compute_acceleration: true }
+  - name: "geometry"
+    params: { }

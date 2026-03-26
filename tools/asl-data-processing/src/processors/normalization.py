@@ -82,13 +82,12 @@ class NormalizationProcessor(BaseProcessor):
         else:
             rotated_xy = centered[:, :, :2]
             
-        # 3. Scale
-        mid_hip = (l_hip + r_hip) / 2.0
-        torso_vec = neck - mid_hip
-        torso_heights = np.linalg.norm(torso_vec[:, :2], axis=1)
+        # 3. Scale based on shoulder distance (as per PRD)
+        shoulder_vec = l_shoulder - r_shoulder
+        shoulder_widths = np.linalg.norm(shoulder_vec[:, :2], axis=1)
         
-        if len(torso_heights) > 0:
-            scale_ref = np.percentile(torso_heights, 90)
+        if len(shoulder_widths) > 0:
+            scale_ref = np.percentile(shoulder_widths, 90)
         else:
             scale_ref = 1.0
             

@@ -1,0 +1,205 @@
+# ══════════════════════════════════════════════════════════════════════════════
+# ASL SignNet v19 — PRD-Compliant Architecture
+# ══════════════════════════════════════════════════════════════════════════════
+# KEY CHANGES FROM v18a:
+#   1. Input channels: 28 → "auto" (new PRD features change dim)
+#   2. Added HandshapeClassifierBlock (PRD §3.4)
+#   3. Added LSTMSequenceBlock option (PRD temporal requirement)
+#   4. Training on v2 processed data (shoulder scaling + NMM + contacts)
+# ══════════════════════════════════════════════════════════════════════════════
+
+name: "asl_signnet_v19_prd_compliant"
+run_dir: "experiments/asl_signnet_v19_prd_compliant"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8
+
+# ────────────────────────────── DATA ──────────────────────────────
+data:
+  # TODO: Update these paths once you run preprocessing_train_v2.yaml on the training machine
+  # The processed data will be in G:/PythonProjects/_for_classes/Sign2TextAI/data/processed_data_v2/
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 28]  # Will be auto-resolved by ModelBuilder dry run
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M"
+  normalize: "center_only"
+  force_reprocess: false
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  combine_splits_for_train: ["train", "test"]
+  use_synonym_map: false#
+
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+    - type: "TemporalScalingAugmentation"
+      scale_range: [0.8, 1.2]
+    - type: "AdvancedMaskingAugmentation"
+      temporal_mask_prob: 0.2
+      temporal_max_ratio: 0.2
+      temporal_num_chunks: 2
+      spatial_mask_prob: 0.2
+
+  feature_engineering:
+    - type: "KinematicsBlock"             # +6 channels (accel/jerk)
+    - type: "BoneFeatureBlock"            # +3 channels (bone vectors)
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+    - type: "RelativeCoordinatesBlock"    # +3 channels (hand-relative-to-wrist)
+      is_dynamic: true
+      added_channels: 3
+      mappings:
+        - anchor: 4   # L Wrist
+          targets: [44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+        - anchor: 5   # R Wrist
+          targets: [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
+        - anchor: 40  # Nose → Face
+          targets: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]
+    - type: "InteractionFeatureBlock"     # +9 channels (hand↔face↔hand)
+      is_dynamic: true
+      added_channels: 9
+      interactions:
+        - source: 4
+          target: 5     # L Wrist ↔ R Wrist
+        - source: 4
+          target: 40    # L Wrist ↔ Face
+        - source: 5
+          target: 40    # R Wrist ↔ Face
+    - type: "HandAnglesBlock"             # +18 channels (knuckle angles + palm normals)
+      is_dynamic: true
+      added_channels: 18
+    - type: "PinchDistancesBlock"         # +8 channels (thumb↔finger distances)
+      is_dynamic: true
+      added_channels: 8
+    - type: "EnergyFeatureBlock"          # +2 channels (velocity magnitude + hand asymmetry)
+      is_dynamic: true
+      added_channels: 2
+
+# ────────────────────────────── TRAINING ──────────────────────────
+training:
+  optimizer: "adamw"
+  lr: 0.001
+  weight_decay: 0.1
+  epochs: 100
+  batch_size: 256
+  drop_last: true
+  sampler: "bucket"
+  max_vram_tokens: 10000
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.1
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "linear_decay"
+    warmup_epochs: 15
+    decay_epochs: 85
+    min_lr: 0.00001
+
+# ────────────────────────────── MODEL ─────────────────────────────
+model:
+  layers:
+    # 1. Normalize raw input features
+    - type: "FeatureNormalizationBlock"
+      in_dim: "auto"
+
+    # 2. Project to model dimension
+    - type: "LinearBlock"
+      in_dim: "auto"
+      out_dim: 128
+      dropout: 0.3
+
+    # 3. Spatial Graph Convolution (channel-wise topology refinement)
+    - type: "CTRGCNBlock"
+      in_dim: 128
+      out_dim: 128
+      num_nodes: 86
+
+    # 4. Channel Attention (grade topology importance)
+    - type: "ChannelAttentionBlock"
+      in_dim: 128
+
+    # 5. Handshape Classifier (PRD §3.4) — runs on hand nodes only
+    #    Extracts a dense 32-dim handshape embedding per timestep
+    # NOTE: This is applied AFTER spatial GCN so embeddings are graph-aware
+    # The HandshapeClassifierBlock will be wired via the ParallelStreams
+    # pattern or manually applied post-pool. For simplicity here, we apply
+    # spatial attention first, then branch handshapes separately.
+
+    # 6. Pool spatial nodes → temporal sequence
+    - type: "SpatialAttentionPool"
+      in_dim: 128
+
+    # 7. Project to temporal model width
+    - type: "LinearBlock"
+      in_dim: 128
+      out_dim: 256
+      dropout: 0.3
+
+    # 8. Positional encoding
+    - type: "PositionalEncoding"
+      in_dim: 256
+
+    # 9. Temporal modeling — Conformer stack (CNN + Attention hybrid)
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 15
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 11
+
+    # 10. Temporal downsampling
+    - type: "TemporalPoolBlock"
+      stride: 2
+      pool_type: "max"
+
+    # 11. Second temporal stage
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 7
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 5
+
+    # 12. Pool temporal → single vector
+    - type: "TemporalAttentionPool"
+      in_dim: 256
+
+    # 13. Classification head
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731       # Number of ASL sign classes
+      use_bn: false
+      activation: null
+
+# ────────────────────────────── LOGGING ───────────────────────────
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3

@@ -156,34 +156,59 @@ class GeometryProcessor(BaseProcessor):
         cosine_sim = np.clip(cosine_sim, -1.0, 1.0)
         
         features_list.append(cosine_sim) # (T, num_angles)
+        # 4. Expressions & NMM (Non-Manual Markers) as per PRD
+        # Brow to Eye distances (Furrowing)
+        # L Brow (8-12), L Eye (18-21) -> inner brow is 8, inner eye is 19
+        l_brow_inner = coords[:, 8:9, :]
+        r_brow_inner = coords[:, 13:14, :]
+        l_eye_inner = coords[:, 19:20, :]
+        r_eye_inner = coords[:, 23:24, :]
         
-        # 4. Interactions
-        # Pairs:
-        # A. RW (Hand 65) - LW (Hand 44)
-        # B. RW (Hand 65) - FaceCentroid
-        # C. LW (Hand 44) - FaceCentroid
+        nmm_l_furrow = l_brow_inner - l_eye_inner
+        nmm_r_furrow = r_brow_inner - r_eye_inner
+        nmm_brow_dist = l_brow_inner - r_brow_inner
         
+        # 5. Interactions (Contact Point Detection as per PRD)
+        # Wrists
         rw = coords[:, 65:66, :] # (T, 1, 2)
         lw = coords[:, 44:45, :]
-        # face_centroid is (T, 1, 2)
         
-        # A
-        int_ww = rw - lw # (T, 1, 2)
-        # B
+        # Fingertips
+        l_index_tip = coords[:, 52:53, :] # 44 + 8
+        r_index_tip = coords[:, 73:74, :] # 65 + 8
+        l_thumb_tip = coords[:, 48:49, :] # 44 + 4
+        r_thumb_tip = coords[:, 69:70, :] # 65 + 4
+        
+        # Torso / reference points (Torso Center)
+        l_shoulder = coords[:, 0:1, :]
+        r_shoulder = coords[:, 1:2, :]
+        chest = (l_shoulder + r_shoulder) / 2.0
+        
+        # Hand-to-Hand
+        int_ww = rw - lw # Wrist to Wrist
+        int_ii = r_index_tip - l_index_tip # Index to Index
+        
+        # Hand-to-Face
         int_rwf = rw - face_centroid
-        # C
         int_lwf = lw - face_centroid
+        int_rif = r_index_tip - face_centroid
+        int_lif = l_index_tip - face_centroid
         
-        interactions = np.concatenate([int_ww, int_rwf, int_lwf], axis=1) # (T, 3, 2)
+        # Hand-to-Chest
+        int_rwc = rw - chest
+        int_lwc = lw - chest
+        
+        interactions = np.concatenate([
+            nmm_l_furrow, nmm_r_furrow, nmm_brow_dist,
+            int_ww, int_ii,
+            int_rwf, int_lwf, int_rif, int_lif,
+            int_rwc, int_lwc
+        ], axis=1) # (T, 11, 2)
+        
         features_list.append(interactions.reshape(T, -1))
         
         # Concatenate all Geometry Features
-        # Shapes check:
-        # Static Bones: (T, 6 + 40 = 46 * 2 = 92)
-        # Face Bones: (T, 36 * 2 = 72)
-        # Angles: (T, 2 + 30 = 32)
-        # Interactions: (T, 3 * 2 = 6)
-        # Total D_geo = 92 + 72 + 32 + 6 = 202
+        # Total D_geo = 92 (static) + 72 (face) + 32 (angles) + 22 (interactions) = 218
         
         geo_features = np.concatenate(features_list, axis=1).astype(np.float32)
         

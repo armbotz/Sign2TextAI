@@ -1,0 +1,49 @@
+# ══════════════════════════════════════════════════════════════════
+# PREPROCESSING CONFIG v2 — PRD-aligned (Shoulder Normalization + NMM + Contact)
+# ══════════════════════════════════════════════════════════════════
+# CHANGES FROM v1:
+#   1. normalization: "rotation_agnostic" (uses shoulder-to-shoulder scaling per PRD)
+#   2. geometry: now outputs NMM furrow distances + fingertip contact vectors
+#   3. Feature dim is larger (~218 geo vs ~202 before)
+# ══════════════════════════════════════════════════════════════════
+
+data_root: "G:/PythonProjects/_for_classes/Sign2TextAI/data"
+split: "train"
+
+paths:
+  # Input TSV (Tab Separated)
+  labels_csv: "{data_root}/How2Sign/{split}_raw_videos/how2sign_realigned_{split}.csv"
+  gloss_csv: "{data_root}/How2Sign/{split}_raw_videos/how2sign_gloss_{split}.csv"
+  
+  # Input Raw Keypoints (from asl-pipeline2 MediaPipe extraction)
+  raw_keypoints_dir: "{data_root}/keypoints2/{split}_video_keypoints"
+  
+  # Output Processed Shards  — NEW directory to avoid overwriting v1 data
+  output_dir: "{data_root}/processed_data_v2"
+
+processing:
+  # Max size of each parquet shard in MB
+  shard_size_mb: 500
+  
+  # Number of worker processes
+  num_workers: 8
+  
+  # Target FPS for resampling
+  target_fps: 24
+  
+  # Limit number of sentences to process (null for all)
+  limit: null
+
+pipeline:
+  - name: "imputation"
+    params: { method: "linear" }
+  - name: "resampling"
+    params: { target_fps: 24 }
+  - name: "selection"
+    params: { }
+  - name: "normalization"
+    params: { method: "rotation_agnostic" }   # PRD: shoulder-to-shoulder scaling
+  - name: "kinematics"
+    params: { compute_acceleration: true }
+  - name: "geometry"
+    params: { }                                # PRD: NMM furrow + contact points

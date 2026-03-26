@@ -30,33 +30,49 @@ export const setBackendUrl = async (url: string) => {
   }
 };
 
+const isAvailable = !!RTCPeerConnection && !!mediaDevices;
+
 let peerConnection: RTCPeerConnection | null = null;
 let localStream: MediaStream | null = null;
 
-export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
+export const initWebRTC = async (isFront = true): Promise<MediaStream | null> => {
+  if (!isAvailable) {
+    console.warn('WebRTC is not available in this environment. Returning mock stream.');
+    return {
+       toURL: () => '',
+       getTracks: () => [],
+       release: () => {},
+    } as any;
+  }
   // Ensure we have the latest URL from storage before starting
   await ensureBackendUrlLoaded();
 
   // 1. Get local camera stream
-  const devices: any[] = await mediaDevices.enumerateDevices() as any[];
+  let stream: MediaStream;
+  try {
+    const devices: any[] = await mediaDevices.enumerateDevices() as any[];
   const videoSourceId = devices.find(
     (device: any) => device.kind === 'videoinput' && device.facing === (isFront ? 'front' : 'environment')
   );
 
-  const stream = await mediaDevices.getUserMedia({
-    audio: false,
-    video: {
-      mandatory: {
-        minWidth: 480,
-        minHeight: 640,
-        minFrameRate: 15,
-      },
-      facingMode: isFront ? 'user' : 'environment',
-      optional: videoSourceId ? [{ sourceId: videoSourceId }] : [],
-    } as any,
-  });
+    stream = await mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        mandatory: {
+          minWidth: 480,
+          minHeight: 640,
+          minFrameRate: 15,
+        },
+        facingMode: isFront ? 'user' : 'environment',
+        optional: videoSourceId ? [{ sourceId: videoSourceId }] : [],
+      } as any,
+    }) as MediaStream;
 
-  localStream = stream as MediaStream;
+    localStream = stream as MediaStream;
+  } catch (e) {
+    console.warn("Failed to get local camera stream:", e);
+    return null;
+  }
 
   // 2. Create Peer Connection
   // We use Google's public STUN servers to resolve our ICE candidates
@@ -180,6 +196,7 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
 };
 
 export const cleanupWebRTC = () => {
+  if (!isAvailable) return;
   if (localStream) {
     localStream.getTracks().forEach((t: any) => t.stop());
     localStream.release();
