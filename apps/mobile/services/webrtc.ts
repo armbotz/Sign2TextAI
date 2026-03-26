@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RTCPeerConnection, RTCSessionDescription, mediaDevices, MediaStream } from 'react-native-webrtc';
+import { Platform, Alert } from 'react-native';
 
 
 // Backend URL resolution
@@ -8,13 +9,11 @@ export const DEFAULT_BACKEND_URL = 'http://192.168.1.44:8000';
 let currentBackendUrl = DEFAULT_BACKEND_URL;
 
 // Initial load from storage
-let isLoaded = false;
 const loadPromise = AsyncStorage.getItem(STORAGE_KEY).then(val => {
   if (val) {
     currentBackendUrl = val;
     console.log("📍 UI: LOADED BACKEND_URL FROM STORAGE:", currentBackendUrl);
   }
-  isLoaded = true;
   return currentBackendUrl;
 });
 
@@ -144,19 +143,17 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
     const promptForUrl = (): Promise<string | null> => {
       return new Promise((resolve) => {
         if (Platform.OS === 'ios') {
-          const { Alert } = require('react-native');
           Alert.prompt(
             "Connection Failed",
             "Could not connect to local API. Enter ngrok URL:",
             [
               { text: "Cancel", onPress: () => resolve(null), style: "cancel" },
-              { text: "Connect", onPress: (url: string) => resolve(url) }
+              { text: "Connect", onPress: (url?: string) => resolve(url || null) }
             ],
             "plain-text",
             getBackendUrl().includes('ngrok') ? getBackendUrl() : ""
           );
         } else {
-          const { Alert } = require('react-native');
           Alert.alert(
             "Connection Failed",
             "Could not connect to the backend API. If you are using ngrok, please update the URL in Settings.",
@@ -174,7 +171,6 @@ export const initWebRTC = async (isFront = true): Promise<MediaStream> => {
       setBackendUrl(newUrl);
       connected = await tryConnect(getBackendUrl());
       if (!connected) {
-        const { Alert } = require('react-native');
         Alert.alert("Error", `Still could not connect to ${getBackendUrl()}`);
       }
     }

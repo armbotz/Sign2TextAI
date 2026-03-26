@@ -1,11 +1,11 @@
 import { useRouter, useNavigation } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTranslations } from './TranslationContext';
+import { useTranslations } from '../context/TranslationContext';
 
-import TranslationBubble from './components/TranslationBubble';
-import useSpeechRecognition from './hooks/useSpeechRecognition';
-import BottomControls from './components/BottomControls';
+import TranslationBubble from '../components/TranslationBubble';
+import useSpeechRecognition from '../hooks/useSpeechRecognition';
+import BottomControls from '../components/BottomControls';
 
 import { RotateCw, Settings } from 'lucide-react-native';
 
@@ -17,7 +17,7 @@ import Svg, { Path } from 'react-native-svg';
 
 // WebRTC & SSE
 import { RTCView, MediaStream } from 'react-native-webrtc';
-import { initWebRTC, cleanupWebRTC, getBackendUrl, ensureBackendUrlLoaded } from './services/webrtc';
+import { initWebRTC, cleanupWebRTC, getBackendUrl, ensureBackendUrlLoaded } from '../services/webrtc';
 import EventSource from 'react-native-sse';
 
 const { width } = Dimensions.get('window');
@@ -151,34 +151,34 @@ export default function CameraScreen() {
       es = new EventSource(`${getBackendUrl()}/stream`, {
         headers: { 'ngrok-skip-browser-warning': 'true' }
       });
-      
+
       es.addEventListener('open', () => console.log("✅ SSE Stream Opened!"));
       es.addEventListener('error', () => console.error("❌ SSE Stream Error"));
 
       es.addEventListener('gloss_updated' as any, (event: any) => {
-         try {
-           const data = JSON.parse(event.data);
-           if (mounted && data.gloss_str !== undefined) {
-               setPendingAsl(data.gloss_str === "NOTHING" ? "" : data.gloss_str);
-           }
-         } catch {}
+        try {
+          const data = JSON.parse(event.data);
+          if (mounted && data.gloss_str !== undefined) {
+            setPendingAsl(data.gloss_str === "NOTHING" ? "" : data.gloss_str);
+          }
+        } catch { }
       });
 
       es.addEventListener('sentence_boundary' as any, (event: any) => {
-         if (mounted) {
-             setIsTranslatingAsl(true);
-             setPendingAsl("");
-         }
+        if (mounted) {
+          setIsTranslatingAsl(true);
+          setPendingAsl("");
+        }
       });
-      
+
       es.addEventListener('translation' as any, (event: any) => {
-         try {
-           const data = JSON.parse(event.data);
-           if (mounted && data.english) {
-               setTranslation(prev => (prev ? prev + " " + data.english : data.english));
-               setIsTranslatingAsl(false);
-           }
-         } catch {}
+        try {
+          const data = JSON.parse(event.data);
+          if (mounted && data.english) {
+            setTranslation(prev => (prev ? prev + " " + data.english : data.english));
+            setIsTranslatingAsl(false);
+          }
+        } catch { }
       });
     };
 
@@ -190,8 +190,8 @@ export default function CameraScreen() {
       mounted = false;
       cleanupWebRTC();
       if (es) {
-         es.removeAllEventListeners();
-         es.close();
+        es.removeAllEventListeners();
+        es.close();
       }
     };
   }, [facing, isFocused]);
@@ -199,19 +199,19 @@ export default function CameraScreen() {
   // Send starts and stops to the backend API when mode changes
   useEffect(() => {
     if (status === 'recording') {
-        fetch(`${getBackendUrl()}/start`, { 
-            method: 'POST', 
-            body: '{}', 
-            headers: { 
-                'Content-Type': 'application/json',
-                'ngrok-skip-browser-warning': 'true'
-            } 
-        }).catch(() => {});
+      fetch(`${getBackendUrl()}/start`, {
+        method: 'POST',
+        body: '{}',
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        }
+      }).catch(() => { });
     } else if (status === 'paused' || status === 'idle') {
-        fetch(`${getBackendUrl()}/stop`, { 
-            method: 'POST',
-            headers: { 'ngrok-skip-browser-warning': 'true' }
-        }).catch(() => {});
+      fetch(`${getBackendUrl()}/stop`, {
+        method: 'POST',
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      }).catch(() => { });
     }
   }, [status]);
 
@@ -267,10 +267,10 @@ export default function CameraScreen() {
       setTranslation('');
       setPendingAsl('');
       setIsTranslatingAsl(false);
-      fetch(`${getBackendUrl()}/clear`, { 
-          method: 'POST',
-          headers: { 'ngrok-skip-browser-warning': 'true' }
-      }).catch(() => {});
+      fetch(`${getBackendUrl()}/clear`, {
+        method: 'POST',
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      }).catch(() => { });
       if (status === 'paused') setStatus('idle');
     }
   };

@@ -1,6 +1,6 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'react-native';
-import { TranslationProvider } from './TranslationContext';
+import { TranslationProvider } from '../context/TranslationContext';
 
 export default function Layout() {
   return (

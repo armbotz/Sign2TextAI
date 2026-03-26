@@ -17,7 +17,7 @@ import {
   Alert,
 } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
-import { useTranslations } from './TranslationContext';
+import { useTranslations } from '../context/TranslationContext';
 
 export default function SavedScreen() {
   const router = useRouter();
