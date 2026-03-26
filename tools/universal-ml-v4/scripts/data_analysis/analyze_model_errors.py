@@ -39,8 +39,8 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import List, Dict, Any, Tuple
 
-# Add parent dir to path for imports
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+# Add project root to path for imports
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 from src.core.config import load_config
 from src.core.registry import auto_discover, get as get_from_registry
