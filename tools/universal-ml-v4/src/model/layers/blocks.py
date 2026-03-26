@@ -208,12 +208,13 @@ class KinematicsBlock(nn.Module):
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
+        self.force_recompute = config.get("force_recompute", False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, V, C = x.shape
         pos = x[:, :, :, :3]
         
-        if C >= 6:
+        if C >= 6 and not self.force_recompute:
             v = x[:, :, :, 3:6]
         else:
             v_diff = torch.diff(pos, dim=1)
@@ -274,6 +275,8 @@ class PoseInvarianceBlock(nn.Module):
         self.r_shoulder_idx = config.get("r_shoulder_idx", 1)
         self.scale_target = config.get("scale_target", 1.0)
         self.robust_scaling = config.get("robust_scaling", True)
+        # Default to rotating x,y (0,1). Others can be added like (3,4) for velocity.
+        self.rotate_channels = config.get("rotate_channels", [[0, 1]])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (B, T, V, C)
@@ -295,28 +298,33 @@ class PoseInvarianceBlock(nn.Module):
         l_sh_c = x_centered[:, :, self.l_shoulder_idx, :2]
         r_sh_c = x_centered[:, :, self.r_shoulder_idx, :2]
         
-        # Vector from left to right shoulder: (B, T, 2)
+        # Vector from left to right shoulder
         dx = r_sh_c[:, :, 0] - l_sh_c[:, :, 0]
         dy = r_sh_c[:, :, 1] - l_sh_c[:, :, 1]
         
-        # Calculate angle to make this vector purely horizontal (dy -> 0)
-        # angle = -atan2(dy, dx)
+        # Calculate angle to make this vector horizontal
         angles = -torch.atan2(dy, dx) # (B, T)
         
-        cos = torch.cos(angles).unsqueeze(-1) # (B, T, 1)
-        sin = torch.sin(angles).unsqueeze(-1) # (B, T, 1)
+        cos = torch.cos(angles).unsqueeze(-1).unsqueeze(-1) # (B, T, 1, 1)
+        sin = torch.sin(angles).unsqueeze(-1).unsqueeze(-1) # (B, T, 1, 1)
         
-        # Rotate (x, y) coordinates
-        x_raw = x_centered[:, :, :, 0]
-        y_raw = x_centered[:, :, :, 1]
+        # We rotate the primary (x, y) coordinates
+        # And optionally other spatial vectors like (vx, vy), (ax, ay)
+        # Standard layout: [0, 1] is x,y. 
+        # User can specify others via config: "rotate_channels": [[0, 1], [3, 4], ...]
+        rotate_pairs = self.rotate_channels
         
-        # x' = x*cos - y*sin
-        # y' = x*sin + y*cos
-        x_rot = x_raw * cos - y_raw * sin
-        y_rot = x_raw * sin + y_raw * cos
-        
-        x_centered[:, :, :, 0] = x_rot
-        x_centered[:, :, :, 1] = y_rot
+        for idx_x, idx_y in rotate_pairs:
+            if idx_y < C:
+                vals_x = x_centered[:, :, :, idx_x]
+                vals_y = x_centered[:, :, :, idx_y]
+                
+                # Standard 2D Rotation
+                new_x = vals_x * cos.squeeze(-1) - vals_y * sin.squeeze(-1)
+                new_y = vals_x * sin.squeeze(-1) + vals_y * cos.squeeze(-1)
+                
+                x_centered[:, :, :, idx_x] = new_x
+                x_centered[:, :, :, idx_y] = new_y
         
         # 3. Scaling (Shoulder Width)
         # Calculate shoulder width in rotated space (should be pure dx)
@@ -1178,11 +1186,18 @@ class ParallelStreamsBlock(nn.Module):
         from src.model.builder import ModelBuilder
         builder = ModelBuilder()
         
+        # Use the injected input shape from the ModelBuilder if available,
+        # otherwise fall back to a default dummy shape.
+        injected_shape = config.get("_input_shape", None)
+        if injected_shape is not None:
+            sub_input_shape = injected_shape
+        else:
+            in_d = config.get("in_dim", 28)
+            sub_input_shape = (1, 64, 86, in_d)
+        
         for stream_conf in self.streams_config:
             self.stream_names.append(stream_conf["name"])
-            # Initialize with the correct input dimension from the preceding block
-            in_d = config.get("in_dim", 28)
-            sub_model = builder.build_model({"layers": stream_conf["layers"]}, (1, 64, 86, in_d))
+            sub_model = builder.build_model({"layers": stream_conf["layers"]}, sub_input_shape)
             self.streams.append(sub_model)
             
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, ...]:
