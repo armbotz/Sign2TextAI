@@ -70,6 +70,7 @@ training:
 
 model:
   layers:
+
     - type: "FeatureNormalizationBlock"
       in_dim: 28
 

@@ -254,6 +254,98 @@ class FeatureNormalizationBlock(nn.Module):
         return self.bn(x)
 
 
+@register("layers", "PoseInvarianceBlock")
+class PoseInvarianceBlock(nn.Module):
+    """
+    Geometric normalization layer that makes the model invariant to camera position, 
+    scale, and varying body shapes using the shoulder line as a reference.
+    
+    1. Centering: Offsets all landmarks so the mid-shoulder (neck) is at (0, 0).
+    2. Rotation: Corrects for camera tilt/signer lean by aligning the shoulders horizontally.
+    3. Scaling: Resizes the skeleton based on the robust median shoulder width.
+    
+    Input:  (B, T, V, C) where C >= 2 (mostly x, y)
+    Output: (B, T, V, C) normalized landmarks.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        # Defaults for mediapipe86 layout
+        self.l_shoulder_idx = config.get("l_shoulder_idx", 0)
+        self.r_shoulder_idx = config.get("r_shoulder_idx", 1)
+        self.scale_target = config.get("scale_target", 1.0)
+        self.robust_scaling = config.get("robust_scaling", True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, V, C)
+        B, T, V, C = x.shape
+        
+        # 1. Centering (on Neck)
+        # neck = average of shoulders: (B, T, 2)
+        l_sh = x[:, :, self.l_shoulder_idx, :2]
+        r_sh = x[:, :, self.r_shoulder_idx, :2]
+        neck = (l_sh + r_sh) / 2.0
+        
+        # Center all landmarks: subract neck from every point
+        # (B, T, V, 2) - (B, T, 1, 2)
+        x_centered = x.clone() # Clone to avoid in-place modification of input
+        x_centered[:, :, :, :2] = x[:, :, :, :2] - neck.unsqueeze(2)
+        
+        # 2. Rotation (Horizontal Shoulder Line)
+        # Recalculate shoulders in centered space
+        l_sh_c = x_centered[:, :, self.l_shoulder_idx, :2]
+        r_sh_c = x_centered[:, :, self.r_shoulder_idx, :2]
+        
+        # Vector from left to right shoulder: (B, T, 2)
+        dx = r_sh_c[:, :, 0] - l_sh_c[:, :, 0]
+        dy = r_sh_c[:, :, 1] - l_sh_c[:, :, 1]
+        
+        # Calculate angle to make this vector purely horizontal (dy -> 0)
+        # angle = -atan2(dy, dx)
+        angles = -torch.atan2(dy, dx) # (B, T)
+        
+        cos = torch.cos(angles).unsqueeze(-1) # (B, T, 1)
+        sin = torch.sin(angles).unsqueeze(-1) # (B, T, 1)
+        
+        # Rotate (x, y) coordinates
+        x_raw = x_centered[:, :, :, 0]
+        y_raw = x_centered[:, :, :, 1]
+        
+        # x' = x*cos - y*sin
+        # y' = x*sin + y*cos
+        x_rot = x_raw * cos - y_raw * sin
+        y_rot = x_raw * sin + y_raw * cos
+        
+        x_centered[:, :, :, 0] = x_rot
+        x_centered[:, :, :, 1] = y_rot
+        
+        # 3. Scaling (Shoulder Width)
+        # Calculate shoulder width in rotated space (should be pure dx)
+        l_sh_r = x_centered[:, :, self.l_shoulder_idx, :2]
+        r_sh_r = x_centered[:, :, self.r_shoulder_idx, :2]
+        widths = torch.norm(r_sh_r - l_sh_r, dim=-1) # (B, T)
+        
+        # We use median over time for robust scaling per video
+        if self.robust_scaling:
+            # torch.median returns (values, indices)
+            # We want the median width across the sequence T
+            # (B, T) -> (B, 1)
+            # Note: handle T=1 case or all zero masks if necessary, but clamp handles div by zero.
+            seq_widths, _ = torch.median(widths, dim=1, keepdim=True)
+            # Avoid division by zero
+            seq_widths = torch.clamp(seq_widths, min=1e-6)
+            scale_factors = self.scale_target / seq_widths # (B, 1)
+            
+            # Apply scaling: (B, T, V, 2) * (B, 1, 1, 1)
+            x_centered[:, :, :, :2] = x_centered[:, :, :, :2] * scale_factors.unsqueeze(-1).unsqueeze(-1)
+        else:
+            # Per-frame scaling (less stable, but reactive)
+            scale_factors = self.scale_target / torch.clamp(widths, min=1e-6)
+            x_centered[:, :, :, :2] = x_centered[:, :, :, :2] * scale_factors.unsqueeze(-1).unsqueeze(-1)
+            
+        return x_centered
+
+
+
 @register("layers", "HandAnglesBlock")
 class HandAnglesBlock(nn.Module):
     """
