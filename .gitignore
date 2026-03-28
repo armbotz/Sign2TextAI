@@ -45,3 +45,8 @@ htmlcov/
 .vscode/
 
 package-lock.json
+
+# Expo / React Native
+ios/
+android/
+.expo/
