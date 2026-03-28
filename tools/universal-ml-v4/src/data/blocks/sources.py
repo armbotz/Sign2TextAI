@@ -226,6 +226,7 @@ class SyntheticGenerativeSourceBlock(Block):
         self.samples_per_epoch = config.get("samples_per_epoch", 50000)
         self.base_seed = config.get("base_seed", 42)
         self.phase = config.get("phase", "phase_a")
+        self.phase_mix = config.get("phase_mix", None)
         
         # Generator controls
         self.template_quota = config.get("template_quota", 5000)
@@ -281,27 +282,20 @@ class SyntheticGenerativeSourceBlock(Block):
         self.get_lengths()
         
     def _estimate_range(self, args):
-        """Worker function for generating ALL recipes and estimating their length."""
-        import hashlib
+        """Worker function for estimating lengths of PRE-GENERATED recipes."""
         import numpy as np
-        start_idx, end_idx, base_seed, current_epoch, phase, sampler_obj, shape_cache = args
+        recipe_chunk, shape_cache = args
         
         lengths = []
-        recipes = []
-        for i in range(start_idx, end_idx):
-            seed_str = f"{base_seed}_{current_epoch}_{i}"
-            sample_seed = int(hashlib.sha256(seed_str.encode()).hexdigest(), 16) % (2**32)
-            
-            recipe = sampler_obj.sample_one(sample_seed=sample_seed, phase=phase)
+        for recipe in recipe_chunk:
             if not recipe or not recipe.get("clips"):
                 lengths.append(1)
-                recipes.append(None)
                 continue
                 
             est = 0
             for c in recipe["clips"]:
                 file_path = c["file_path"]
-                # Fallback remapping (ensure worker uses correct path)
+                # Fallback for relocated caches
                 if "asl_citizen_7ch" in file_path:
                     file_path = file_path.replace("asl_citizen_7ch_isolated", "asl_citizen_arrow").replace("asl_citizen_7ch", "asl_citizen_arrow")
                 
@@ -311,16 +305,13 @@ class SyntheticGenerativeSourceBlock(Block):
                     val = shapes[row_idx]
                     est += val[0] if val is not None and len(val) > 0 else 0
             
-            # Conservative Estimation: Do NOT subtract overlap during bucketing.
-            # Factor in token sequence length for Seq2Seq tasks to prevent OOM on long text targets.
-            # Heuristic: 1 token roughly equivalent to 5 video frames in terms of decoding/attention cost.
+            # Conservative Estimation
             token_count = len(recipe.get("english", "").split())
             est += (token_count * 5)
                 
             lengths.append(max(1, int(est)))
-            recipes.append(recipe)
             
-        return lengths, recipes
+        return lengths
 
     def get_lengths(self):
         if self._lengths_cache is not None:
@@ -352,41 +343,81 @@ class SyntheticGenerativeSourceBlock(Block):
                 else:
                     self._shape_cache[p] = None
 
-        # 2. Parallel estimation and recipe generation
-        # NOTE: Only use multiprocessing if we are in the Main Process.
+        # 2. SERIAL RECIPE SELECTION (Main Process)
+        # We must do this serially to maintain perfect diversity/quota tracking in the sampler
+        import hashlib
+        import random
+        
+        logger.info(f"Generating {self.samples_per_epoch} recipes (Diversity mode)...")
+        final_recipes = []
+        
+        recipe_rng = random.Random(f"{self.base_seed}_{self.current_epoch}_curriculum")
+        
+        for i in range(self.samples_per_epoch):
+            if self.phase_mix:
+                phases = list(self.phase_mix.keys())
+                weights = list(self.phase_mix.values())
+                chosen_phase = recipe_rng.choices(phases, weights=weights, k=1)[0]
+            else:
+                chosen_phase = self.phase
+
+            seed_str = f"{self.base_seed}_{self.current_epoch}_{i}"
+            sample_seed = int(hashlib.sha256(seed_str.encode()).hexdigest(), 16) % (2**32)
+            
+            recipe = sampler_obj.sample_one(sample_seed=sample_seed, phase=chosen_phase)
+            if recipe:
+                recipe["chosen_phase"] = chosen_phase
+            final_recipes.append(recipe)
+
+        # 3. PARALLEL LENGTH ESTIMATION
+        # Now that recipes are fixed, we can parallelize the slow Arrow probing
         from multiprocessing import current_process
         is_worker = "DataLoaderWorker" in current_process().name
         
         if self.samples_per_epoch > 2000 and not is_worker:
             num_workers = min(4, os.cpu_count() // 2 or 1)
-            logger.info(f"Using {num_workers} processes for eager recipe generation/bucketing...")
+            logger.info(f"Using {num_workers} processes for length estimation...")
             
             chunk_size = (self.samples_per_epoch + num_workers - 1) // num_workers
-            ranges = []
+            chunks = []
             for i in range(num_workers):
                 start = i * chunk_size
                 end = min(start + chunk_size, self.samples_per_epoch)
                 if start < end:
-                    ranges.append((start, end, self.base_seed, self.current_epoch, self.phase, sampler_obj, self._shape_cache))
+                    chunks.append((final_recipes[start:end], self._shape_cache))
             
             with ProcessPoolExecutor(max_workers=num_workers) as executor:
-                all_results = list(executor.map(self._estimate_range, ranges))
+                all_lengths = list(executor.map(self._estimate_range, chunks))
             
             # Flatten results
             final_lengths = []
-            final_recipes = []
-            for batch_lengths, batch_recipes in all_results:
+            for batch_lengths in all_lengths:
                 final_lengths.extend(batch_lengths)
-                final_recipes.extend(batch_recipes)
                 
             self._lengths_cache = np.array(final_lengths, dtype=np.int32)
             self._recipes_cache = final_recipes
         else:
-            # Serial generation for small epochs
-            final_lengths, final_recipes = self._estimate_range((0, self.samples_per_epoch, self.base_seed, self.current_epoch, self.phase, sampler_obj, self._shape_cache))
+            # Serial estimation
+            final_lengths = self._estimate_range((final_recipes, self._shape_cache))
             self._lengths_cache = np.array(final_lengths, dtype=np.int32)
             self._recipes_cache = final_recipes
             
+        # 3. Audit Distribution & Logging
+        from collections import Counter
+        phases = [r["chosen_phase"] for r in self._recipes_cache if r]
+        templates = [r["template"] for r in self._recipes_cache if r]
+        semantics = []
+        for r in self._recipes_cache:
+             if r: semantics.extend(r.get("semantic_glosses", []))
+             
+        phase_dist = Counter(phases)
+        temp_dist = Counter(templates)
+        sem_dist = Counter(semantics)
+        
+        logger.info(f"Phase Distribution (Epoch {self.current_epoch}): {dict(phase_dist)}")
+        logger.info(f"Top 10 Templates: {temp_dist.most_common(10)}")
+        logger.info(f"Top 10 Semantics: {sem_dist.most_common(10)}")
+        
         return self._lengths_cache
 
     def _get_table(self, file_path):

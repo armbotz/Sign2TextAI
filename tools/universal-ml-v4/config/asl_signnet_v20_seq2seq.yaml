@@ -1,5 +1,5 @@
-name: asl_signnet_v19a_ctr
-run_dir: experiments/asl_signnet_v19a_ctr
+name: asl_signnet_v20_seq2seq
+run_dir: experiments/asl_signnet_v20_seq2seq
 system:
   root: .
   num_workers: 4
@@ -22,9 +22,12 @@ data:
   index_path: G:/PythonProjects/_for_classes/Sign2TextAI/tools/synthetic_data_generator/index_cache.json
   samples_per_epoch: 100000
   phase: phase_a
-  template_quota: 10000
-  semantic_quota: 5000
-  clip_quota: 500
+  phase_mix:
+    phase_a: 0.8
+    phase_b: 0.2
+  template_quota: 2500
+  semantic_quota: 750
+  clip_quota: 40
   
   tokenizer_name: HuggingFaceTB/SmolLM2-135M
   normalize: center_only
@@ -57,9 +60,9 @@ data:
   blank_index: 0
 training:
   optimizer: adamw
-  lr: 0.001
+  lr: 0.0005
   weight_decay: 0.1
-  epochs: 400
+  epochs: 150
   batch_size: 256
   drop_last: true
   sampler: bucket
@@ -69,14 +72,16 @@ training:
   prefetch_factor: 3
   persistent_workers: false
   loss:
-    type: CrossEntropy
-    ignore_index: 0
+    type: LabelSmoothing
+    smoothing: 0.1
   metrics:
-  - type: SeqAccuracy
-    pad_index: 0
+    - type: ExactMatch
+    - type: TokenAccuracy
+    - type: BLEU
+    - type: chrF
   scheduler:
     type: linear_decay
-    warmup_epochs: 5
+    warmup_epochs: 12
     decay_epochs: 105
     min_lr: 1.0e-05
 model:

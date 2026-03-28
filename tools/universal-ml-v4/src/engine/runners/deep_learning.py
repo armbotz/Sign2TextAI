@@ -184,12 +184,13 @@ class DeepLearningRunner:
             self.feature_engineering_blocks = torch.nn.ModuleList(feature_eng_blocks).to(self.device)
             logger.info(f"GPU feature engineering loaded: {[type(b).__name__ for b in self.feature_engineering_blocks]}")
 
-    def run(self, train_loader, val_loader=None, id_to_gloss=None):
+    def run(self, train_loader, val_loader=None, id_to_gloss=None, max_batches: int = None):
         """
         Execute the full training job.
         """
         self.train_loader = train_loader
         self.val_loader = val_loader
+        self.max_batches = max_batches
         self.id_to_gloss = id_to_gloss
         
         if self.train_loader is None:
@@ -241,7 +242,7 @@ class DeepLearningRunner:
                     
                 # Train
                 self.model.train()
-                train_metrics = self.train_epoch(epoch)
+                train_metrics = self.train_epoch(epoch, max_batches=self.max_batches)
                 
                 # Diagnostic: Capture Peak Train VRAM
                 if self.device.type == 'cuda':
@@ -319,7 +320,7 @@ class DeepLearningRunner:
         torch.save(state, path)
         logger.info(f"Interrupted checkpoint saved to {path}")
 
-    def train_epoch(self, epoch: int) -> Dict[str, float]:
+    def train_epoch(self, epoch: int, max_batches: int = None) -> Dict[str, float]:
         self.model.train()
         
         if getattr(self, "freeze_epochs", 0) > 0 and hasattr(self.model, "layers"):
@@ -445,6 +446,11 @@ class DeepLearningRunner:
             })
             self.global_step += 1
             
+            # Early termination for debugging
+            if max_batches and batch_count >= max_batches:
+                logger.info(f"Reached max_batches ({max_batches}). Terminating epoch early.")
+                break
+            
             # # Log timing + batch size breakdown every 200 batches
             # if batch_count % 200 == 0:
             #     pct_wait = total_data_wait / (total_data_wait + total_compute) * 100
@@ -461,11 +467,20 @@ class DeepLearningRunner:
             t_batch_end = time.perf_counter()
             
         avg_loss = total_loss / batch_count
-        metrics = self.metric_manager.compute()
+        raw_metrics = self.metric_manager.compute()
         
-        # Generation is skipped in train pass for speed; drop SeqAccuracy to avoid '0.0000'
-        if "SeqAccuracy" in metrics:
-            del metrics["SeqAccuracy"]
+        # Seq2Seq Metric Post-processing for Training
+        metrics = {}
+        task_mode = self.config.get("data", {}).get("task_mode", "classification")
+        for k, v in raw_metrics.items():
+            if task_mode == "seq2seq" and k in ["TokenAccuracy", "ExactMatch", "BLEU", "chrF"]:
+                if k in ["BLEU", "chrF"]:
+                    # Generative metrics are N/A during teacher-forced training
+                    continue 
+                # Mark as Teacher-Forced to distinguish from real validation inference
+                metrics[f"TF_{k}"] = v
+            else:
+                metrics[k] = v
         
         if epoch == 0:
             logger.info(f"[BatchInfo] Epoch completed: {batch_count} physical batches, {logical_steps} logical steps")
@@ -595,11 +610,14 @@ class DeepLearningRunner:
             self.scaler.scale(loss).backward()
         else:
             loss.backward()
-        if task_mode != "seq2seq":
-            if targets.numel() > 0:
-                self.metric_manager.update(preds, targets)
-            elif isinstance(self.loss_fn, nn.CTCLoss):
-                self.metric_manager.update(preds, seq_targets)
+        if task_mode == "seq2seq":
+            # During training, we compute Teacher-Forced metrics (preds vs shifted_targets)
+            # This is fast and provides a real-time signal of next-token prediction quality.
+            self.metric_manager.update(preds, shifted_targets)
+        elif targets.numel() > 0:
+            self.metric_manager.update(preds, targets)
+        elif isinstance(self.loss_fn, nn.CTCLoss):
+            self.metric_manager.update(preds, seq_targets)
             
         return loss.item() / loss_scale if loss_scale != 1.0 else loss.item()
 

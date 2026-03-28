@@ -80,6 +80,8 @@ def _parse_args():
     parser.add_argument("--device", type=str, default="cuda", help="Target device (cuda/cpu)")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint (.ckpt) to resume from")
     parser.add_argument("--eval_only", action="store_true", help="Run validation only and exit")
+    parser.add_argument("--max_batches", type=int, default=None, help="Limit number of physical batches per epoch (for debugging)")
+    parser.add_argument("--samples_per_epoch", type=int, default=None, help="Override samples_per_epoch (for debugging)")
     
     args, overrides = parser.parse_known_args()
     return args, overrides
@@ -377,17 +379,21 @@ def main():
             is_generative = getattr(config.data, "generative_training", False)
             if is_generative:
                 source_cls = get_from_registry("blocks", "SyntheticGenerativeSourceBlock")
-                train_source = source_cls({
-                    "pack_path": getattr(config.data, "pack_path", ""),
-                    "index_path": getattr(config.data, "index_path", ""),
-                    "arrow_path": getattr(config.data, "base_arrow_path", config.data.train_path),
-                    "samples_per_epoch": getattr(config.data, "samples_per_epoch", 50000),
-                    "base_seed": getattr(config.data, "base_seed", 42),
-                    "phase": getattr(config.data, "phase", "phase_a"),
-                    "template_quota": getattr(config.data, "template_quota", 5000),
-                    "semantic_quota": getattr(config.data, "semantic_quota", 2000),
-                    "clip_quota": getattr(config.data, "clip_quota", 100)
-                })
+                # Pass the full data configuration to prevent silent field dropping (e.g. phase_mix)
+                data_config = config.data.model_dump() if hasattr(config.data, "model_dump") else dict(config.data)
+                
+                # CLI Overrides
+                if args.samples_per_epoch:
+                    data_config["samples_per_epoch"] = args.samples_per_epoch
+                    logger.info(f"Overriding samples_per_epoch: {args.samples_per_epoch}")
+
+                # Ensure arrow_path is mapped for backward compatibility in the block
+                if "base_arrow_path" in data_config:
+                    data_config["arrow_path"] = data_config["base_arrow_path"]
+                elif "train_path" in data_config:
+                    data_config["arrow_path"] = data_config["train_path"]
+
+                train_source = source_cls(data_config)
                 logger.info(f"Loaded SyntheticGenerativeSourceBlock (Infinite Curriculum Mode)")
             else:
                 train_source = get_from_registry("blocks", "ArrowSourceBlock")({
@@ -522,7 +528,8 @@ def main():
         # 8. Run (Blocker 3)
         runner.run(
             train_loader=train_loader_block.loader, 
-            val_loader=val_loader_block.loader
+            val_loader=val_loader_block.loader,
+            max_batches=args.max_batches
         )
         
     except Exception as e:

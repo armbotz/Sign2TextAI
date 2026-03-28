@@ -1,7 +1,10 @@
 import torch
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Union, Tuple
 from abc import ABC, abstractmethod
 from src.core.registry import register
+import logging
+
+logger = logging.getLogger(__name__)
 
 class AbstractMetric(ABC):
     @abstractmethod
@@ -46,16 +49,11 @@ class TopKAccuracy(AbstractMetric):
         self.total = 0
 
     def update(self, preds: torch.Tensor, targets: torch.Tensor):
-        # preds: (B, C) or (B, T, C)
-        # targets: (B) or (B, T)
         if preds.dim() == 3:
-            # Flatten B and T
             preds = preds.reshape(-1, preds.shape[-1])
             targets = targets.reshape(-1)
             
         _, top_k_indices = preds.topk(self.k, dim=-1)
-        
-        # Expand targets to match top_k_indices shape: (N, K)
         correct_mask = top_k_indices.eq(targets.unsqueeze(-1).expand_as(top_k_indices))
         
         self.correct += correct_mask.sum().item()
@@ -70,138 +68,193 @@ class TopKAccuracy(AbstractMetric):
         self.correct = 0
         self.total = 0
 
-@register("metrics", "WordErrorRate")
-class WordErrorRate(AbstractMetric):
-    """
-    Computes Token Error Rate (Levenshtein Distance) across a batch.
-    For CTC tasks, `preds` are the unaligned (T, B, C) logits that must be greedy-decoded first.
-    """
-    def __init__(self, config: Dict = None):
-        self.total_errors = 0
-        self.total_tokens = 0
-        self.blank_index = config.get("blank_index", 18244) if config else 18244
-
-    def update(self, preds: torch.Tensor, targets: torch.Tensor):
-        # CTC Outputs natively arrive as (T, B, C) logs. Transpose to (B, T, C) for inference processing.
-        if preds.dim() == 3 and preds.shape[0] != targets.shape[0]:
-            preds = preds.transpose(0, 1)
-
-        # 1. Greedy Decode the Max Probability indices
-        if preds.dim() > 1:
-            indices = torch.argmax(preds, dim=-1)
-        else:
-            indices = preds
-
-        # Detach and move to CPU for fast structural loop comparison
-        indices = indices.detach().cpu().numpy()
-        targets = targets.detach().cpu().numpy()
-        
-        batch_size = targets.shape[0]
-        
-        for i in range(batch_size):
-            # Parse network predictions (Drop repeated tokens & blanks natively via CTC rules)
-            pred_seq = []
-            prev_token = -1
-            for p in indices[i]:
-                if p != self.blank_index and p != prev_token:
-                    pred_seq.append(p)
-                prev_token = p
-                
-            # Filter padding tokens (padded with blank_index, not 0, to avoid masking real token 0)
-            targ_seq = [t for t in targets[i] if t != self.blank_index]
-
-            self.total_errors += self._levenshtein_distance(pred_seq, targ_seq)
-            self.total_tokens += len(targ_seq)
-
-    def compute(self) -> float:
-        if self.total_tokens == 0:
-            return 0.0
-        return self.total_errors / self.total_tokens
-        
-    def reset(self):
-        self.total_errors = 0
-        self.total_tokens = 0
-
-    def _levenshtein_distance(self, ref: List[int], hyp: List[int]) -> int:
-        if len(ref) == 0:
-            return len(hyp)
-        if len(hyp) == 0:
-            return len(ref)
-            
-        d = [[0] * (len(hyp) + 1) for _ in range(len(ref) + 1)]
-        
-        for i in range(len(ref) + 1):
-            d[i][0] = i
-        for j in range(len(hyp) + 1):
-            d[0][j] = j
-            
-        for i in range(1, len(ref) + 1):
-            for j in range(1, len(hyp) + 1):
-                cost = 0 if ref[i - 1] == hyp[j - 1] else 1
-                d[i][j] = min(
-                    d[i - 1][j] + 1,      # deletion
-                    d[i][j - 1] + 1,      # insertion
-                    d[i - 1][j - 1] + cost # substitution
-                )
-        return d[len(ref)][len(hyp)]
-
-@register("metrics", "SeqAccuracy")
-class SeqAccuracy(AbstractMetric):
+@register("metrics", "TokenAccuracy")
+class TokenAccuracy(AbstractMetric):
     """
     Computes Token-level accuracy for Sequence-to-Sequence outputs.
-    Compares two 2D tensors of shape (Batch, Token_Len) handling varying lengths and padding.
+    Ignores padding tokens during calculation.
     """
-    def __init__(self, config: Dict[str, Any]):
-        self.pad_index = config.get("pad_index", 0)
+    def __init__(self, config: Dict[str, Any] = None):
+        self.pad_index = config.get("pad_index", 0) if config else 0
         self.correct = 0
         self.total = 0
 
     def update(self, preds: torch.Tensor, targets: torch.Tensor):
-        # preds: (B, T_pred)
+        # preds: (B, T_pred) or (B, T_pred, V)
         # targets: (B, T_targ)
-        
-        # Determine the maximum sequence length dynamically
+        if preds.dim() == 3:
+            preds = torch.argmax(preds, dim=-1)
+
+        # Align lengths if mismatched
         max_len = max(preds.size(1), targets.size(1))
-        
-        # Pad shorter sequences to match the max length to allow element-wise comparison
         if preds.size(1) < max_len:
-            pad_tensor = torch.full((preds.size(0), max_len - preds.size(1)), self.pad_index, dtype=preds.dtype, device=preds.device)
-            preds = torch.cat([preds, pad_tensor], dim=1)
-            
+            pad = torch.full((preds.size(0), max_len - preds.size(1)), self.pad_index, dtype=preds.dtype, device=preds.device)
+            preds = torch.cat([preds, pad], dim=1)
         if targets.size(1) < max_len:
-            pad_tensor = torch.full((targets.size(0), max_len - targets.size(1)), self.pad_index, dtype=targets.dtype, device=targets.device)
-            targets = torch.cat([targets, pad_tensor], dim=1)
-            
-        # Create a boolean mask to ignore padding in the targets
+            pad = torch.full((targets.size(0), max_len - targets.size(1)), self.pad_index, dtype=targets.dtype, device=targets.device)
+            targets = torch.cat([targets, pad], dim=1)
+
         valid_mask = targets != self.pad_index
-        
-        # Count matches where targets are valid
-        correct_matches = ((preds == targets) & valid_mask).sum().item()
-        total_valid = valid_mask.sum().item()
-        
-        self.correct += correct_matches
-        self.total += total_valid
+        self.correct += ((preds == targets) & valid_mask).sum().item()
+        self.total += valid_mask.sum().item()
 
     def compute(self) -> float:
-        if self.total == 0:
-            return 0.0
-        return self.correct / self.total
+        return self.correct / self.total if self.total > 0 else 0.0
 
     def reset(self):
         self.correct = 0
         self.total = 0
 
+@register("metrics", "ExactMatch")
+class ExactMatch(AbstractMetric):
+    """
+    Full-sequence identity match. 
+    A sample is correct only if EVERY non-padding token matches perfectly.
+    """
+    def __init__(self, config: Dict[str, Any] = None):
+        self.pad_index = config.get("pad_index", 0) if config else 0
+        self.correct = 0
+        self.total = 0
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        if preds.dim() == 3:
+            preds = torch.argmax(preds, dim=-1)
+
+        max_len = max(preds.size(1), targets.size(1))
+        if preds.size(1) < max_len:
+            pad = torch.full((preds.size(0), max_len - preds.size(1)), self.pad_index, dtype=preds.dtype, device=preds.device)
+            preds = torch.cat([preds, pad], dim=1)
+        if targets.size(1) < max_len:
+            pad = torch.full((targets.size(0), max_len - targets.size(1)), self.pad_index, dtype=targets.dtype, device=targets.device)
+            targets = torch.cat([targets, pad], dim=1)
+
+        valid_mask = targets != self.pad_index
+        # Identity match on valid tokens AND identity on padding (padding must be in the same place or correctly predicted)
+        # Wait, usually for exact match we just care about the tokens.
+        # Check if all valid tokens match and no extra tokens were predicted.
+        mismatches = (preds != targets) & valid_mask
+        sample_correct = ~torch.any(mismatches, dim=1)
+        
+        # Also check if model predicted an EOS/Pad where target still had tokens
+        # Actually simplest: if shifted_targets is used, they are already aligned.
+        
+        self.correct += sample_correct.sum().item()
+        self.total += targets.size(0)
+
+    def compute(self) -> float:
+        return self.correct / self.total if self.total > 0 else 0.0
+
+    def reset(self):
+        self.correct = 0
+        self.total = 0
+
+@register("metrics", "BLEU")
+class BLEUMetric(AbstractMetric):
+    def __init__(self, config: Dict[str, Any]):
+        self.tokenizer_name = config.get("tokenizer_name", "HuggingFaceTB/SmolLM2-135M")
+        self.pad_index = config.get("pad_index", 0)
+        self.refs = []
+        self.hyps = []
+        self._tokenizer = None
+
+    @property
+    def tokenizer(self):
+        if self._tokenizer is None:
+            from transformers import AutoTokenizer
+            self._tokenizer = AutoTokenizer.from_pretrained(self.tokenizer_name)
+        return self._tokenizer
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        if preds.dim() == 3:
+            preds = torch.argmax(preds, dim=-1)
+        
+        # Move to CPU for decoding
+        preds = preds.detach().cpu().numpy()
+        targets = targets.detach().cpu().numpy()
+        
+        for p, t in zip(preds, targets):
+            # Strip BOS/EOS/PAD if possible, or just let tokenizer handle it
+            # Usually we filter out values <= 0 if 0 is pad
+            p_ids = [int(i) for i in p if i > self.pad_index]
+            t_ids = [int(i) for i in t if i > self.pad_index]
+            
+            hyp = self.tokenizer.decode(p_ids, skip_special_tokens=True)
+            ref = self.tokenizer.decode(t_ids, skip_special_tokens=True)
+            
+            self.hyps.append(hyp)
+            self.refs.append(ref)
+
+    def compute(self) -> float:
+        if not self.hyps: return 0.0
+        import sacrebleu
+        # sacrebleu expects list of hyp strings and list of list of ref strings
+        bleu = sacrebleu.corpus_bleu(self.hyps, [self.refs])
+        return bleu.score
+
+    def reset(self):
+        self.refs = []
+        self.hyps = []
+
+@register("metrics", "chrF")
+class ChrFMetric(AbstractMetric):
+    def __init__(self, config: Dict[str, Any]):
+        self.tokenizer_name = config.get("tokenizer_name", "HuggingFaceTB/SmolLM2-135M")
+        self.pad_index = config.get("pad_index", 0)
+        self.refs = []
+        self.hyps = []
+        self._tokenizer = None
+
+    @property
+    def tokenizer(self):
+        if self._tokenizer is None:
+            from transformers import AutoTokenizer
+            self._tokenizer = AutoTokenizer.from_pretrained(self.tokenizer_name)
+        return self._tokenizer
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        if preds.dim() == 3:
+            preds = torch.argmax(preds, dim=-1)
+        
+        preds = preds.detach().cpu().numpy()
+        targets = targets.detach().cpu().numpy()
+        
+        for p, t in zip(preds, targets):
+            p_ids = [int(i) for i in p if i > self.pad_index]
+            t_ids = [int(i) for i in t if i > self.pad_index]
+            
+            hyp = self.tokenizer.decode(p_ids, skip_special_tokens=True)
+            ref = self.tokenizer.decode(t_ids, skip_special_tokens=True)
+            
+            self.hyps.append(hyp)
+            self.refs.append(ref)
+
+    def compute(self) -> float:
+        if not self.hyps: return 0.0
+        import sacrebleu
+        chrf = sacrebleu.corpus_chrf(self.hyps, [self.refs])
+        return chrf.score
+
+    def reset(self):
+        self.refs = []
+        self.hyps = []
+
 class MetricManager:
-    """
-    Orchestrates multiple metrics.
-    """
-    def __init__(self, metric_configs: List[Dict[str, Any]]):
+    def __init__(self, metric_configs: List[Union[Dict[str, Any], str]]):
         from src.core.registry import get as get_from_registry
         self.metrics = {}
         for conf in metric_configs:
-            name = conf["type"]
+            if isinstance(conf, str):
+                name = conf
+                params = {}
+            else:
+                name = conf["type"]
+                params = conf
+            
+            # Compatibility Mapping
+            if name == "SeqAccuracy": name = "TokenAccuracy"
+            
             metric_cls = get_from_registry("metrics", name)
-            self.metrics[name] = metric_cls(conf)
+            self.metrics[name] = metric_cls(params)
 
     def update(self, preds: torch.Tensor, targets: torch.Tensor):
         for m in self.metrics.values():

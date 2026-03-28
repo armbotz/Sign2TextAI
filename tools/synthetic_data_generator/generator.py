@@ -26,8 +26,15 @@ class SyntheticSampler:
         
         self.usage = {"templates": {}, "semantic": {}, "clips": {}}
         
-    def reset_epoch(self):
-        self.usage = {"templates": {}, "semantic": {}, "clips": {}}
+    def reset_epoch(self, decay_factor=0.5):
+        """
+        Instead of clearing usage, we decay it.
+        This provides cross-epoch memory: a frequently used clip in Epoch 0 
+        is still partially 'charged' in Epoch 1, forcing variety over time.
+        """
+        for category in self.usage:
+            for key in self.usage[category]:
+                self.usage[category][key] *= decay_factor
 
         
     def _en(self, token, role=None):
