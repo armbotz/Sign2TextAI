@@ -1242,8 +1242,9 @@ class TransformerDecoderBlock(nn.Module):
         self.transformer_decoder = nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
         
     def generate_square_subsequent_mask(self, sz, device):
-        mask = (torch.triu(torch.ones(sz, sz, device=device)) == 1).transpose(0, 1)
-        mask = mask.float().masked_fill(mask == 0, float('-inf')).masked_fill(mask == 1, float(0.0))
+        # Boolean Mask: True means masked out (future tokens).
+        # Consistent with boolean padding masks to re-enable FlashAttention (PyTorch Fast Path).
+        mask = torch.triu(torch.ones(sz, sz, device=device), diagonal=1).bool()
         return mask
         
     def forward(self, memory, tgt_tokens=None, tgt_padding_mask=None, memory_padding_mask=None):

@@ -97,7 +97,7 @@ class ModelBuilder:
                     
                 @torch.no_grad()
                 def generate(self, x, max_length=128, bos_index=0, eos_index=0, memory_padding_mask=None):
-                    """Greedy autoregressive decoding using cached memory features."""
+                    """Greedy autoregressive decoding with pre-allocated buffers for memory stability."""
                     memory = x
                     decoder_layer = None
                     output_layer = None
@@ -116,27 +116,42 @@ class ModelBuilder:
                     batch_size = memory.size(0)
                     
                     # 2. Setup targets with BOS Token
-                    tgt_tokens = torch.full((batch_size, 1), bos_index, dtype=torch.long, device=device)
+                    # REUSE OPTIMIZATION: Pre-allocate full TGT buffer to avoid 128 different tensor re-allocations
+                    # which fragments CUDA VRAM and causes the "Epoch 1 Peak Jump".
+                    tgt_buffer = torch.full((batch_size, max_length), 0, dtype=torch.long, device=device)
+                    tgt_buffer[:, 0] = bos_index
                     
-                    # 3. Autoregressive Loop
-                    for _ in range(max_length):
-                        dec_out = decoder_layer(
-                            memory,
-                            tgt_tokens=tgt_tokens,
-                            memory_padding_mask=memory_padding_mask,
-                            tgt_padding_mask=None # No padding within greedy decoding steps 
-                        )
-                        logits = output_layer(dec_out)
-                        
-                        # Greedy Select last time step
-                        next_tokens = torch.argmax(logits[:, -1, :], dim=-1)
-                        tgt_tokens = torch.cat([tgt_tokens, next_tokens.unsqueeze(-1)], dim=-1)
-                        
-                        # Early Stop Condition
-                        if (next_tokens == eos_index).all():
-                            break
+                    finished = torch.zeros(batch_size, dtype=torch.bool, device=device)
+                    cur_len = 1
+                    
+                    # 3. Autoregressive Loop 
+                    with torch.inference_mode():
+                        for t in range(1, max_length):
+                            # decoder_layer expects (B, current_t)
+                            dec_out = decoder_layer(
+                                memory,
+                                tgt_tokens=tgt_buffer[:, :t],
+                                memory_padding_mask=memory_padding_mask,
+                                tgt_padding_mask=None 
+                            )
+                            # (B, t, D) -> last token's logits
+                            logits = output_layer(dec_out[:, -1:, :])
                             
-                    return tgt_tokens
+                            # Greedy Select
+                            next_tokens = torch.argmax(logits, dim=-1).squeeze(-1) # (B,)
+                            
+                            # Place in fixed buffer
+                            tgt_buffer[:, t] = next_tokens
+                            cur_len += 1
+                            
+                            # Update finished status
+                            finished |= (next_tokens == eos_index)
+                            
+                            # Early Stop Check
+                            if finished.all():
+                                break
+                                
+                    return tgt_buffer[:, :cur_len]
                     
             model = AutoRegressiveModelWrapper(model_layers)
             logger.info("Wrapped model in AutoRegressiveModelWrapper for Sequence-to-Sequence support.")

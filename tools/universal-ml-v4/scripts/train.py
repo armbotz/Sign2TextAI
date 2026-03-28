@@ -374,10 +374,26 @@ def main():
         train_adapter = None
         if not is_eval_only:
             # Build Train Source
-            train_source = get_from_registry("blocks", "ArrowSourceBlock")({
-                "arrow_path": config.data.train_path,
-                "split": "train" if not config.data.train_path else None
-            })
+            is_generative = getattr(config.data, "generative_training", False)
+            if is_generative:
+                source_cls = get_from_registry("blocks", "SyntheticGenerativeSourceBlock")
+                train_source = source_cls({
+                    "pack_path": getattr(config.data, "pack_path", ""),
+                    "index_path": getattr(config.data, "index_path", ""),
+                    "arrow_path": getattr(config.data, "base_arrow_path", config.data.train_path),
+                    "samples_per_epoch": getattr(config.data, "samples_per_epoch", 50000),
+                    "base_seed": getattr(config.data, "base_seed", 42),
+                    "phase": getattr(config.data, "phase", "phase_a"),
+                    "template_quota": getattr(config.data, "template_quota", 5000),
+                    "semantic_quota": getattr(config.data, "semantic_quota", 2000),
+                    "clip_quota": getattr(config.data, "clip_quota", 100)
+                })
+                logger.info(f"Loaded SyntheticGenerativeSourceBlock (Infinite Curriculum Mode)")
+            else:
+                train_source = get_from_registry("blocks", "ArrowSourceBlock")({
+                    "arrow_path": config.data.train_path,
+                    "split": "train" if not config.data.train_path else None
+                })
         
         # Detect task mode: classification (word-level) or seq2seq (sentence-level)
         task_mode = getattr(config.data, "task_mode", "classification")

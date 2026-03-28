@@ -4,20 +4,31 @@ import argparse
 from tqdm import tqdm
 
 class SyntheticSampler:
-    def __init__(self, pack_path, index_path, seed=42):
+    def __init__(self, pack_path, index_path, template_quota=5000, semantic_quota=2000, clip_quota=100, base_seed=42):
         with open(pack_path, "r", encoding="utf-8") as f:
             pack = json.load(f)
             
         with open(index_path, "r", encoding="utf-8") as f:
             self.index = json.load(f)
             
-        self.rng = random.Random(seed)
+        self.rng = random.Random(base_seed)
         self.pack = pack
         self.templates = pack['templates']
         self.slot_pools = pack['slot_pools']
         self.verb_masks = pack.get('compatibility', {}).get('verb_masks', {})
         self.curriculum = pack.get('curriculum', {})
         self.lexicon = pack.get('english_lexicon', {})
+        
+        # Diversity Controls
+        self.max_template = template_quota
+        self.max_semantic = semantic_quota
+        self.max_clip = clip_quota
+        
+        self.usage = {"templates": {}, "semantic": {}, "clips": {}}
+        
+    def reset_epoch(self):
+        self.usage = {"templates": {}, "semantic": {}, "clips": {}}
+
         
     def _en(self, token, role=None):
         val = self.lexicon.get(token, token.lower())
@@ -77,15 +88,36 @@ class SyntheticSampler:
         if not valid_pool:
              raise ValueError(f"No usable isolated clip samples for any token in slot {slot_name} with verb={verb}")
              
-        return self.rng.choice(valid_pool)
+        # Quota enforcement
+        if self.max_semantic > 0:
+            unfilled = [t for t in valid_pool if self.usage["semantic"].get(t, 0) < self.max_semantic]
+            if unfilled:
+                valid_pool = unfilled
+                
+        chosen = self.rng.choice(valid_pool)
+        self.usage["semantic"][chosen] = self.usage["semantic"].get(chosen, 0) + 1
+        return chosen
         
-    def sample_one(self, phase="phase_a"):
+    def sample_one(self, sample_seed, phase="phase_a"):
+        # Apply deterministic seed for this specific sample
+        self.rng.seed(sample_seed)
+        
         valid = [t for t in self.templates if t.get("curriculum_stage", "phase_z") <= phase]
-        if not valid:
-            raise ValueError(f"No templates found for phase {phase}")
+        
+        # Template quota enforcement
+        if self.max_template > 0:
+            unfilled = [t for t in valid if self.usage["templates"].get(t["name"], 0) < self.max_template]
+            if not unfilled:
+                # If all templates are full, we gently reset template quotas to keep generating
+                self.usage["templates"] = {}
+                unfilled = valid
+            valid = unfilled
             
         weights = [t.get("sampling_weight", 1.0) for t in valid]
         t = self.rng.choices(valid, weights=weights, k=1)[0]
+        
+        # Increment template quota
+        self.usage["templates"][t["name"]] = self.usage["templates"].get(t["name"], 0) + 1
         
         mapping = {}
         current_verb = None
@@ -125,7 +157,16 @@ class SyntheticSampler:
              surface_glosses.append(chosen_surf)
              
              clip_opts = self.index["surface_to_samples"][chosen_surf]
+             
+             # Clip quota enforcement
+             if self.max_clip > 0:
+                 unfilled_clips = [c for c in clip_opts if self.usage["clips"].get(c["row_index"], 0) < self.max_clip]
+                 if unfilled_clips:
+                     clip_opts = unfilled_clips
+                     
              chosen_clip = self.rng.choice(clip_opts)
+             self.usage["clips"][chosen_clip["row_index"]] = self.usage["clips"].get(chosen_clip["row_index"], 0) + 1
+             
              clip_recipes.append(chosen_clip)
              
         english = t["english_pattern"]

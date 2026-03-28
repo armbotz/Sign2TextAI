@@ -14,6 +14,18 @@ data:
   - 86
   - 7
   task_mode: seq2seq
+  
+  # Generative Config
+  generative_training: true
+  base_arrow_path: G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow
+  pack_path: G:/PythonProjects/_for_classes/Sign2TextAI/tools/synthetic_data_generator/chat_gpt_stuff/generator_pack_final.json
+  index_path: G:/PythonProjects/_for_classes/Sign2TextAI/tools/synthetic_data_generator/index_cache.json
+  samples_per_epoch: 100000
+  phase: phase_a
+  template_quota: 10000
+  semantic_quota: 5000
+  clip_quota: 500
+  
   tokenizer_name: HuggingFaceTB/SmolLM2-135M
   normalize: center_only
   force_reprocess: false
@@ -55,7 +67,7 @@ training:
   use_amp: true
   pin_memory: true
   prefetch_factor: 3
-  persistent_workers: true
+  persistent_workers: false
   loss:
     type: CrossEntropy
     ignore_index: 0
@@ -64,7 +76,7 @@ training:
     pad_index: 0
   scheduler:
     type: linear_decay
-    warmup_epochs: 15
+    warmup_epochs: 5
     decay_epochs: 105
     min_lr: 1.0e-05
 model:

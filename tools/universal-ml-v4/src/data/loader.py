@@ -4,6 +4,22 @@ from torch.utils.data import Sampler
 from typing import List, Dict, Any, Tuple, Iterator, Union
 import random
 import numpy as np
+import os
+from multiprocessing import current_process
+
+def seed_worker(worker_id):
+    """
+    Initialize DataLoader worker:
+    1. Set unique random seeds (prevents identical augmentations across workers)
+    2. BLACKLIST GPU: Force CUDA_VISIBLE_DEVICES to empty to prevent VRAM jump on Windows.
+    """
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+    
+    # SABOTAGE CUDA: The only way to stop the "10GB Jump" on Windows spawn
+    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+    os.environ["CUDA_LAUNCH_BLOCKING"] = "0"
 
 class SequenceCollator:
     """
@@ -101,7 +117,10 @@ class FeatureEngineeringCollator:
             import src.model.layers.blocks  # Populates the 'layers' registry with @register decorators
             for conf in feature_configs:
                 block_cls = Registry.get("layers", conf["type"])
-                self.modules.append(block_cls(conf))
+                # CRITICAL: Force all feature modules to CPU and eval mode.
+                # These are and must remain CPU-only when running on DataLoader workers.
+                mod = block_cls(conf).cpu().eval()
+                self.modules.append(mod)
                 
     def __call__(self, batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
         collated = self.base_collator(batch)
@@ -112,6 +131,9 @@ class FeatureEngineeringCollator:
         
         with torch.no_grad():
             for mod in self.modules:
+                # Ensure the input tensor and module are on CPU before processing
+                if kp.is_cuda:
+                    kp = kp.cpu()
                 kp = mod(kp)
                 
         collated["keypoints"] = kp
@@ -161,28 +183,41 @@ class BucketSampler(Sampler):
     """
     def __init__(
         self, 
-        lengths: np.ndarray,
+        lengths: Union[np.ndarray, List[int]],
         batch_size: int,
         shuffle: bool = True,
         max_vram_tokens: int = None,
         locality_chunk_size: int = 5000,
         drop_last: bool = False,
+        length_fn=None
     ):
-        self.lengths = np.asarray(lengths, dtype=np.int64)
+        self._static_lengths = np.asarray(lengths, dtype=np.int64)
+        self.length_fn = length_fn
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.max_vram_tokens = max_vram_tokens
         self.locality_chunk_size = locality_chunk_size
         self.drop_last = drop_last
-        self.num_samples = len(self.lengths)
+        self.num_samples = len(self._static_lengths)
         
         # Pre-compute batches for __len__
+        self.epoch = -1
         self._batches = None
-        self._build_batches()
+
+    @property
+    def lengths(self):
+        if self.length_fn is not None:
+            return np.asarray(self.length_fn(), dtype=np.int64)
+        return self._static_lengths
 
     def _build_batches(self):
         """Build batch index lists using bucketing strategy."""
         all_indices = list(range(self.num_samples))
+        
+        # CRITICAL: Cache lengths ONCE per epoch. 
+        # Accessing self.lengths property triggers get_lengths() which is O(Workers)
+        # Without this, sorting O(N log N) triggers millions of metadata requests.
+        curr_lengths = self.lengths
         
         # Split into locality chunks
         chunks = [
@@ -197,7 +232,7 @@ class BucketSampler(Sampler):
         batches = []
         for chunk in chunks:
             # Sort within chunk by length (bucketing)
-            chunk.sort(key=lambda i: self.lengths[i])
+            chunk.sort(key=lambda i: curr_lengths[i])
             
             if self.max_vram_tokens:
                 # Dynamic batching: cap batch_size x max_T
@@ -205,7 +240,7 @@ class BucketSampler(Sampler):
                 max_len_in_batch = 0
                 
                 for idx in chunk:
-                    seq_len = int(self.lengths[idx])
+                    seq_len = int(curr_lengths[idx])
                     next_max_len = max(max_len_in_batch, seq_len)
                     next_count = len(current_batch) + 1
                     cost = next_count * next_max_len
@@ -232,13 +267,21 @@ class BucketSampler(Sampler):
         
         self._batches = batches
     
+    def set_epoch(self, epoch: int):
+        """Signal that a new epoch has started. This resets the batch cache."""
+        if epoch != self.epoch:
+            self.epoch = epoch
+            self._batches = None # Trigger rebuild on next iter/len
+            
     def __iter__(self) -> Iterator[List[int]]:
-        # Rebuild each epoch for different chunk shuffling
-        self._build_batches()
+        """Yield batches. Rebuilds only if epoch changed."""
+        if self._batches is None:
+            self._build_batches()
         for batch in self._batches:
             yield batch
-    
+            
     def __len__(self) -> int:
+        """Total number of batches in current epoch."""
         if self._batches is None:
             self._build_batches()
         return len(self._batches)
