@@ -107,49 +107,33 @@ class ArrowSourceBlock(Block):
         self._open_file()
 
     def _open_file(self):
-        """Open the Arrow file, read table, and pre-cache lightweight columns."""
+        """Open the Arrow file, read table, and setup column references without Python caching."""
         self.source = pa.memory_map(self.arrow_path)
         self.reader = pa.ipc.open_file(self.source)
         self.table = self.reader.read_all()
         self.indices = self._filter_indices()
         
-        # Pre-cache lightweight columns for O(1) access per row
-        self._cache_columns()
-
-    def _cache_columns(self):
-        """Cache lightweight columns for O(1) access. Keypoints read on-demand via np.frombuffer()."""
-        import numpy as np
+        # Keep PyArrow column references for binary blob / O(1) zero-copy reads
+        self._kp_column = self.table.column('keypoints') if 'keypoints' in self.table.column_names else None
+        self._text_column = self.table.column('text') if 'text' in self.table.column_names else None
+        self._class_id_column = self.table.column('class_id') if 'class_id' in self.table.column_names else None
+        self._shape_column = self.table.column('shape') if 'shape' in self.table.column_names else None
         
-        # Cache text column
-        if 'text' in self.table.column_names:
-            all_text = self.table.column('text').to_pylist()
-            self._text_cache = [all_text[i] for i in self.indices]
-        else:
-            self._text_cache = [""] * len(self.indices)
-        
-        # Cache class_id column
-        if 'class_id' in self.table.column_names:
-            all_cid = self.table.column('class_id').to_pylist()
-            self._class_id_cache = [all_cid[i] for i in self.indices]
-        else:
-            self._class_id_cache = [-1] * len(self.indices)
-        
-        # Cache shapes and compute lengths for BucketSampler
-        if 'shape' in self.table.column_names:
-            all_shapes = self.table.column('shape').to_pylist()
-            self._shape_cache = [all_shapes[i] for i in self.indices]
-            self._lengths = np.array([s[0] if s else 0 for s in self._shape_cache], dtype=np.int32)
-        else:
-            self._shape_cache = [None] * len(self.indices)
-            self._lengths = np.zeros(len(self.indices), dtype=np.int32)
-        
-        # Keep keypoints column reference for binary blob reads
-        self._kp_column = self.table.column('keypoints')
+        # Lazy lengths, computed only when requested by BucketSampler in the Main Process
+        self._lengths_cache = None
 
     @property
     def lengths(self):
-        """Sequence lengths for BucketSampler."""
-        return self._lengths
+        """Sequence lengths for BucketSampler. Evaluated lazily to prevent worker overhead."""
+        import numpy as np
+        if self._lengths_cache is None:
+            lengths = np.zeros(len(self.indices), dtype=np.int32)
+            if self._shape_column is not None:
+                for local_idx, table_idx in enumerate(self.indices):
+                    shape_val = self._shape_column[table_idx].as_py()
+                    lengths[local_idx] = shape_val[0] if shape_val else 0
+            self._lengths_cache = lengths
+        return self._lengths_cache
 
     def __getstate__(self):
         """Exclude unpicklable PyArrow objects from pickle state."""
@@ -158,12 +142,11 @@ class ArrowSourceBlock(Block):
         state.pop("reader", None)
         state.pop("table", None)
         state.pop("indices", None)
-        # Also exclude cached data that depends on the table
-        state.pop("_text_cache", None)
-        state.pop("_class_id_cache", None)
-        state.pop("_shape_cache", None)
-        state.pop("_lengths", None)
         state.pop("_kp_column", None)
+        state.pop("_text_column", None)
+        state.pop("_class_id_column", None)
+        state.pop("_shape_column", None)
+        state.pop("_lengths_cache", None)
         return state
 
     def __setstate__(self, state):
@@ -190,20 +173,26 @@ class ArrowSourceBlock(Block):
             table_idx = self.indices[local_idx]
             
             # Binary blob → numpy: one memcpy, zero Python objects
-            kp_blob = self._kp_column[table_idx].as_py()
-            kp = np.frombuffer(kp_blob, dtype=np.float32).copy()
+            if self._kp_column is not None:
+                kp_blob = self._kp_column[table_idx].as_py()
+                kp = np.frombuffer(kp_blob, dtype=np.float32).copy()
+                
+                if self._shape_column is not None:
+                    shape = self._shape_column[table_idx].as_py()
+                    if shape:
+                        kp = kp.reshape(*shape)
+                kp = torch.from_numpy(kp)
+            else:
+                kp = torch.empty(0)
             
-            shape = self._shape_cache[local_idx]
-            if shape:
-                kp = kp.reshape(*shape)
-            
-            kp = torch.from_numpy(kp)
+            text_val = self._text_column[table_idx].as_py() if self._text_column is not None else ""
+            class_id_val = self._class_id_column[table_idx].as_py() if self._class_id_column is not None else -1
             
             yield {
                 "keypoints": kp,
-                "text": self._text_cache[local_idx],
+                "text": text_val,
                 "metadata": {
-                    "class_id": self._class_id_cache[local_idx],
+                    "class_id": class_id_val,
                 }
             }
 
