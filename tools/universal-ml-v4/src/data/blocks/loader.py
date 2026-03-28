@@ -4,7 +4,7 @@ from typing import Dict, Any, Iterator, List, Optional, Union, Tuple
 from src.core.block import Block
 from src.core.registry import register
 from src.data.adapters.base import AbstractDataAdapter
-from src.data.loader import SequenceCollator, StitchingSampler, BucketSampler
+from src.data.loader import SequenceCollator, StitchingSampler, BucketSampler, seed_worker
 
 class BlockDataset(Dataset):
     """
@@ -97,6 +97,7 @@ class RuntimeLoaderBlock(Block):
                 shuffle=self.shuffle,
                 max_vram_tokens=max_vram_tokens,
                 drop_last=self.drop_last,
+                length_fn=lambda: source_block.lengths,  # LIVE lengths for current epoch
             )
             # BucketSampler yields lists of indices (batch_sampler), 
             # so DataLoader uses batch_sampler instead of sampler + batch_size
@@ -105,6 +106,7 @@ class RuntimeLoaderBlock(Block):
                 batch_sampler=self.sampler,
                 num_workers=self.num_workers,
                 collate_fn=self.collate_fn,
+                worker_init_fn=seed_worker,
                 pin_memory=self.pin_memory,
                 persistent_workers=config.get("persistent_workers", self.num_workers > 0),
                 prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
@@ -121,12 +123,20 @@ class RuntimeLoaderBlock(Block):
                 sampler=self.sampler,
                 num_workers=self.num_workers,
                 collate_fn=self.collate_fn,
+                worker_init_fn=seed_worker,
                 pin_memory=self.pin_memory,
                 drop_last=self.drop_last,
                 persistent_workers=config.get("persistent_workers", self.num_workers > 0),
                 prefetch_factor=config.get("prefetch_factor", 2) if self.num_workers > 0 else None,
             )
 
+    def set_epoch(self, epoch: int):
+        """Propagate epoch change to source and sampler for synchronized metadata."""
+        if hasattr(self.source_block, "set_epoch"):
+            self.source_block.set_epoch(epoch)
+        if hasattr(self.sampler, "set_epoch"):
+            self.sampler.set_epoch(epoch)
+            
     def process(self, data: Any = None) -> Iterator[Dict[str, Any]]:
         """
         Yields batches from the DataLoader.

@@ -6,6 +6,10 @@ import pyarrow as pa
 import torch
 from src.core.block import Block
 from src.core.registry import register
+import numpy as np
+import hashlib
+from concurrent.futures import ProcessPoolExecutor
+
 logger = logging.getLogger(__name__)
 
 
@@ -107,49 +111,33 @@ class ArrowSourceBlock(Block):
         self._open_file()
 
     def _open_file(self):
-        """Open the Arrow file, read table, and pre-cache lightweight columns."""
+        """Open the Arrow file, read table, and setup column references without Python caching."""
         self.source = pa.memory_map(self.arrow_path)
         self.reader = pa.ipc.open_file(self.source)
         self.table = self.reader.read_all()
         self.indices = self._filter_indices()
         
-        # Pre-cache lightweight columns for O(1) access per row
-        self._cache_columns()
-
-    def _cache_columns(self):
-        """Cache lightweight columns for O(1) access. Keypoints read on-demand via np.frombuffer()."""
-        import numpy as np
+        # Keep PyArrow column references for binary blob / O(1) zero-copy reads
+        self._kp_column = self.table.column('keypoints') if 'keypoints' in self.table.column_names else None
+        self._text_column = self.table.column('text') if 'text' in self.table.column_names else None
+        self._class_id_column = self.table.column('class_id') if 'class_id' in self.table.column_names else None
+        self._shape_column = self.table.column('shape') if 'shape' in self.table.column_names else None
         
-        # Cache text column
-        if 'text' in self.table.column_names:
-            all_text = self.table.column('text').to_pylist()
-            self._text_cache = [all_text[i] for i in self.indices]
-        else:
-            self._text_cache = [""] * len(self.indices)
-        
-        # Cache class_id column
-        if 'class_id' in self.table.column_names:
-            all_cid = self.table.column('class_id').to_pylist()
-            self._class_id_cache = [all_cid[i] for i in self.indices]
-        else:
-            self._class_id_cache = [-1] * len(self.indices)
-        
-        # Cache shapes and compute lengths for BucketSampler
-        if 'shape' in self.table.column_names:
-            all_shapes = self.table.column('shape').to_pylist()
-            self._shape_cache = [all_shapes[i] for i in self.indices]
-            self._lengths = np.array([s[0] if s else 0 for s in self._shape_cache], dtype=np.int32)
-        else:
-            self._shape_cache = [None] * len(self.indices)
-            self._lengths = np.zeros(len(self.indices), dtype=np.int32)
-        
-        # Keep keypoints column reference for binary blob reads
-        self._kp_column = self.table.column('keypoints')
+        # Lazy lengths, computed only when requested by BucketSampler in the Main Process
+        self._lengths_cache = None
 
     @property
     def lengths(self):
-        """Sequence lengths for BucketSampler."""
-        return self._lengths
+        """Sequence lengths for BucketSampler. Evaluated lazily to prevent worker overhead."""
+        import numpy as np
+        if self._lengths_cache is None:
+            lengths = np.zeros(len(self.indices), dtype=np.int32)
+            if self._shape_column is not None:
+                for local_idx, table_idx in enumerate(self.indices):
+                    shape_val = self._shape_column[table_idx].as_py()
+                    lengths[local_idx] = shape_val[0] if shape_val else 0
+            self._lengths_cache = lengths
+        return self._lengths_cache
 
     def __getstate__(self):
         """Exclude unpicklable PyArrow objects from pickle state."""
@@ -158,12 +146,11 @@ class ArrowSourceBlock(Block):
         state.pop("reader", None)
         state.pop("table", None)
         state.pop("indices", None)
-        # Also exclude cached data that depends on the table
-        state.pop("_text_cache", None)
-        state.pop("_class_id_cache", None)
-        state.pop("_shape_cache", None)
-        state.pop("_lengths", None)
         state.pop("_kp_column", None)
+        state.pop("_text_column", None)
+        state.pop("_class_id_column", None)
+        state.pop("_shape_column", None)
+        state.pop("_lengths_cache", None)
         return state
 
     def __setstate__(self, state):
@@ -190,20 +177,26 @@ class ArrowSourceBlock(Block):
             table_idx = self.indices[local_idx]
             
             # Binary blob → numpy: one memcpy, zero Python objects
-            kp_blob = self._kp_column[table_idx].as_py()
-            kp = np.frombuffer(kp_blob, dtype=np.float32).copy()
+            if self._kp_column is not None:
+                kp_blob = self._kp_column[table_idx].as_py()
+                kp = np.frombuffer(kp_blob, dtype=np.float32).copy()
+                
+                if self._shape_column is not None:
+                    shape = self._shape_column[table_idx].as_py()
+                    if shape:
+                        kp = kp.reshape(*shape)
+                kp = torch.from_numpy(kp)
+            else:
+                kp = torch.empty(0)
             
-            shape = self._shape_cache[local_idx]
-            if shape:
-                kp = kp.reshape(*shape)
-            
-            kp = torch.from_numpy(kp)
+            text_val = self._text_column[table_idx].as_py() if self._text_column is not None else ""
+            class_id_val = self._class_id_column[table_idx].as_py() if self._class_id_column is not None else -1
             
             yield {
                 "keypoints": kp,
-                "text": self._text_cache[local_idx],
+                "text": text_val,
                 "metadata": {
-                    "class_id": self._class_id_cache[local_idx],
+                    "class_id": class_id_val,
                 }
             }
 
@@ -215,3 +208,376 @@ class ArrowSourceBlock(Block):
             self.source.close()
             self.source = None
 
+@register("blocks", "SyntheticGenerativeSourceBlock")
+class SyntheticGenerativeSourceBlock(Block):
+    """
+    On-The-Fly Generative Source Block.
+    Provides Infinite Curriculum Learning by dynamically stitching Arrow sequences 
+    based on deterministic (base_seed, epoch, idx) recipes.
+    """
+    def __init__(self, config: Dict):
+        super().__init__(config)
+        self.pack_path = config.get("pack_path")
+        self.index_path = config.get("index_path")
+        
+        if not self.pack_path or not self.index_path:
+            raise ValueError("SyntheticGenerativeSourceBlock requires pack_path and index_path")
+            
+        self.samples_per_epoch = config.get("samples_per_epoch", 50000)
+        self.base_seed = config.get("base_seed", 42)
+        self.phase = config.get("phase", "phase_a")
+        self.phase_mix = config.get("phase_mix", None)
+        
+        # Generator controls
+        self.template_quota = config.get("template_quota", 5000)
+        self.semantic_quota = config.get("semantic_quota", 2000)
+        self.clip_quota = config.get("clip_quota", 100)
+        
+        # Stitching params
+        self.max_overlap = config.get("max_overlap", 3)
+        self.high_value_joints = [44, 65]
+        
+        self.current_epoch = config.get("start_epoch", 0)
+        self._lengths_cache = None
+        self._recipes_cache = None # Full pre-computed recipe list for the epoch
+        self._table_cache = {}
+        self._shape_cache = {} # Cache for shape columns as numpy arrays
+        self._sampler = None
+        
+    @property
+    def sampler(self):
+        if self._sampler is None:
+            self._sampler = self._get_sampler()
+        return self._sampler
+
+    def _get_sampler(self):
+        import sys, os
+        tools_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        try:
+            from tools.synthetic_data_generator.generator import SyntheticSampler
+        except ImportError:
+            # Fallback path if running directly next to Universal-ML-v4 src
+            from synthetic_data_generator.generator import SyntheticSampler
+        
+        return SyntheticSampler(
+            self.pack_path, self.index_path,
+            template_quota=self.template_quota,
+            semantic_quota=self.semantic_quota,
+            clip_quota=self.clip_quota,
+            base_seed=self.base_seed
+        )
+
+    def set_epoch(self, epoch: int):
+        self.current_epoch = epoch
+        self._lengths_cache = None 
+        self._recipes_cache = None # Bust recipe cache on epoch change
+        if self._sampler:
+            self._sampler.reset_epoch()
+        
+        # EAGER GENERATION: Fill the cache NOW while we are in the Main Process.
+        # This prevents "daemonic child" crashes on Windows where workers 
+        # would otherwise receive a cleared cache.
+        self.get_lengths()
+        
+    def _estimate_range(self, args):
+        """Worker function for estimating lengths of PRE-GENERATED recipes."""
+        import numpy as np
+        recipe_chunk, shape_cache = args
+        
+        lengths = []
+        for recipe in recipe_chunk:
+            if not recipe or not recipe.get("clips"):
+                lengths.append(1)
+                continue
+                
+            est = 0
+            for c in recipe["clips"]:
+                file_path = c["file_path"]
+                # Fallback for relocated caches
+                if "asl_citizen_7ch" in file_path:
+                    file_path = file_path.replace("asl_citizen_7ch_isolated", "asl_citizen_arrow").replace("asl_citizen_7ch", "asl_citizen_arrow")
+                
+                shapes = shape_cache.get(file_path)
+                row_idx = c["row_index"]
+                if shapes is not None and row_idx < len(shapes):
+                    val = shapes[row_idx]
+                    est += val[0] if val is not None and len(val) > 0 else 0
+            
+            # Conservative Estimation
+            token_count = len(recipe.get("english", "").split())
+            est += (token_count * 5)
+                
+            lengths.append(max(1, int(est)))
+            
+        return lengths
+
+    def get_lengths(self):
+        if self._lengths_cache is not None:
+            return self._lengths_cache
+            
+        logger.info(f"Estimating sequences length for {self.samples_per_epoch} deterministic recipes (Epoch {self.current_epoch})...")
+        
+        # 1. Warm up the Shape Cache for major Arrow files
+        sampler_obj = self.sampler
+        
+        # Find unique files by probing a few recipes
+        test_indices = [0, self.samples_per_epoch // 2, self.samples_per_epoch - 1]
+        unique_paths = set()
+        for idx in test_indices:
+            r = sampler_obj.sample_one(sample_seed=idx, phase=self.phase)
+            if r:
+                for c in r["clips"]:
+                    p = c["file_path"]
+                    if "asl_citizen_7ch" in p:
+                        p = p.replace("asl_citizen_7ch_isolated", "asl_citizen_arrow").replace("asl_citizen_7ch", "asl_citizen_arrow")
+                    unique_paths.add(p)
+        
+        for p in unique_paths:
+            if p not in self._shape_cache:
+                table = self._get_table(p)
+                if 'shape' in table.column_names:
+                    # Conversion to numpy once per file is the key to 10x startup speed
+                    self._shape_cache[p] = table.column('shape').to_numpy()
+                else:
+                    self._shape_cache[p] = None
+
+        # 2. SERIAL RECIPE SELECTION (Main Process)
+        # We must do this serially to maintain perfect diversity/quota tracking in the sampler
+        import hashlib
+        import random
+        
+        logger.info(f"Generating {self.samples_per_epoch} recipes (Diversity mode)...")
+        final_recipes = []
+        
+        recipe_rng = random.Random(f"{self.base_seed}_{self.current_epoch}_curriculum")
+        
+        for i in range(self.samples_per_epoch):
+            if self.phase_mix:
+                phases = list(self.phase_mix.keys())
+                weights = list(self.phase_mix.values())
+                chosen_phase = recipe_rng.choices(phases, weights=weights, k=1)[0]
+            else:
+                chosen_phase = self.phase
+
+            seed_str = f"{self.base_seed}_{self.current_epoch}_{i}"
+            sample_seed = int(hashlib.sha256(seed_str.encode()).hexdigest(), 16) % (2**32)
+            
+            recipe = sampler_obj.sample_one(sample_seed=sample_seed, phase=chosen_phase)
+            if recipe:
+                recipe["chosen_phase"] = chosen_phase
+            final_recipes.append(recipe)
+
+        # 3. PARALLEL LENGTH ESTIMATION
+        # Now that recipes are fixed, we can parallelize the slow Arrow probing
+        from multiprocessing import current_process
+        is_worker = "DataLoaderWorker" in current_process().name
+        
+        if self.samples_per_epoch > 2000 and not is_worker:
+            num_workers = min(4, os.cpu_count() // 2 or 1)
+            logger.info(f"Using {num_workers} processes for length estimation...")
+            
+            chunk_size = (self.samples_per_epoch + num_workers - 1) // num_workers
+            chunks = []
+            for i in range(num_workers):
+                start = i * chunk_size
+                end = min(start + chunk_size, self.samples_per_epoch)
+                if start < end:
+                    chunks.append((final_recipes[start:end], self._shape_cache))
+            
+            with ProcessPoolExecutor(max_workers=num_workers) as executor:
+                all_lengths = list(executor.map(self._estimate_range, chunks))
+            
+            # Flatten results
+            final_lengths = []
+            for batch_lengths in all_lengths:
+                final_lengths.extend(batch_lengths)
+                
+            self._lengths_cache = np.array(final_lengths, dtype=np.int32)
+            self._recipes_cache = final_recipes
+        else:
+            # Serial estimation
+            final_lengths = self._estimate_range((final_recipes, self._shape_cache))
+            self._lengths_cache = np.array(final_lengths, dtype=np.int32)
+            self._recipes_cache = final_recipes
+            
+        # 3. Audit Distribution & Logging
+        from collections import Counter
+        phases = [r["chosen_phase"] for r in self._recipes_cache if r]
+        templates = [r["template"] for r in self._recipes_cache if r]
+        semantics = []
+        for r in self._recipes_cache:
+             if r: semantics.extend(r.get("semantic_glosses", []))
+             
+        phase_dist = Counter(phases)
+        temp_dist = Counter(templates)
+        sem_dist = Counter(semantics)
+        
+        logger.info(f"Phase Distribution (Epoch {self.current_epoch}): {dict(phase_dist)}")
+        logger.info(f"Top 10 Templates: {temp_dist.most_common(10)}")
+        logger.info(f"Top 10 Semantics: {sem_dist.most_common(10)}")
+        
+        return self._lengths_cache
+
+    def _get_table(self, file_path):
+        import pyarrow as pa
+        import os
+        
+        # Fallback for relocated caches (Ensures we use the full 14GB dataset, not small debug subsets)
+        if "asl_citizen_7ch" in file_path:
+            file_path = file_path.replace("asl_citizen_7ch_isolated", "asl_citizen_arrow")
+            file_path = file_path.replace("asl_citizen_7ch", "asl_citizen_arrow")
+            
+        if not os.path.exists(file_path):
+            # Final attempts
+            if "asl_citizen_train.arrow" in file_path:
+                file_path = "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
+            
+        if file_path not in self._table_cache:
+            source = pa.memory_map(file_path)
+            reader = pa.ipc.open_file(source)
+            self._table_cache[file_path] = {
+                "source": source,
+                "reader": reader,
+                "table": reader.read_all()
+            }
+        return self._table_cache[file_path]["table"]
+
+    @property
+    def lengths(self):
+        if self._lengths_cache is None:
+            return self.get_lengths()
+        return self._lengths_cache
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_table_cache", None)
+        state.pop("_sampler", None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        # Re-initialize the PyArrow cache dict and sampler for this worker
+        self._table_cache = {}
+        self._sampler = None
+        
+    def _score_overlap(self, tail_A, head_B, overlap_frames):
+        if overlap_frames == 0: return float('inf')
+        region_A = tail_A[-overlap_frames:, self.high_value_joints, :3]
+        region_B = head_B[:overlap_frames, self.high_value_joints, :3]
+        return torch.mean(torch.abs(region_A - region_B)).item()
+
+    def _blend_clips(self, A, B):
+        max_k = min(self.max_overlap, A.size(0), B.size(0))
+        if max_k == 0: return torch.cat([A, B], dim=0)
+            
+        best_k, best_score = 0, float('inf')
+        for k in range(1, max_k + 1):
+            score = self._score_overlap(A, B, k)
+            if score < best_score:
+                best_score = score
+                best_k = k
+                
+        if best_k == 0 or best_score == float('inf'):
+            return torch.cat([A, B], dim=0)
+            
+        # Vectorized Blending
+        frames_a = A[-best_k:]
+        frames_b = B[:best_k]
+        
+        # alpha sequence (K, 1, 1)
+        alphas = torch.linspace(1/(best_k+1), best_k/(best_k+1), best_k, device=A.device, dtype=A.dtype).view(-1, 1, 1)
+        
+        # Binary masks for valid joints (T, V)
+        valid_a = torch.abs(frames_a[..., :2]).sum(dim=-1) > 1e-4
+        valid_b = torch.abs(frames_b[..., :2]).sum(dim=-1) > 1e-4
+        
+        # Blend only where BOTH are valid
+        mask_both = (valid_a & valid_b).unsqueeze(-1)
+        blended = torch.lerp(frames_a, frames_b, alphas)
+        
+        # Where one is invalid, take the other
+        mask_a_only = (valid_a & ~valid_b).unsqueeze(-1)
+        mask_b_only = (~valid_a & valid_b).unsqueeze(-1)
+        
+        final_blended = torch.where(mask_both, blended, frames_a)
+        final_blended = torch.where(mask_a_only, frames_a, final_blended)
+        final_blended = torch.where(mask_b_only, frames_b, final_blended)
+        
+        if A.size(2) >= 6:
+            final_blended[..., 3:6] = 0.0
+            
+        T_a = A.size(0)
+        return torch.cat([A[:T_a - best_k], final_blended, B[best_k:]], dim=0)
+
+    def process(self, indices: List[int] = None) -> Iterator[Dict]:
+        import numpy as np
+        import hashlib
+        from multiprocessing import current_process
+        
+        # Determine if we are running inside a DataLoader worker
+        proc_name = current_process().name
+        is_worker = "DataLoaderWorker" in proc_name
+        
+        # SABOTAGE CUDA IN WORKERS:
+        # If we are a worker, we must NEVER touch the GPU to avoid VRAM multiplication on Windows.
+        # We force all local torch operations to the CPU.
+        worker_device = "cpu"
+        
+        target_indices = indices if indices is not None else range(self.samples_per_epoch)
+        
+        if self._recipes_cache is None:
+            # This should ONLY happen if DataLoader calls process without calling lengths property first
+            # (which shouldn't happen with our BucketSampler)
+            self.get_lengths()
+            
+        for idx in target_indices:
+            # Deterministic: pull the pre-generated recipe from cache
+            # This ensures workers NEVER drift from the sampler quotas used in bucketing
+            if idx >= len(self._recipes_cache):
+                continue
+                
+            recipe = self._recipes_cache[idx]
+            if not recipe or not recipe.get("clips"):
+                continue
+                
+            seq_tensor = None
+            for clip_meta in recipe["clips"]:
+                table = self._get_table(clip_meta["file_path"])
+                kp_col = table.column('keypoints')
+                shape_col = table.column('shape') if 'shape' in table.column_names else None
+                
+                row_idx = clip_meta["row_index"]
+                if row_idx >= table.num_rows:
+                    continue
+                    
+                kp_blob = kp_col[row_idx].as_py()
+                kp = np.frombuffer(kp_blob, dtype=np.float32).copy()
+                
+                if shape_col is not None:
+                    shape = shape_col[row_idx].as_py()
+                    if shape:
+                        kp = kp.reshape(*shape)
+                kp_t = torch.from_numpy(kp)
+                
+                if seq_tensor is None:
+                    seq_tensor = kp_t
+                else:
+                    seq_tensor = self._blend_clips(seq_tensor, kp_t)
+                    
+            if seq_tensor is None:
+                continue
+                
+            yield {
+                "keypoints": seq_tensor,
+                "text": recipe["english"],
+                "metadata": {
+                    "class_id": -1,
+                    "template": recipe.get("template", ""),
+                    "glosses": recipe.get("surface_glosses", [])
+                }
+            }
+
+    def __len__(self) -> int:
+        return self.samples_per_epoch

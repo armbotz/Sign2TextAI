@@ -112,8 +112,11 @@ class DeepLearningRunner:
         # Batch size resolution (backward-compatible)
         legacy_bs = train_conf.get("batch_size", 32)
         self.logical_batch_size = train_conf.get("logical_batch_size", None) or legacy_bs
+        
+        # USE_GRAD_ACCUM IS ALWAYS TRUE IF TARGET > 1
+        # This keeps optimizer steps consistent even when BucketSampler yields small batches.
+        self.use_grad_accum = self.logical_batch_size > 1
         self.physical_batch_size = train_conf.get("physical_batch_size", None) or legacy_bs
-        self.use_grad_accum = self.logical_batch_size > self.physical_batch_size
         self.gradient_clip_val = train_conf.get("gradient_clip_val", 0.0)
         
         if self.use_grad_accum:
@@ -181,12 +184,13 @@ class DeepLearningRunner:
             self.feature_engineering_blocks = torch.nn.ModuleList(feature_eng_blocks).to(self.device)
             logger.info(f"GPU feature engineering loaded: {[type(b).__name__ for b in self.feature_engineering_blocks]}")
 
-    def run(self, train_loader, val_loader=None, id_to_gloss=None):
+    def run(self, train_loader, val_loader=None, id_to_gloss=None, max_batches: int = None):
         """
         Execute the full training job.
         """
         self.train_loader = train_loader
         self.val_loader = val_loader
+        self.max_batches = max_batches
         self.id_to_gloss = id_to_gloss
         
         if self.train_loader is None:
@@ -215,20 +219,58 @@ class DeepLearningRunner:
             for epoch in range(self.current_epoch, epochs):
                 self.current_epoch = epoch
                 
+                # Notify dataset/sampler of epoch change (essential for Infinite Generative Samplers)
+                has_set_epoch = False
+                # Option A: Block-based system (RuntimeLoaderBlock)
+                if hasattr(self.train_loader, "dataset") and hasattr(self.train_loader.dataset, "source_block"):
+                    # Use the block-level set_epoch if available
+                    source = self.train_loader.dataset.source_block
+                    if hasattr(source, "set_epoch"):
+                        source.set_epoch(epoch)
+                        has_set_epoch = True
+                
+                # Option B: Batch Sampler (BucketSampler needs synchronization too)
+                if hasattr(self.train_loader, "batch_sampler") and hasattr(self.train_loader.batch_sampler, "set_epoch"):
+                    self.train_loader.batch_sampler.set_epoch(epoch)
+                    has_set_epoch = True
+                    
+                if has_set_epoch:
+                    # CRITICAL: Cleanup before the heavy ProcessPoolExecutor (on Windows)
+                    import gc
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    
                 # Train
-                train_metrics = self.train_epoch(epoch)
+                self.model.train()
+                train_metrics = self.train_epoch(epoch, max_batches=self.max_batches)
+                
+                # Diagnostic: Capture Peak Train VRAM
+                if self.device.type == 'cuda':
+                    self.peak_train_mb = torch.cuda.max_memory_allocated(self.device) / 1024**2
+                    logger.info(f"Epoch {epoch} [Train] Peak VRAM: {self.peak_train_mb:.0f} MB")
+                    torch.cuda.reset_peak_memory_stats(self.device)
+                
+                # Cleanup after train (helps Windows memory release)
+                import gc
+                gc.collect()
+                torch.cuda.empty_cache()
                 
                 # Validate
                 val_metrics = {}
                 if self.val_loader:
-                    torch.cuda.empty_cache()
-                    val_metrics = self.validate()
+                    self.model.eval()
+                    with torch.no_grad():
+                        val_metrics = self.validate()
+                    
+                    # Cleanup after val
+                    gc.collect()
                     torch.cuda.empty_cache()
                 
-                # Log VRAM usage
+                # Log VRAM usage (Split by phase)
                 if self.device.type == 'cuda':
+                    curr_mb = torch.cuda.memory_allocated(self.device) / 1024**2
                     peak_mb = torch.cuda.max_memory_allocated(self.device) / 1024**2
-                    logger.info(f"Peak VRAM: {peak_mb:.0f} MB")
+                    logger.info(f"Epoch {epoch} End | Current: {curr_mb:.0f} MB | Peak Epoch: {peak_mb:.0f} MB")
                     torch.cuda.reset_peak_memory_stats(self.device)
                 
                 # Combine metrics
@@ -278,7 +320,7 @@ class DeepLearningRunner:
         torch.save(state, path)
         logger.info(f"Interrupted checkpoint saved to {path}")
 
-    def train_epoch(self, epoch: int) -> Dict[str, float]:
+    def train_epoch(self, epoch: int, max_batches: int = None) -> Dict[str, float]:
         self.model.train()
         
         if getattr(self, "freeze_epochs", 0) > 0 and hasattr(self.model, "layers"):
@@ -310,11 +352,31 @@ class DeepLearningRunner:
         batch_sizes = []
         logical_steps = 0
         
+        from multiprocessing import current_process
+        proc_name = current_process().name
+        
         num_batches = len(self.train_loader)
+        
+        # PRE-WORKER HYGIENE: Trigger GC now to minimize the size of the 
+        # main process memory that is "inherited" by spawned children.
+        import gc
+        gc.collect()
+        torch.cuda.empty_cache()
+        
         pbar = tqdm(self.train_loader, desc=f"Epoch {epoch} [Train]")
         t_batch_end = time.perf_counter()
         
-        # Log epoch info once
+        if proc_name == "MainProcess":
+            # Only Main process handles memory fraction
+            vram_alloc = torch.cuda.memory_allocated() / (1024**2)
+            vram_res = torch.cuda.memory_reserved() / (1024**2)
+            logger.info(f"Epoch {epoch} Start | VRAM: {vram_alloc:.0f}MB Allocated, {vram_res:.0f}MB Reserved")
+        else:
+            # Workers should be 100% CPU.
+            worker_device = "cpu"
+            if epoch == 0:
+                logger.info(f"[{proc_name}] Sabotaging CUDA context to force CPU-only data loading.")
+        
         if epoch == 0:
             logger.info(f"[BatchInfo] Total physical batches/epoch: {num_batches} | "
                        f"Dataset size: {len(self.train_loader.dataset)} samples | "
@@ -354,17 +416,21 @@ class DeepLearningRunner:
                     )
                 
                 if self.use_amp:
+                    scale_before = self.scaler.get_scale()
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
+                    skip_lr_sched = (scale_before > self.scaler.get_scale())
                 else:
                     self.optimizer.step()
+                    skip_lr_sched = False
+                    
                 self.optimizer.zero_grad()
                 accumulated_samples = 0
                 logical_steps += 1
                 
-            # Step per-batch scheduler on PHYSICAL steps for perfect epoch alignment
-            if self.scheduler and not self.scheduler_steps_on_epoch:
-                self.scheduler.step()
+                # Step scheduler only on logical steps (when optimizer actually steps)
+                if self.scheduler and not self.scheduler_steps_on_epoch and not skip_lr_sched:
+                    self.scheduler.step()
             
             t_compute_done = time.perf_counter()
             compute_time = t_compute_done - t_data_ready
@@ -373,8 +439,17 @@ class DeepLearningRunner:
             total_compute += compute_time
             total_loss += loss_val
             
-            pbar.set_postfix({"loss": f"{loss_val:.4f}", "bs": phys_bs, "T": seq_len})
+            pbar.set_postfix({
+                "loss": f"{loss_val:.4f}", 
+                "bs": phys_bs, 
+                "Accum": f"{accumulated_samples}/{self.logical_batch_size}"
+            })
             self.global_step += 1
+            
+            # Early termination for debugging
+            if max_batches and batch_count >= max_batches:
+                logger.info(f"Reached max_batches ({max_batches}). Terminating epoch early.")
+                break
             
             # # Log timing + batch size breakdown every 200 batches
             # if batch_count % 200 == 0:
@@ -392,10 +467,27 @@ class DeepLearningRunner:
             t_batch_end = time.perf_counter()
             
         avg_loss = total_loss / batch_count
-        metrics = self.metric_manager.compute()
+        raw_metrics = self.metric_manager.compute()
+        
+        # Seq2Seq Metric Post-processing for Training
+        metrics = {}
+        task_mode = self.config.get("data", {}).get("task_mode", "classification")
+        for k, v in raw_metrics.items():
+            if task_mode == "seq2seq" and k in ["TokenAccuracy", "ExactMatch", "BLEU", "chrF"]:
+                if k in ["BLEU", "chrF"]:
+                    # Generative metrics are N/A during teacher-forced training
+                    continue 
+                # Mark as Teacher-Forced to distinguish from real validation inference
+                metrics[f"TF_{k}"] = v
+            else:
+                metrics[k] = v
         
         if epoch == 0:
             logger.info(f"[BatchInfo] Epoch completed: {batch_count} physical batches, {logical_steps} logical steps")
+        
+        # Diagnostic: Max Tokens seen in a single batch
+        max_tokens_seen = max([bs * seq for bs, seq in batch_sizes]) if batch_sizes else 0
+        logger.info(f"Epoch {epoch} [Train] Summary | Max Batch Tokens: {max_tokens_seen}")
         
         return {"train_loss": avg_loss, **{f"train_{k}": v for k, v in metrics.items()}}
 
@@ -433,6 +525,10 @@ class DeepLearningRunner:
                     logger.info(f"[Diagnostic] Pred: {pred_words}")
                     preds_logged += 1
                 
+        if len(self.val_loader) == 0:
+            logger.warning("Validation loader is empty. Skipping metrics calculation.")
+            return {}
+            
         avg_loss = total_loss / len(self.val_loader)
         metrics = self.metric_manager.compute()
         return {"val_loss": avg_loss, **{f"val_{k}": v for k, v in metrics.items()}}
@@ -455,33 +551,57 @@ class DeepLearningRunner:
         device_type = self.device.type
         amp_enabled = self.use_amp and device_type == 'cuda'
         
+        task_mode = self.config.get("data", {}).get("task_mode", "classification")
+        
         with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
-            preds = self.model(kp)
-            
-            if isinstance(self.loss_fn, nn.CTCLoss):
-                import torch.nn.functional as F
-                log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
-                
-                # The model performs temporal pooling (e.g. 2x or 4x reduction)
-                # Compute the effective reduced sequence lengths for CTCLoss
-                seq_len = log_probs.shape[0]  # T_out
-                max_in_time = batch["keypoints"].shape[1]  # T_in
-                
-                # Map raw input_lengths to pooled dimensions
-                input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
-                ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
-                reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
-                
-                target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+            if task_mode == "seq2seq":
                 seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                # True means active, False means padding. PyTorch expects True for ignored padding
+                memory_padding_mask = ~(batch["kp_mask"].to(self.device, non_blocking=True))
+                # Target mask needs to be shifted just like the targets!
+                tgt_padding_mask = ~(batch["token_mask"].to(self.device, non_blocking=True))[:, :-1]
                 
-                loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+                # Model wrapper will handle the shifting internally or we can do it here. 
+                # Let's pass the targets directly to the model.
+                preds = self.model(
+                     kp, 
+                     tgt_tokens=seq_targets[:, :-1], 
+                     tgt_padding_mask=tgt_padding_mask,
+                     memory_padding_mask=memory_padding_mask
+                ) 
+                
+                # CrossEntropyLoss expects (B, C, ...). Preds is (B, T, V)
+                # We transpose to (B, V, T) for loss
+                preds_loss = preds.transpose(1, 2)
+                shifted_targets = seq_targets[:, 1:]
+                
+                loss = self.loss_fn(preds_loss, shifted_targets)
             else:
-                if preds.dim() == 4:
-                    preds = torch.mean(preds, dim=[1, 2])
-                elif preds.dim() == 3:
-                    preds = torch.mean(preds, dim=1)
-                loss = self.loss_fn(preds, targets)
+                # Classification/CTC
+                preds = self.model(kp)
+                
+                if isinstance(self.loss_fn, nn.CTCLoss):
+                    import torch.nn.functional as F
+                    log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
+                    
+                    seq_len = log_probs.shape[0]  # T_out
+                    max_in_time = batch["keypoints"].shape[1]  # T_in
+                    
+                    input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
+                    ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
+                    reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
+                    
+                    target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+                    seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                    
+                    loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+                else:
+                    if preds.dim() == 4:
+                        preds = torch.mean(preds, dim=[1, 2])
+                    elif preds.dim() == 3:
+                        preds = torch.mean(preds, dim=1)
+                    loss = self.loss_fn(preds, targets)
+            
             # Scale loss for gradient accumulation (avg over logical batch)
             if loss_scale != 1.0:
                 loss = loss * loss_scale
@@ -490,8 +610,11 @@ class DeepLearningRunner:
             self.scaler.scale(loss).backward()
         else:
             loss.backward()
-        
-        if targets.numel() > 0:
+        if task_mode == "seq2seq":
+            # During training, we compute Teacher-Forced metrics (preds vs shifted_targets)
+            # This is fast and provides a real-time signal of next-token prediction quality.
+            self.metric_manager.update(preds, shifted_targets)
+        elif targets.numel() > 0:
             self.metric_manager.update(preds, targets)
         elif isinstance(self.loss_fn, nn.CTCLoss):
             self.metric_manager.update(preds, seq_targets)
@@ -508,36 +631,76 @@ class DeepLearningRunner:
         if self.feature_engineering_blocks:
             for block in self.feature_engineering_blocks:
                 kp = block(kp)
-        
-        preds = self.model(kp)
-        
-        if isinstance(self.loss_fn, torch.nn.CTCLoss):
-            import torch.nn.functional as F
-            log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
-            
-            seq_len = log_probs.shape[0]
-            max_in_time = batch["keypoints"].shape[1]
-            
-            input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
-            ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
-            reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
-            
-            target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
-            seq_targets = batch["tokens"].to(self.device, non_blocking=True)
-            
-            loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
-        else:
-            if preds.dim() == 4:
-                preds = torch.mean(preds, dim=[1, 2])
-            elif preds.dim() == 3:
-                preds = torch.mean(preds, dim=1)
                 
-            loss = self.loss_fn(preds, targets)
+        task_mode = self.config.get("data", {}).get("task_mode", "classification")
+        
+        if task_mode == "seq2seq":
+             seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+             
+             memory_padding_mask = ~(batch["kp_mask"].to(self.device, non_blocking=True))
+             tgt_padding_mask = ~(batch["token_mask"].to(self.device, non_blocking=True))[:, :-1]
+             
+             # During validation evaluation, we still use teacher forcing to compute the validation loss exactly like training loss.
+             # Pure generative sequence-metric evaluation (BLEU/ROUGE) should be handled via a separate generation loop.
+             preds = self.model(
+                  kp, 
+                  tgt_tokens=seq_targets[:, :-1], 
+                  tgt_padding_mask=tgt_padding_mask,
+                  memory_padding_mask=memory_padding_mask
+             )
+             
+             preds_loss = preds.transpose(1, 2)
+             shifted_targets = seq_targets[:, 1:]
+             
+             loss = self.loss_fn(preds_loss, shifted_targets)
+             
+             # Generative sequence-metric evaluation via Greedy Decoding
+             if not getattr(self.model, "training", True) and len(self.metric_manager.metrics) > 0:
+                 bos_index = seq_targets[0, 0].item() # The first token of target is always BOS
+                 eos_index = self.config.get("data", {}).get("blank_index", 0)
+                 
+                 greedy_preds = self.model.generate(
+                     kp, 
+                     max_length=seq_targets.size(1), 
+                     bos_index=bos_index, 
+                     eos_index=eos_index,
+                     memory_padding_mask=memory_padding_mask
+                 )
+                 # Both greedy_preds and seq_targets start with BOS token, they align directly.
+                 self.metric_manager.update(greedy_preds, seq_targets)
+                 
+                 # Store predictions for qualitative logging if requested
+                 preds = greedy_preds
+        else:
+            preds = self.model(kp)
             
-        if targets.numel() > 0:
-            self.metric_manager.update(preds, targets)
-        elif isinstance(self.loss_fn, torch.nn.CTCLoss):
-            self.metric_manager.update(preds, seq_targets)
+            if isinstance(self.loss_fn, torch.nn.CTCLoss):
+                import torch.nn.functional as F
+                log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
+                
+                seq_len = log_probs.shape[0]
+                max_in_time = batch["keypoints"].shape[1]
+                
+                input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
+                ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
+                reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
+                
+                target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+                seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                
+                loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+            else:
+                if preds.dim() == 4:
+                    preds = torch.mean(preds, dim=[1, 2])
+                elif preds.dim() == 3:
+                    preds = torch.mean(preds, dim=1)
+                    
+                loss = self.loss_fn(preds, targets)
+        if task_mode != "seq2seq":
+            if targets.numel() > 0:
+                self.metric_manager.update(preds, targets)
+            elif isinstance(self.loss_fn, torch.nn.CTCLoss):
+                self.metric_manager.update(preds, seq_targets)
             
         if return_preds:
             return loss.item(), preds, seq_targets

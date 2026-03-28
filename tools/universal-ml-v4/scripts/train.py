@@ -80,6 +80,8 @@ def _parse_args():
     parser.add_argument("--device", type=str, default="cuda", help="Target device (cuda/cpu)")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint (.ckpt) to resume from")
     parser.add_argument("--eval_only", action="store_true", help="Run validation only and exit")
+    parser.add_argument("--max_batches", type=int, default=None, help="Limit number of physical batches per epoch (for debugging)")
+    parser.add_argument("--samples_per_epoch", type=int, default=None, help="Override samples_per_epoch (for debugging)")
     
     args, overrides = parser.parse_known_args()
     return args, overrides
@@ -368,12 +370,36 @@ def main():
 
     # 6. Instantiate Data Pipeline (Blocker 3)
     # Using Registry to build the loader
+    is_eval_only = getattr(args, "eval_only", False)
     try:
-        # Build Train Source
-        train_source = get_from_registry("blocks", "ArrowSourceBlock")({
-            "arrow_path": config.data.train_path,
-            "split": "train"
-        })
+        train_loader_block = None
+        train_adapter = None
+        if not is_eval_only:
+            # Build Train Source
+            is_generative = getattr(config.data, "generative_training", False)
+            if is_generative:
+                source_cls = get_from_registry("blocks", "SyntheticGenerativeSourceBlock")
+                # Pass the full data configuration to prevent silent field dropping (e.g. phase_mix)
+                data_config = config.data.model_dump() if hasattr(config.data, "model_dump") else dict(config.data)
+                
+                # CLI Overrides
+                if args.samples_per_epoch:
+                    data_config["samples_per_epoch"] = args.samples_per_epoch
+                    logger.info(f"Overriding samples_per_epoch: {args.samples_per_epoch}")
+
+                # Ensure arrow_path is mapped for backward compatibility in the block
+                if "base_arrow_path" in data_config:
+                    data_config["arrow_path"] = data_config["base_arrow_path"]
+                elif "train_path" in data_config:
+                    data_config["arrow_path"] = data_config["train_path"]
+
+                train_source = source_cls(data_config)
+                logger.info(f"Loaded SyntheticGenerativeSourceBlock (Infinite Curriculum Mode)")
+            else:
+                train_source = get_from_registry("blocks", "ArrowSourceBlock")({
+                    "arrow_path": config.data.train_path,
+                    "split": "train" if not config.data.train_path else None
+                })
         
         # Detect task mode: classification (word-level) or seq2seq (sentence-level)
         task_mode = getattr(config.data, "task_mode", "classification")
@@ -447,15 +473,17 @@ def main():
             "drop_last": getattr(train_conf, "drop_last", False),
             "feature_engineering": [], # MOVED TO GPU
         }
-        train_loader_block = loader_block_cls(
-            train_source, train_adapter,
-            {**loader_config, "shuffle": True, "augmentations": []} # MOVED TO GPU
-        )
+        
+        if not is_eval_only:
+            train_loader_block = loader_block_cls(
+                train_source, train_adapter,
+                {**loader_config, "shuffle": True, "augmentations": []} # MOVED TO GPU
+            )
         
         # Build Val Loader (use same sampler type to prevent OOM on large lengths)
         val_source = get_from_registry("blocks", "ArrowSourceBlock")({
             "arrow_path": config.data.val_path,
-            "split": "val"
+            "split": "val" if not config.data.val_path else None
         })
         val_loader_block = loader_block_cls(
             val_source, val_adapter,
@@ -489,9 +517,9 @@ def main():
         if resume_path:
             runner.load_checkpoint(resume_path)
             
-        if getattr(args, "eval_only", False):
+        if is_eval_only:
             logger.info("Initializing eval-only pass (skipping training)...")
-            runner.train_loader = train_loader_block.loader
+            runner.train_loader = train_loader_block.loader if train_loader_block else None
             runner.val_loader = val_loader_block.loader
             metrics = runner.validate()
             logger.info(f"Evaluation Results: {metrics}")
@@ -500,7 +528,8 @@ def main():
         # 8. Run (Blocker 3)
         runner.run(
             train_loader=train_loader_block.loader, 
-            val_loader=val_loader_block.loader
+            val_loader=val_loader_block.loader,
+            max_batches=args.max_batches
         )
         
     except Exception as e:

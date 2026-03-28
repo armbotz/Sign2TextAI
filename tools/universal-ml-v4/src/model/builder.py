@@ -72,7 +72,91 @@ class ModelBuilder:
             model_layers.append(layer_instance)
             logger.info(f"Layer {i} ({layer_type}): {prev_shape} -> {get_shape(current_input)}")
 
-        model = nn.Sequential(*model_layers)
+        # If any layer requires kwargs like tgt_tokens, we cannot use nn.Sequential
+        is_seq2seq = any(isinstance(layer, get_from_registry("layers", "TransformerDecoderBlock")) for layer in model_layers)
+        
+        if is_seq2seq:
+            class AutoRegressiveModelWrapper(nn.Module):
+                def __init__(self, layers):
+                    super().__init__()
+                    self.layers = nn.ModuleList(layers)
+                
+                def forward(self, x, tgt_tokens=None, tgt_padding_mask=None, memory_padding_mask=None):
+                    for layer in self.layers:
+                        # Only the TransformerDecoderBlock requires the kwarg currently
+                        if type(layer).__name__ == "TransformerDecoderBlock":
+                            x = layer(
+                                x, 
+                                tgt_tokens=tgt_tokens, 
+                                tgt_padding_mask=tgt_padding_mask, 
+                                memory_padding_mask=memory_padding_mask
+                            )
+                        else:
+                            x = layer(x)
+                    return x
+                    
+                @torch.no_grad()
+                def generate(self, x, max_length=128, bos_index=0, eos_index=0, memory_padding_mask=None):
+                    """Greedy autoregressive decoding with pre-allocated buffers for memory stability."""
+                    memory = x
+                    decoder_layer = None
+                    output_layer = None
+                    
+                    # 1. Forward through Encoder
+                    for layer in self.layers:
+                        name = type(layer).__name__
+                        if name == "TransformerDecoderBlock":
+                            decoder_layer = layer
+                        elif name == "OutputLinearBlock":
+                            output_layer = layer
+                        elif decoder_layer is None:
+                            memory = layer(memory)
+                    
+                    device = memory.device
+                    batch_size = memory.size(0)
+                    
+                    # 2. Setup targets with BOS Token
+                    # REUSE OPTIMIZATION: Pre-allocate full TGT buffer to avoid 128 different tensor re-allocations
+                    # which fragments CUDA VRAM and causes the "Epoch 1 Peak Jump".
+                    tgt_buffer = torch.full((batch_size, max_length), 0, dtype=torch.long, device=device)
+                    tgt_buffer[:, 0] = bos_index
+                    
+                    finished = torch.zeros(batch_size, dtype=torch.bool, device=device)
+                    cur_len = 1
+                    
+                    # 3. Autoregressive Loop 
+                    with torch.inference_mode():
+                        for t in range(1, max_length):
+                            # decoder_layer expects (B, current_t)
+                            dec_out = decoder_layer(
+                                memory,
+                                tgt_tokens=tgt_buffer[:, :t],
+                                memory_padding_mask=memory_padding_mask,
+                                tgt_padding_mask=None 
+                            )
+                            # (B, t, D) -> last token's logits
+                            logits = output_layer(dec_out[:, -1:, :])
+                            
+                            # Greedy Select
+                            next_tokens = torch.argmax(logits, dim=-1).squeeze(-1) # (B,)
+                            
+                            # Place in fixed buffer
+                            tgt_buffer[:, t] = next_tokens
+                            cur_len += 1
+                            
+                            # Update finished status
+                            finished |= (next_tokens == eos_index)
+                            
+                            # Early Stop Check
+                            if finished.all():
+                                break
+                                
+                    return tgt_buffer[:, :cur_len]
+                    
+            model = AutoRegressiveModelWrapper(model_layers)
+            logger.info("Wrapped model in AutoRegressiveModelWrapper for Sequence-to-Sequence support.")
+        else:
+            model = nn.Sequential(*model_layers)
         
         if config.get("load_weights_from"):
             self._load_partial_weights(

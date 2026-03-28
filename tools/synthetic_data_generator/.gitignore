@@ -1,0 +1,5 @@
+# Synthetic Generator Caches & Outputs
+index_cache.json
+recipe_manifest*.json
+*.arrow
+debug_renders/
