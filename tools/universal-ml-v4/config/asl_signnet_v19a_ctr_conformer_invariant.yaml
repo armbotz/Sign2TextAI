@@ -8,16 +8,16 @@ system:
   vram_fraction: 0.8  
 
 data:
-  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_train.arrow"
-  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow/asl_citizen_val.arrow"
-  input_shape: [null, 64, 86, 28]  # 28 channels (7 raw + 21 feature engineered)
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_7ch/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_7ch/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 7]  # 7 raw channels (x,y,z,vx,vy,vz,conf)
   task_mode: "classification"
   tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
   normalize: "center_only"  
   force_reprocess: false  
   csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
   raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
-  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_arrow"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_7ch"
   combine_splits_for_train: ["train", "test"]
   use_synonym_map: false
   
@@ -64,17 +64,16 @@ training:
 
 model:
   feature_engineering:
-    - type: "PoseInvarianceBlock"
+    - type: "PoseInvarianceBlock"         # 1. Apply Geometric Invariance (Scaling/Centering)
       l_shoulder_idx: 0
       r_shoulder_idx: 1
-      scale_target: 1.0
-      robust_scaling: true
-      rotate_channels: [[0, 1], [3, 4]] # Rotate x,y AND vx,vy if they exist
+      scale_target: 0.45
+      robust_scaling: false
       
-    - type: "KinematicsBlock"             # Re-calculate in invariant space
+    - type: "KinematicsBlock"             # 2. Re-calculate velocities/accel in invariant space (+6 = 13)
       force_recompute: true               
       
-    - type: "BoneFeatureBlock"            # Calculate in invariant space
+    - type: "BoneFeatureBlock"            # 3. Graph-based bone vectors (+3 = 16)
       graph_layout: "mediapipe86"
       graph_strategy: "spatial"
 

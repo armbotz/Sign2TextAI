@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from typing import Dict, Any, Tuple, List, Optional
+from typing import Dict, Any, List, Tuple, Union, Optional
 from src.core.registry import register
 import torch.nn.functional as F
 
@@ -214,6 +214,10 @@ class KinematicsBlock(nn.Module):
         B, T, V, C = x.shape
         pos = x[:, :, :, :3]
         
+        # Identify padding frames (where pos is entirely zeros)
+        # Summing abs over V and C dims. If < 1e-6, it's a padding frame.
+        valid_mask = (torch.abs(pos).sum(dim=(2, 3), keepdim=True) > 1e-6).to(x.dtype)
+        
         if C >= 6 and not self.force_recompute:
             v = x[:, :, :, 3:6]
         else:
@@ -221,11 +225,17 @@ class KinematicsBlock(nn.Module):
             # Pad first frame to keep T
             v = torch.cat([v_diff[:, :1, :, :], v_diff], dim=1)
             
+        v = v * valid_mask  # Zero out velocity at padding frames (removes drop-off spike)
+            
         a_diff = torch.diff(v, dim=1)
         a = torch.cat([a_diff[:, :1, :, :], a_diff], dim=1)
         
+        a = a * valid_mask  # Zero out acceleration at padding frames
+        
         j_diff = torch.diff(a, dim=1)
         j = torch.cat([j_diff[:, :1, :, :], j_diff], dim=1)
+        
+        j = j * valid_mask  # Zero out jerk at padding frames
         
         return torch.cat([x, a, j], dim=-1)
 
@@ -259,14 +269,10 @@ class FeatureNormalizationBlock(nn.Module):
 class PoseInvarianceBlock(nn.Module):
     """
     Geometric normalization layer that makes the model invariant to camera position, 
-    scale, and varying body shapes using the shoulder line as a reference.
+    and scale using the shoulder line as a reference.
     
     1. Centering: Offsets all landmarks so the mid-shoulder (neck) is at (0, 0).
-    2. Rotation: Corrects for camera tilt/signer lean by aligning the shoulders horizontally.
-    3. Scaling: Resizes the skeleton based on the robust median shoulder width.
-    
-    Input:  (B, T, V, C) where C >= 2 (mostly x, y)
-    Output: (B, T, V, C) normalized landmarks.
+    2. Scaling: Resizes the skeleton based on the robust median shoulder width.
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
@@ -275,8 +281,6 @@ class PoseInvarianceBlock(nn.Module):
         self.r_shoulder_idx = config.get("r_shoulder_idx", 1)
         self.scale_target = config.get("scale_target", 1.0)
         self.robust_scaling = config.get("robust_scaling", True)
-        # Default to rotating x,y (0,1). Others can be added like (3,4) for velocity.
-        self.rotate_channels = config.get("rotate_channels", [[0, 1]])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (B, T, V, C)
@@ -293,63 +297,34 @@ class PoseInvarianceBlock(nn.Module):
         x_centered = x.clone() # Clone to avoid in-place modification of input
         x_centered[:, :, :, :2] = x[:, :, :, :2] - neck.unsqueeze(2)
         
-        # 2. Rotation (Horizontal Shoulder Line)
-        # Recalculate shoulders in centered space
+        # 2. Scaling (Shoulder Width)
+        # Calculate shoulder width (distance between shoulders)
         l_sh_c = x_centered[:, :, self.l_shoulder_idx, :2]
         r_sh_c = x_centered[:, :, self.r_shoulder_idx, :2]
+        widths = torch.norm(r_sh_c - l_sh_c, dim=-1) # (B, T)
         
-        # Vector from left to right shoulder
-        dx = r_sh_c[:, :, 0] - l_sh_c[:, :, 0]
-        dy = r_sh_c[:, :, 1] - l_sh_c[:, :, 1]
+        # Mask out padding zeros (widths < 1e-6) to avoid the padding ruining the average
+        masked_widths = widths.clone()
+        masked_widths[widths < 1e-6] = float('nan')
         
-        # Calculate angle to make this vector horizontal
-        angles = -torch.atan2(dy, dx) # (B, T)
+        # Use sequence-level mean to calculate one constant scale factor per video.
+        # This prevents random frame-to-frame stretching which would ruin Kinematics (velocity).
+        # We avoid nanmedian as it has known instability on certain CUDA versions.
+        seq_widths = torch.nanmean(masked_widths, dim=1, keepdim=True)
         
-        cos = torch.cos(angles).unsqueeze(-1).unsqueeze(-1) # (B, T, 1, 1)
-        sin = torch.sin(angles).unsqueeze(-1).unsqueeze(-1) # (B, T, 1, 1)
+        # If a whole video is empty (all NaN), fallback to scale_target (gives factor 1.0)
+        seq_widths = torch.nan_to_num(seq_widths, nan=self.scale_target)
         
-        # We rotate the primary (x, y) coordinates
-        # And optionally other spatial vectors like (vx, vy), (ax, ay)
-        # Standard layout: [0, 1] is x,y. 
-        # User can specify others via config: "rotate_channels": [[0, 1], [3, 4], ...]
-        rotate_pairs = self.rotate_channels
+        # STRICT BOUND: Prevent exploding scale_factor. Since the dataset min is ~0.26, 
+        # any width below 0.1 is pure noise or a failed detection.
+        seq_widths = torch.clamp(seq_widths, min=0.1)
         
-        for idx_x, idx_y in rotate_pairs:
-            if idx_y < C:
-                vals_x = x_centered[:, :, :, idx_x]
-                vals_y = x_centered[:, :, :, idx_y]
-                
-                # Standard 2D Rotation
-                new_x = vals_x * cos.squeeze(-1) - vals_y * sin.squeeze(-1)
-                new_y = vals_x * sin.squeeze(-1) + vals_y * cos.squeeze(-1)
-                
-                x_centered[:, :, :, idx_x] = new_x
-                x_centered[:, :, :, idx_y] = new_y
+        scale_factors = self.scale_target / seq_widths # (B, 1)
         
-        # 3. Scaling (Shoulder Width)
-        # Calculate shoulder width in rotated space (should be pure dx)
-        l_sh_r = x_centered[:, :, self.l_shoulder_idx, :2]
-        r_sh_r = x_centered[:, :, self.r_shoulder_idx, :2]
-        widths = torch.norm(r_sh_r - l_sh_r, dim=-1) # (B, T)
-        
-        # We use median over time for robust scaling per video
-        if self.robust_scaling:
-            # torch.median returns (values, indices)
-            # We want the median width across the sequence T
-            # (B, T) -> (B, 1)
-            # Note: handle T=1 case or all zero masks if necessary, but clamp handles div by zero.
-            seq_widths, _ = torch.median(widths, dim=1, keepdim=True)
-            # Avoid division by zero
-            seq_widths = torch.clamp(seq_widths, min=1e-6)
-            scale_factors = self.scale_target / seq_widths # (B, 1)
-            
-            # Apply scaling: (B, T, V, 2) * (B, 1, 1, 1)
-            x_centered[:, :, :, :2] = x_centered[:, :, :, :2] * scale_factors.unsqueeze(-1).unsqueeze(-1)
-        else:
-            # Per-frame scaling (less stable, but reactive)
-            scale_factors = self.scale_target / torch.clamp(widths, min=1e-6)
-            x_centered[:, :, :, :2] = x_centered[:, :, :, :2] * scale_factors.unsqueeze(-1).unsqueeze(-1)
-            
+        # Apply scaling to all spatial channels (first 6: x,y,z,vx,vy,vz)
+        spatial_channels = min(C, 6) 
+        x_centered[:, :, :, :spatial_channels] *= scale_factors.unsqueeze(-1).unsqueeze(-1)
+
         return x_centered
 
 
