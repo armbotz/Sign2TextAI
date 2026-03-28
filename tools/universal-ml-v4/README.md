@@ -27,7 +27,9 @@ $env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_s
 ### 3. Resume Training
 If training is interrupted or you want to extend a run from a specific checkpoint:
 ```powershell
-$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config/asl_signnet_v3.yaml --resume experiments/2026-02-25/asl_signnet_v3_v001/checkpoints/best.ckpt
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/train.py --config config\asl_signnet_v16a_ctr_conformer_best.yaml --resume experiments/2026-03-08/asl_signnet_v16a_ctr_v001/checkpoints/best_val_Accuracy.ckpt --eval_only
+
+
 ```
 Restores model weights, optimizer state, and picks up from the last saved epoch.
 
@@ -52,8 +54,11 @@ python scripts/benchmarks/cpu_throughput.py
 # Auto-generate Markdown documentation for all active Neural Blocks based on internal PyTorch @register dictionary
 $env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/dump_registry.py
 
+# Documentation for the philosophy of each script is located in g:\PythonProjects\_for_classes\Sign2TextAI\tools\universal-ml-v4\docs\scripts
+# For example, see docs/scripts/analyze_model_errors.md for detailed breakdown of diagnostic columns.
+
 # Cross-Model Error Diagnostics: Identify Top-1 identical ASL failures across experimental models
-$env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/diagnose_errors.py
+$env:PYTHONPATH="."; .venv\Scripts\python scripts/analyze_model_errors.py --config [CONFIG] --checkpoints [CKPT1] [CKPT2]
 
 # Auto-extract Semantic Overlaps (Synonyms) via high confidence Softmax collision mapping
 $env:PYTHONPATH="."; .venv\Scripts\python scripts/data_analysis/find_synonyms.py

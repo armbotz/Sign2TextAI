@@ -17,6 +17,7 @@ ENV/
 # Add leading slash to anchor these to the root only
 /data/
 /experiments/
+/diagnostic_results
 /runs/
 *.arrow
 # Allow keeping the folder structure but ignoring content

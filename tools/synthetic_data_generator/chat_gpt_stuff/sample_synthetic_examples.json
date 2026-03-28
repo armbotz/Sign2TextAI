@@ -1,0 +1,656 @@
+[
+  {
+    "template": "state_stmt",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "US",
+      "CALM"
+    ],
+    "english": "we is calm."
+  },
+  {
+    "template": "state_stmt",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "AUNT",
+      "HAPPY"
+    ],
+    "english": "aunt is happy."
+  },
+  {
+    "template": "state_stmt",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "FRIEND",
+      "GOOD"
+    ],
+    "english": "friend is good."
+  },
+  {
+    "template": "motion_stmt",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "COUSIN",
+      "LEAVE",
+      "CLASS"
+    ],
+    "english": "cousin leave to class."
+  },
+  {
+    "template": "motion_stmt",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "WE",
+      "LEAVE",
+      "SCHOOL"
+    ],
+    "english": "we leave to school."
+  },
+  {
+    "template": "motion_stmt",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "BOY",
+      "GO",
+      "OFFICE"
+    ],
+    "english": "boy go to office."
+  },
+  {
+    "template": "food_stmt",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "BABY",
+      "BUY",
+      "BREAD"
+    ],
+    "english": "baby buy bread."
+  },
+  {
+    "template": "food_stmt",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "FATHER",
+      "COOK",
+      "TOMATO"
+    ],
+    "english": "father cook tomato."
+  },
+  {
+    "template": "food_stmt",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "UNCLE",
+      "BUY",
+      "SOUP"
+    ],
+    "english": "uncle buy soup."
+  },
+  {
+    "template": "school_stmt",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "FATHER",
+      "WRITE",
+      "HOMEWORK"
+    ],
+    "english": "father write homework."
+  },
+  {
+    "template": "school_stmt",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "FRIEND",
+      "UNDERSTAND",
+      "HOMEWORK"
+    ],
+    "english": "friend understand homework."
+  },
+  {
+    "template": "school_stmt",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "AUNT",
+      "PRACTICE",
+      "HOMEWORK"
+    ],
+    "english": "aunt practice homework."
+  },
+  {
+    "template": "clinic_need",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "MAN",
+      "NEED",
+      "PAIN"
+    ],
+    "english": "man needs pain."
+  },
+  {
+    "template": "clinic_need",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "COUSIN",
+      "NEED",
+      "MEDICINE"
+    ],
+    "english": "cousin needs medicine."
+  },
+  {
+    "template": "clinic_need",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "YOU",
+      "NEED",
+      "PILL"
+    ],
+    "english": "you needs pill."
+  },
+  {
+    "template": "clinic_pain",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "BROTHER",
+      "BACK",
+      "PAIN"
+    ],
+    "english": "brother has back pain."
+  },
+  {
+    "template": "clinic_pain",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "MOTHER",
+      "BACK",
+      "PAIN"
+    ],
+    "english": "mother has back pain."
+  },
+  {
+    "template": "clinic_pain",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "ME",
+      "HANDS",
+      "PAIN"
+    ],
+    "english": "I has hands pain."
+  },
+  {
+    "template": "question_where",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "WHERE",
+      "UNCLE",
+      "DRIVE",
+      "ROOM"
+    ],
+    "english": "Where does uncle drive?"
+  },
+  {
+    "template": "question_where",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "WHERE",
+      "BABY",
+      "LEAVE",
+      "PARK"
+    ],
+    "english": "Where does baby leave?"
+  },
+  {
+    "template": "question_where",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "WHERE",
+      "THEY1",
+      "ARRIVE",
+      "LIBRARY"
+    ],
+    "english": "Where does they arrive?"
+  },
+  {
+    "template": "question_who_help",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "WHO",
+      "HELP",
+      "BOY"
+    ],
+    "english": "Who helps boy?"
+  },
+  {
+    "template": "question_who_help",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "WHO",
+      "HELP",
+      "THEY1"
+    ],
+    "english": "Who helps they?"
+  },
+  {
+    "template": "question_who_help",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "WHO",
+      "HELP",
+      "HE"
+    ],
+    "english": "Who helps he?"
+  },
+  {
+    "template": "neg_food",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "US",
+      "NOTYET",
+      "DRINK1",
+      "SODA"
+    ],
+    "english": "we does not drink soda."
+  },
+  {
+    "template": "neg_food",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "FATHER",
+      "NO",
+      "BUY",
+      "TOMATO"
+    ],
+    "english": "father does not buy tomato."
+  },
+  {
+    "template": "neg_food",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "FRIEND",
+      "NOT-KNOW",
+      "BUY",
+      "COOKIE"
+    ],
+    "english": "friend does not buy cookie."
+  },
+  {
+    "template": "neg_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "BROTHER",
+      "NOT-NEED",
+      "STUDY",
+      "TEST"
+    ],
+    "english": "brother does not study test."
+  },
+  {
+    "template": "neg_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "US",
+      "NOT-LIKE",
+      "PRACTICE",
+      "CLASS"
+    ],
+    "english": "we does not practice class."
+  },
+  {
+    "template": "neg_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "ME",
+      "NOT-CAN",
+      "STUDY",
+      "BOOK"
+    ],
+    "english": "I does not study book."
+  },
+  {
+    "template": "time_motion",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "YEAR",
+      "US",
+      "COME",
+      "SCHOOL"
+    ],
+    "english": "year, we come to school."
+  },
+  {
+    "template": "time_motion",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "MORNING",
+      "DAUGHTER",
+      "ENTER",
+      "LIBRARY"
+    ],
+    "english": "morning, daughter enter to library."
+  },
+  {
+    "template": "time_motion",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "NIGHT",
+      "US",
+      "LEAVE",
+      "SCHOOL"
+    ],
+    "english": "night, we leave to school."
+  },
+  {
+    "template": "time_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "MORNING",
+      "WE",
+      "TEACH1",
+      "ANSWER"
+    ],
+    "english": "morning, we teach answer."
+  },
+  {
+    "template": "time_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "MORNING",
+      "BABY",
+      "TEACH1",
+      "BOOK"
+    ],
+    "english": "morning, baby teach book."
+  },
+  {
+    "template": "time_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "NIGHT",
+      "BOY",
+      "READ",
+      "PAPER"
+    ],
+    "english": "night, boy read paper."
+  },
+  {
+    "template": "time_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "SATURDAY",
+      "FATHER",
+      "WAIT",
+      "TAKE-PILL"
+    ],
+    "english": "saturday, father wait take pill."
+  },
+  {
+    "template": "time_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "THURSDAY",
+      "US",
+      "SEE",
+      "BANDAID"
+    ],
+    "english": "thursday, we see band-aid."
+  },
+  {
+    "template": "time_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "NIGHT",
+      "COUSIN",
+      "HELP",
+      "THERAPY"
+    ],
+    "english": "night, cousin help therapy."
+  },
+  {
+    "template": "modal_daily",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "WEEK",
+      "GIRL",
+      "WILL",
+      "DRINK2",
+      "SODA"
+    ],
+    "english": "week, girl will drink soda."
+  },
+  {
+    "template": "modal_daily",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "THURSDAY",
+      "ME",
+      "NEED",
+      "COOK",
+      "TOMATO"
+    ],
+    "english": "thursday, I will cook tomato."
+  },
+  {
+    "template": "modal_daily",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "TUESDAY",
+      "BOY",
+      "CAN1",
+      "BUY",
+      "CANDY"
+    ],
+    "english": "tuesday, boy will buy candy."
+  },
+  {
+    "template": "modal_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "YESTERDAY",
+      "DAUGHTER",
+      "TRY",
+      "LEARN",
+      "BOOK"
+    ],
+    "english": "yesterday, daughter will learn book."
+  },
+  {
+    "template": "modal_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "THURSDAY",
+      "UNCLE",
+      "WANT1",
+      "WRITE",
+      "HOMEWORK"
+    ],
+    "english": "thursday, uncle will write homework."
+  },
+  {
+    "template": "modal_school",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "WEEK",
+      "AUNT",
+      "CAN2",
+      "WRITE",
+      "HOMEWORK"
+    ],
+    "english": "week, aunt will write homework."
+  },
+  {
+    "template": "modal_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "YESTERDAY",
+      "MAN",
+      "CAN2",
+      "NEED",
+      "SURGERY"
+    ],
+    "english": "yesterday, man will need surgery."
+  },
+  {
+    "template": "modal_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "MONDAY",
+      "SISTER",
+      "CAN1",
+      "WAIT",
+      "PAIN"
+    ],
+    "english": "monday, sister will wait pain."
+  },
+  {
+    "template": "modal_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "WEDNESDAY",
+      "YOU",
+      "MAYBE",
+      "TAKE",
+      "BANDAGE"
+    ],
+    "english": "wednesday, you will take bandage."
+  },
+  {
+    "template": "state_then_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "YESTERDAY",
+      "HE",
+      "TIRED",
+      "NEED",
+      "THERMOMETER"
+    ],
+    "english": "yesterday, he is tired and needs thermometer."
+  },
+  {
+    "template": "state_then_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "MONTH",
+      "COUSIN",
+      "READY",
+      "NEED",
+      "BANDAID"
+    ],
+    "english": "month, cousin is ready and needs band-aid."
+  },
+  {
+    "template": "state_then_clinic",
+    "domain": "clinic_health",
+    "gloss_sequence": [
+      "WEEK",
+      "YOU",
+      "TIRED",
+      "NEED",
+      "APPOINTMENT"
+    ],
+    "english": "week, you is tired and needs appointment."
+  },
+  {
+    "template": "school_place_long",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "YEAR",
+      "MAN",
+      "UNDERSTAND",
+      "ANSWER",
+      "CLASS"
+    ],
+    "english": "year, man understand answer at class."
+  },
+  {
+    "template": "school_place_long",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "SUNDAY",
+      "HE",
+      "READ",
+      "BOOK",
+      "COLLEGE"
+    ],
+    "english": "sunday, he read book at college."
+  },
+  {
+    "template": "school_place_long",
+    "domain": "school_classroom",
+    "gloss_sequence": [
+      "WEEKEND",
+      "BOY",
+      "LEARN",
+      "CLASS",
+      "ELEMENTARY-SCHOOL"
+    ],
+    "english": "weekend, boy learn class at elementary school."
+  },
+  {
+    "template": "daily_place_long",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "BEFORE",
+      "YOU",
+      "EAT1",
+      "CANDY",
+      "HOME"
+    ],
+    "english": "before, you eat candy at home."
+  },
+  {
+    "template": "daily_place_long",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "TUESDAY",
+      "THEY1",
+      "COOK",
+      "SALAD",
+      "RESTAURANT"
+    ],
+    "english": "tuesday, they cook salad at restaurant."
+  },
+  {
+    "template": "daily_place_long",
+    "domain": "daily_life",
+    "gloss_sequence": [
+      "MONTH",
+      "THEY1",
+      "EAT2",
+      "COOKIE",
+      "OFFICE"
+    ],
+    "english": "month, they eat cookie at office."
+  },
+  {
+    "template": "help_person",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "MOTHER",
+      "HELP",
+      "THEY2",
+      "WHEELCHAIR"
+    ],
+    "english": "mother helps they with wheelchair."
+  },
+  {
+    "template": "help_person",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "ME",
+      "HELP",
+      "POLICEMAN",
+      "THERAPY"
+    ],
+    "english": "I helps policeman with therapy."
+  },
+  {
+    "template": "help_person",
+    "domain": "mixed",
+    "gloss_sequence": [
+      "SISTER",
+      "HELP",
+      "CLIENT",
+      "MEDICINE"
+    ],
+    "english": "sister helps client with medicine."
+  }
+]

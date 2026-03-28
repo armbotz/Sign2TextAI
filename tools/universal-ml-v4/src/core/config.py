@@ -49,7 +49,8 @@ class TrainingConfig(BaseModel):
 
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
-    layers: List[Dict[str, Any]] = Field(default_factory=list, description="Model layer configs")
+    feature_engineering: List[Dict[str, Any]] = Field(default_factory=list, description="GPU Feature Engineering block configs")
+    layers: List[Dict[str, Any]] = Field(default_factory=list, description="Model architectural layer configs")
 
 class LoggingConfig(BaseModel):
     model_config = ConfigDict(extra="allow")

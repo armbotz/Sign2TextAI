@@ -65,8 +65,18 @@ class RuntimeDataAdapter(AbstractDataAdapter):
 
         # Feature dimension slicing setup
         self.slice_indices = None
+        
+        # Check if feature engineering is shifted to the model (GPU side)
+        model_features_active = False
+        if self.config:
+            # Pydantic Config object access
+            model_conf = getattr(self.config, "model", None)
+            if model_conf and getattr(model_conf, "feature_engineering", []):
+                model_features_active = True
+                print("[RuntimeDataAdapter] Model-side GPU features detected. Reverting to raw landmark loading.")
+
         feature_configs = self.config.get("feature_engineering", []) if self.config else []
-        if feature_configs:
+        if (feature_configs or model_features_active):
             try:
                 import json
                 from pathlib import Path
@@ -78,6 +88,24 @@ class RuntimeDataAdapter(AbstractDataAdapter):
                         meta = json.load(f)
                     
                     layout = meta.get("channel_layout", {})
+                    
+                    # If GPU model features are active, we ONLY want the base channels (x,y,z,conf)
+                    if model_features_active:
+                        if "base" in layout:
+                            start, end = layout["base"]
+                            indices = list(range(start, end))
+                            # Add confidence channel if it exists and isn't part of base
+                            # (Typically 86-landmark layout has 7 channels, base is often [:3])
+                            # In asl.py, it's [raw_3, vel_3, conf_1].
+                            # Let's ensure we get the confidence too.
+                            if "confidence" in layout:
+                                c_start, c_end = layout["confidence"]
+                                indices.extend(list(range(c_start, c_end)))
+                            self.slice_indices = sorted(list(set(indices)))
+                            print(f"[RuntimeDataAdapter] Slicing to raw indices: {self.slice_indices}")
+                        return
+
+                    # Standard CPU-side/Dataset-side feature loading logic
                     if "base" in layout:
                         start, end = layout["base"]
                         indices = list(range(start, end))
@@ -86,20 +114,16 @@ class RuntimeDataAdapter(AbstractDataAdapter):
                         
                     for blk in feature_configs:
                         btype = blk.get("type")
-                        
-                        # Bypass metadata validation for dynamic on-the-fly computational blocks
                         if blk.get("is_dynamic", False) or btype in ["HandAnglesBlock", "PinchDistancesBlock", "EnergyFeatureBlock"]:
                             continue
-                            
                         if btype not in layout:
                             raise RuntimeError(f"Feature '{btype}' requires a dataset rebuild. Please set force_reprocess: true")
                         start, end = layout[btype]
                         indices.extend(list(range(start, end)))
-                        
-                    # If the requested features don't use all available channels, save the slice indices
+                    
                     if len(indices) < meta.get("total_channels", 0):
-                        self.slice_indices = sorted(list(set(indices))) # Ensure sorted and unique
-                        print(f"[RuntimeDataAdapter] Active features sliced to {len(self.slice_indices)} channels from cached {meta.get('total_channels', 0)}")
+                        self.slice_indices = sorted(list(set(indices)))
+                        print(f"[RuntimeDataAdapter] Active features sliced to {len(self.slice_indices)} channels.")
             except RuntimeError as re:
                 raise re
             except Exception as e:

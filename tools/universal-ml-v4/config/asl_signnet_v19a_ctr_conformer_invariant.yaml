@@ -1,0 +1,199 @@
+name: "asl_signnet_v19a_ctr"
+run_dir: "experiments/asl_signnet_v19a_ctr"
+
+system:
+  root: "."
+  num_workers: 4
+  priority: "high"
+  vram_fraction: 0.8  
+
+data:
+  train_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_7ch/asl_citizen_train.arrow"
+  val_path: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_7ch/asl_citizen_val.arrow"
+  input_shape: [null, 64, 86, 7]  # 7 raw channels (x,y,z,vx,vy,vz,conf)
+  task_mode: "classification"
+  tokenizer_name: "HuggingFaceTB/SmolLM2-135M" 
+  normalize: "center_only"  
+  force_reprocess: false  
+  csv_splits_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/ASLCitizen/ASL_Citizen/splits"
+  raw_keypoints_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/keypoints/asl_citizen/all"
+  arrow_output_dir: "G:/PythonProjects/_for_classes/Sign2TextAI/data/training_ready/asl_citizen_7ch"
+  combine_splits_for_train: ["train", "test"]
+  use_synonym_map: false
+  
+  augmentations:
+    - type: "GeometricAugmentation"
+      rotation_range: 15.0
+      scale_range: [0.8, 1.2]
+    - type: "SignalAugmentation"
+      noise_std: 0.01
+      mask_prob: 0.05
+    - type: "TemporalScalingAugmentation"
+      scale_range: [0.8, 1.2]
+    - type: "AdvancedMaskingAugmentation"
+      temporal_mask_prob: 0.2
+      temporal_max_ratio: 0.2
+      temporal_num_chunks: 2
+      spatial_mask_prob: 0.2
+  
+training:
+  optimizer: "adamw"         # Dynamic parsing active
+  lr: 0.001                  # Higher peak LR due to warmup
+  weight_decay: 0.1          # Aggressive decoupled weight decay
+  epochs: 400
+  batch_size: 256            
+  drop_last: true 
+  sampler: "bucket"
+  max_vram_tokens: 20000 
+  use_amp: true
+  pin_memory: true
+  prefetch_factor: 3
+  persistent_workers: true
+  loss:
+    type: "LabelSmoothing"
+    smoothing: 0.1
+  metrics:
+    - type: "Accuracy"
+    - type: "TopKAccuracy"
+      k: 5
+  scheduler:
+    type: "linear_decay"
+    warmup_epochs: 15
+    decay_epochs: 105         # Base decay curve calibrated at exactly 100 epochs total (15 + 85)
+    min_lr: 0.00001
+
+model:
+  feature_engineering:
+    - type: "PoseInvarianceBlock"         # 1. Apply Geometric Invariance (Scaling/Centering)
+      l_shoulder_idx: 0
+      r_shoulder_idx: 1
+      scale_target: 0.45
+      robust_scaling: false
+      
+    - type: "KinematicsBlock"             # 2. Re-calculate velocities/accel in invariant space (+6 = 13)
+      force_recompute: true               
+      
+    - type: "BoneFeatureBlock"            # 3. Graph-based bone vectors (+3 = 16)
+      graph_layout: "mediapipe86"
+      graph_strategy: "spatial"
+
+  layers:
+    - type: "FeatureNormalizationBlock"
+      in_dim: "auto"
+
+    - type: "ParallelStreamsBlock"
+      in_dim: "auto"
+      streams:
+        - name: "macro_body"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [0,1,2,3,4,5,6,7, 8,9,10, 44, 65]
+            - type: "LinearBlock"
+              in_dim: "auto"
+              out_dim: 128
+              dropout: 0.3
+            - type: "CTRGCNBlock"               # Replaced GraphMixer
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 13
+            - type: "SpatialAttentionPool"
+              in_dim: 128             
+              
+        - name: "micro_left_hand"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64]
+            - type: "LinearBlock"
+              in_dim: "auto"
+              out_dim: 128
+              dropout: 0.3
+            - type: "CTRGCNBlock"               # Replaced GraphMixer
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 21
+            - type: "SpatialAttentionPool"
+              in_dim: 128
+              
+        - name: "micro_right_hand"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85]
+            - type: "LinearBlock"
+              in_dim: "auto"
+              out_dim: 128
+              dropout: 0.3
+            - type: "CTRGCNBlock"               # Replaced GraphMixer
+              in_dim: 128
+              out_dim: 128
+              num_nodes: 21
+            - type: "SpatialAttentionPool"
+              in_dim: 128
+              
+        - name: "micro_face"
+          layers:
+            - type: "SelectNodesBlock"
+              indices: [11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43]
+            - type: "LinearBlock"
+              in_dim: "auto"
+              out_dim: 64
+              dropout: 0.3
+            - type: "CTRGCNBlock"               # Replaced GraphMixer
+              in_dim: 64
+              out_dim: 64
+              num_nodes: 33
+            - type: "SpatialAttentionPool"
+              in_dim: 64
+              
+    - type: "ConcatBlock"
+      dim: -1
+      
+    - type: "LinearBlock"
+      in_dim: 448
+      out_dim: 256
+      dropout: 0.3
+      
+    - type: "PositionalEncoding"
+      in_dim: 256
+
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 15     
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 11
+
+    - type: "TemporalPoolBlock"
+      stride: 2
+      pool_type: "max"
+
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 7      
+    - type: "ConformerBlock"
+      in_dim: 256
+      num_heads: 4
+      dropout: 0.3
+      cnn_kernel_size: 5
+
+    - type: "TemporalAttentionPool"
+      in_dim: 256             
+      
+    - type: "LinearBlock"
+      in_dim: 256
+      out_dim: 2731 
+      use_bn: false 
+      activation: null 
+
+logging:
+  use_tensorboard: true
+
+checkpointing:
+  monitor_metric: "val_Accuracy"
+  monitor_mode: "max"
+  save_top_k: 3

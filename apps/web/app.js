@@ -18,12 +18,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const sizeSlider = document.getElementById('captionSize');
   const sizeLabel = document.getElementById('captionSizeLabel');
+  const aslWindowMsInput = document.getElementById('aslWindowMs');
+  const aslWindowMsLabel = document.getElementById('aslWindowMsLabel');
+  const aslStepMsInput = document.getElementById('aslStepMs');
+  const aslStepMsLabel = document.getElementById('aslStepMsLabel');
+  const aslMinConfInput = document.getElementById('aslMinConfidence');
+  const aslMinConfLabel = document.getElementById('aslMinConfidenceLabel');
 
   const modal = document.getElementById('consent-modal');
   const acceptBtn = document.getElementById('consent-accept');
   const declineBtn = document.getElementById('consent-decline');
 
   const uiStatusText = document.getElementById('ui-status-text');
+  const aslDebugBadge = document.getElementById('asl-debug-badge');
 
   const historyListEl = document.getElementById('history-list');
   const historyEmptyEl = document.getElementById('history-empty');
@@ -90,8 +97,29 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionStartedAt: null,
     voiceFromLang: 'en',
     voiceToLang: 'en',
+<<<<<<< HEAD
     peerConnection: null,
     sseSource: null,
+=======
+    aslTimer: null,
+    aslBusy: false,
+    aslLastPrediction: '',
+    aslLastAt: 0,
+    aslFrameSampler: null,
+    aslFrameBuffer: [],
+    aslPendingStep: false,
+    aslStats: {
+      sent: 0,
+      completed: 0,
+      droppedBusy: 0,
+      avgLatencyMs: 0,
+      lastFramesPerWindow: 0,
+      apiErrors: 0,
+    },
+    aslSkippedTicks: 0,
+    aslBackoffUntil: 0,
+    aslLastError: '',
+>>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
   };
 
   let dirty = false;
@@ -190,6 +218,9 @@ document.addEventListener('DOMContentLoaded', () => {
     LANG_FROM: 'voiceFromLang',
     LANG_TO: 'voiceToLang',
     CAPTION_SIZE: 'captionSize',
+    ASL_WINDOW_MS: 'aslWindowMs',
+    ASL_STEP_MS: 'aslStepMs',
+    ASL_MIN_CONF: 'aslMinConfidence',
   };
 
   function userScope() {
@@ -208,7 +239,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const old = localStorage.getItem(oldKey);
       if (old == null) return;
       localStorage.setItem(newKey, old);
-    } catch {}
+    } catch { }
   }
 
   function onAuthScopeMaybeChanged() {
@@ -219,10 +250,14 @@ document.addEventListener('DOMContentLoaded', () => {
       migrateIfMissing(KEY_BASE.LANG_FROM, scopedKey(KEY_BASE.LANG_FROM));
       migrateIfMissing(KEY_BASE.LANG_TO, scopedKey(KEY_BASE.LANG_TO));
       migrateIfMissing(KEY_BASE.CAPTION_SIZE, scopedKey(KEY_BASE.CAPTION_SIZE));
+      migrateIfMissing(KEY_BASE.ASL_WINDOW_MS, scopedKey(KEY_BASE.ASL_WINDOW_MS));
+      migrateIfMissing(KEY_BASE.ASL_STEP_MS, scopedKey(KEY_BASE.ASL_STEP_MS));
+      migrateIfMissing(KEY_BASE.ASL_MIN_CONF, scopedKey(KEY_BASE.ASL_MIN_CONF));
     }
 
     loadSavedVoiceLangs();
     applyCaptionSizeFromStorage();
+    loadAslTuningFromStorage();
     setTtsEnabled(loadTtsEnabled(), false);
     updateTtsButtonUI();
 
@@ -437,7 +472,7 @@ document.addEventListener('DOMContentLoaded', () => {
       osc.connect(gain).connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.15);
-      setTimeout(() => { try { ctx.close?.(); } catch {} }, 300);
+      setTimeout(() => { try { ctx.close?.(); } catch { } }, 300);
     } catch { }
   }
 
@@ -558,6 +593,53 @@ document.addEventListener('DOMContentLoaded', () => {
     if (sizeSlider) sizeSlider.value = savedSize;
     if (sizeLabel) sizeLabel.textContent = `${savedSize}pt`;
     captions.setTextSize(savedSize);
+  }
+
+  function getAslWindowMs() {
+    const raw = parseInt((aslWindowMsInput?.value || '').trim(), 10);
+    return Number.isFinite(raw) ? Math.min(3000, Math.max(500, raw)) : 1000;
+  }
+
+  function getAslStepMs() {
+    const raw = parseInt((aslStepMsInput?.value || '').trim(), 10);
+    return Number.isFinite(raw) ? Math.min(2000, Math.max(200, raw)) : 500;
+  }
+
+  function getAslMinConfidence() {
+    const raw = parseFloat((aslMinConfInput?.value || '').trim());
+    return Number.isFinite(raw) ? Math.min(0.99, Math.max(0.0, raw)) : 0.4;
+  }
+
+  function updateAslTuningLabels() {
+    if (aslWindowMsLabel) aslWindowMsLabel.textContent = `${getAslWindowMs()} ms`;
+    if (aslStepMsLabel) aslStepMsLabel.textContent = `${getAslStepMs()} ms`;
+    if (aslMinConfLabel) aslMinConfLabel.textContent = getAslMinConfidence().toFixed(2);
+  }
+
+  function loadAslTuningFromStorage() {
+    try {
+      if (aslWindowMsInput) {
+        const saved = parseInt(localStorage.getItem(scopedKey(KEY_BASE.ASL_WINDOW_MS)) || '1000', 10);
+        aslWindowMsInput.value = String(Number.isFinite(saved) ? Math.min(3000, Math.max(500, saved)) : 1000);
+      }
+      if (aslStepMsInput) {
+        const saved = parseInt(localStorage.getItem(scopedKey(KEY_BASE.ASL_STEP_MS)) || '500', 10);
+        aslStepMsInput.value = String(Number.isFinite(saved) ? Math.min(2000, Math.max(200, saved)) : 500);
+      }
+      if (aslMinConfInput) {
+        const saved = parseFloat(localStorage.getItem(scopedKey(KEY_BASE.ASL_MIN_CONF)) || '0.40');
+        aslMinConfInput.value = String(Number.isFinite(saved) ? Math.min(0.99, Math.max(0.0, saved)) : 0.4);
+      }
+    } catch { }
+    updateAslTuningLabels();
+  }
+
+  function persistAslTuning() {
+    try {
+      localStorage.setItem(scopedKey(KEY_BASE.ASL_WINDOW_MS), String(getAslWindowMs()));
+      localStorage.setItem(scopedKey(KEY_BASE.ASL_STEP_MS), String(getAslStepMs()));
+      localStorage.setItem(scopedKey(KEY_BASE.ASL_MIN_CONF), String(getAslMinConfidence()));
+    } catch { }
   }
 
   // ---- TTS ----
@@ -818,6 +900,23 @@ document.addEventListener('DOMContentLoaded', () => {
       uiStatusText.textContent = uiText;
     }
 
+    if (aslDebugBadge) {
+      const isAslActive = appState.mode === 'asl' && appState.running;
+      aslDebugBadge.classList.toggle('hidden', !isAslActive);
+      if (isAslActive) {
+        const s = appState.aslStats || {};
+        const sent = Number(s.sent || 0);
+        const completed = Number(s.completed || 0);
+        const dropped = Number(s.droppedBusy || 0);
+        const errors = Number(s.apiErrors || 0);
+        const avg = Math.round(Number(s.avgLatencyMs || 0));
+        const frames = Number(s.lastFramesPerWindow || 0);
+        const inflight = appState.aslBusy ? 'yes' : 'no';
+        aslDebugBadge.textContent =
+          `ASL debug • sent:${sent} done:${completed} dropped:${dropped} err:${errors} avg:${avg}ms frames:${frames} inflight:${inflight}`;
+      }
+    }
+
     updateControls();
   }
 
@@ -861,6 +960,7 @@ document.addEventListener('DOMContentLoaded', () => {
     abortInFlight();
   }
 
+<<<<<<< HEAD
   async function startAslPipeline() {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
     appState.camStream = stream;
@@ -942,6 +1042,175 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
     appState.camStream = null;
+=======
+  async function startAslPipeline(keepCamera = false) {
+    if (!keepCamera || !appState.camStream) {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      appState.camStream = stream;
+      if (videoEl) videoEl.srcObject = stream;
+      if (videoEl) await videoEl.play().catch(() => { });
+    }
+    appState.abort = new AbortController();
+    appState.aslLastPrediction = '';
+    appState.aslLastAt = 0;
+    appState.aslPendingStep = false;
+    appState.aslFrameBuffer = [];
+    appState.aslStats = { sent: 0, completed: 0, droppedBusy: 0, avgLatencyMs: 0, lastFramesPerWindow: 0, apiErrors: 0 };
+    appState.aslSkippedTicks = 0;
+    appState.aslBackoffUntil = 0;
+    appState.aslLastError = '';
+
+    const captureFrameDataUrl = () => {
+      if (!videoEl || videoEl.readyState < 2) return '';
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(160, Math.floor(videoEl.videoWidth || 320));
+      canvas.height = Math.max(120, Math.floor(videoEl.videoHeight || 240));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.65);
+    };
+
+    const sampleFrame = () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      const ts = Date.now();
+      const frame = captureFrameDataUrl();
+      if (!frame) return;
+      appState.aslFrameBuffer.push({ ts, frame });
+      const keepMs = Math.max(4000, getAslWindowMs() * 3);
+      appState.aslFrameBuffer = appState.aslFrameBuffer.filter(x => (ts - x.ts) <= keepMs);
+    };
+
+    const processStep = async () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      const now = Date.now();
+      if (now < appState.aslBackoffUntil) return;
+      const windowMs = getAslWindowMs();
+      const minConf = getAslMinConfidence();
+      let frames = appState.aslFrameBuffer
+        .filter(x => (now - x.ts) <= windowMs)
+        .map(x => x.frame);
+
+      // Cap payload size to keep request latency bounded on CPU.
+      const MAX_FRAMES_PER_WINDOW = 24;
+      if (frames.length > MAX_FRAMES_PER_WINDOW) {
+        const stride = Math.ceil(frames.length / MAX_FRAMES_PER_WINDOW);
+        frames = frames.filter((_, i) => i % stride === 0).slice(-MAX_FRAMES_PER_WINDOW);
+      }
+
+      if (!frames.length) return;
+
+      appState.aslBusy = true;
+      const started = performance.now();
+      appState.aslStats.sent += 1;
+      appState.aslStats.lastFramesPerWindow = frames.length;
+      try {
+        const res = await fetch(`${BACKEND_HTTP_BASE}/api/asl/predict_frames`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          signal: appState.abort?.signal,
+          body: JSON.stringify({ frames, top_k: 3 }),
+        });
+        if (!res.ok) {
+          let detail = `ASL API ${res.status}`;
+          try {
+            const errData = await res.json();
+            if (errData?.detail) detail = String(errData.detail);
+          } catch { }
+          appState.aslStats.apiErrors += 1;
+          appState.aslLastError = detail;
+          if (res.status === 503) {
+            // Prevent hammering while model is unavailable/loading.
+            appState.aslBackoffUntil = Date.now() + 2000;
+          }
+          if (uiStatusText) uiStatusText.textContent = `ASL error: ${detail}`;
+          return;
+        }
+        const data = await res.json();
+        const text = String(data?.prediction || '').trim();
+        const confidence = Number(data?.confidence || 0);
+        console.log(`[ASL API] Predicted: "${text}" with ${(confidence * 100).toFixed(1)}% confidence. Output: `, data.topK);
+        if (!text || confidence < minConf) return;
+
+        const minGap = Math.max(450, Math.floor(windowMs * 0.9));
+        if (text === appState.aslLastPrediction && (now - appState.aslLastAt) < minGap) return;
+        appState.aslLastPrediction = text;
+        appState.aslLastAt = now;
+        await handleFinalTranscript(text);
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        // keep ASL mode resilient even when backend is warming up
+        appState.aslStats.apiErrors += 1;
+        appState.aslLastError = 'ASL request failed';
+        appState.aslBackoffUntil = Date.now() + 1200;
+      } finally {
+        const dt = performance.now() - started;
+        appState.aslStats.completed += 1;
+        appState.aslStats.avgLatencyMs =
+          (appState.aslStats.avgLatencyMs * 0.8) + (dt * 0.2);
+        appState.aslBusy = false;
+        if (appState.aslSkippedTicks > 0) {
+          appState.aslStats.droppedBusy += appState.aslSkippedTicks;
+          appState.aslSkippedTicks = 0;
+        }
+        setStatusForState();
+        if (appState.aslPendingStep) {
+          appState.aslPendingStep = false;
+          processStep().catch(() => { });
+        }
+      }
+    };
+
+    let activeApiRequests = 0;
+
+    const tick = async () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      if (activeApiRequests >= 10) {
+        if (uiStatusText) uiStatusText.textContent = "ASL Error: Model overloaded. Restarting stream...";
+        stopAslPipeline(true);
+        setTimeout(() => startAslPipeline(true).catch(() => { }), 1000);
+        return;
+      }
+      activeApiRequests++;
+      try {
+        await processStep();
+      } finally {
+        activeApiRequests--;
+      }
+    };
+
+    const scheduleTick = () => {
+      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
+      const stepMs = Math.max(200, getAslStepMs());
+      appState.aslTimer = window.setTimeout(() => {
+        scheduleTick(); // immediately queue the next tick exactly on time
+        tick().catch(() => { }); // fire the API request asynchronously
+      }, stepMs);
+    };
+
+    const sampleMs = Math.max(40, Math.floor(getAslWindowMs() / 20)); // Ensure ~20 frames per window independently of step hop
+    appState.aslFrameSampler = window.setInterval(sampleFrame, sampleMs);
+    sampleFrame();
+    tick().catch(() => { });
+    scheduleTick();
+  }
+
+  function stopAslPipeline(keepCamera = false) {
+    if (appState.aslTimer) {
+      clearTimeout(appState.aslTimer);
+      appState.aslTimer = null;
+    }
+    if (appState.aslFrameSampler) {
+      clearInterval(appState.aslFrameSampler);
+      appState.aslFrameSampler = null;
+    }
+    appState.aslFrameBuffer = [];
+    if (!keepCamera) {
+      try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
+      appState.camStream = null;
+    }
+>>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
   }
 
   async function switchMode(next) {
@@ -1076,14 +1345,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const text = captions.getText();
     if (text.trim()) addHistoryEntry(text);
 
-    if (dirty && text.trim()) {
-      const saveIt = confirm('Save transcript before discarding? Click OK to save, Cancel to discard.');
-      if (saveIt) saveTranscript();
-      else {
-        captions.clearAll();
-        dirty = false;
-      }
-    }
     await stopPipeline();
   }
 
@@ -1172,6 +1433,32 @@ document.addEventListener('DOMContentLoaded', () => {
       localStorage.setItem(scopedKey(KEY_BASE.CAPTION_SIZE), String(size));
       setStatusForState();
     });
+  }
+
+  const handleAslTuningInput = () => {
+    updateAslTuningLabels();
+  };
+
+  const handleAslTuningChange = () => {
+    updateAslTuningLabels();
+    persistAslTuning();
+    if (appState.running && appState.mode === 'asl') {
+      stopAslPipeline(true);
+      startAslPipeline(true).catch(() => { });
+    }
+  };
+
+  if (aslWindowMsInput) {
+    aslWindowMsInput.addEventListener('input', handleAslTuningInput);
+    aslWindowMsInput.addEventListener('change', handleAslTuningChange);
+  }
+  if (aslStepMsInput) {
+    aslStepMsInput.addEventListener('input', handleAslTuningInput);
+    aslStepMsInput.addEventListener('change', handleAslTuningChange);
+  }
+  if (aslMinConfInput) {
+    aslMinConfInput.addEventListener('input', handleAslTuningInput);
+    aslMinConfInput.addEventListener('change', handleAslTuningChange);
   }
 
   // ---- Language prefs (scoped) ----

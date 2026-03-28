@@ -21,7 +21,11 @@ import { RTCView, MediaStream } from 'react-native-webrtc';
 import { initWebRTC, cleanupWebRTC, BACKEND_URL } from './services/webrtc';
 import EventSource from 'react-native-sse';
 
+<<<<<<< HEAD
 const { width } = Dimensions.get('window');
+=======
+const ASL_BACKEND = (process.env.EXPO_PUBLIC_ASL_BACKEND_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+>>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
 
 type RecordingStatus = 'idle' | 'recording' | 'paused';
 
@@ -89,9 +93,18 @@ export default function CameraScreen() {
 
   const [status, setStatus] = useState<RecordingStatus>('idle');
   const [translation, setTranslation] = useState<string>("");
+<<<<<<< HEAD
   const [pendingAsl, setPendingAsl] = useState<string>("");
   const [isTranslatingAsl, setIsTranslatingAsl] = useState<boolean>(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+=======
+  const intervalRef = useRef<any>(null);
+  const aslRequestInFlight = useRef(false);
+  const isFlippingCamera = useRef(false);
+  const [cameraKey, setCameraKey] = useState(0);
+  const cameraRef = useRef<any>(null);
+  const mountErrorAttempts = useRef(0);
+>>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
 
   const [mode, setMode] = useState<'asl' | 'stt'>('asl');
   const [prevASL, setPrevASL] = useState<string>('');
@@ -129,6 +142,7 @@ export default function CameraScreen() {
 
   // WebRTC & SSE Initialization
   useEffect(() => {
+<<<<<<< HEAD
     let es: EventSource | null = null;
     let mounted = true;
 
@@ -168,6 +182,65 @@ export default function CameraScreen() {
          } catch(e) {}
       });
     };
+=======
+    ExpoSpeechRecognitionModule.getPermissionsAsync()
+      .then(res => setSpeechPermission(res))
+      .catch(err => console.warn('Speech permission check failed', err));
+  }, []);
+
+  const predictAslFrame = async () => {
+    if (aslRequestInFlight.current) return;
+    if (isFlippingCamera.current) return;
+    if (mode !== 'asl' || status !== 'recording') return;
+    if (!cameraRef.current?.takePictureAsync) return;
+
+    aslRequestInFlight.current = true;
+    try {
+      const pic = await cameraRef.current.takePictureAsync({
+        quality: 0.45,
+        base64: false,
+        skipProcessing: true,
+      });
+      if (!pic?.uri) return;
+
+      const form = new FormData();
+      form.append('file', {
+        uri: pic.uri,
+        name: `asl_${Date.now()}.jpg`,
+        type: 'image/jpeg',
+      } as any);
+      form.append('top_k', '3' as any);
+
+      const res = await fetch(`${ASL_BACKEND}/api/asl/predict`, {
+        method: 'POST',
+        body: form,
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const text = String(data?.prediction || '').trim();
+      if (!text) return;
+      setTranslation(prev => prev ? `${prev} ${text}` : text);
+    } catch (err) {
+      console.warn('ASL predict failed', err);
+    } finally {
+      aslRequestInFlight.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (intervalRef.current) clearInterval(intervalRef.current);
+    if (!(mode === 'asl' && status === 'recording')) return;
+
+    intervalRef.current = setInterval(() => {
+      predictAslFrame().catch(() => { });
+    }, 1800);
+
+    predictAslFrame().catch(() => { });
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
+  }, [mode, status, cameraKey]);
+>>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
 
     setup();
 
@@ -243,7 +316,28 @@ export default function CameraScreen() {
 
   // Flip the dang camera
   const flipCamera = () => {
+<<<<<<< HEAD
     setFacing(f => (f === 'front' ? 'back' : 'front'));
+=======
+    if (isFlippingCamera.current) return;
+    isFlippingCamera.current = true;
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    // Stop in-flight ASL capture attempts while CameraView remounts.
+    aslRequestInFlight.current = false;
+    cameraRef.current = null;
+
+    setFacing(f => {
+      const next = f === 'front' ? 'back' : 'front';
+      setCameraKey(k => k + 1);
+      return next;
+    });
+    setTimeout(() => {
+      isFlippingCamera.current = false;
+    }, 450);
+>>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
   };
 
   // Save translation text

@@ -30,7 +30,12 @@ class ModelBuilder:
             'freeze': ['layer_name_pattern']
         }
         """
-        layers_config = config.get("layers", [])
+        # 1. Chain Feature Engineering (GPU) and Main Layers
+        feature_configs = config.get("feature_engineering", [])
+        architecture_configs = config.get("layers", [])
+        
+        # Combine into a unified sequence for building
+        full_config_sequence = feature_configs + architecture_configs
         model_layers = []
         
         # We use a dummy tensor to track shapes (replace None/null dims with 1)
@@ -38,13 +43,18 @@ class ModelBuilder:
         dummy_input = torch.zeros(concrete_shape)
         current_input = dummy_input
         
-        for i, layer_conf in enumerate(layers_config):
+        for i, layer_conf in enumerate(full_config_sequence):
             resolved_conf = copy.deepcopy(layer_conf)
             layer_type = resolved_conf.pop("type")
             
             # Resolve 'auto' dimensions
             if resolved_conf.get("in_dim") == "auto":
                 resolved_conf["in_dim"] = current_input.shape[-1]
+            
+            # Inject the current tracked shape for blocks that build sub-models
+            # (e.g., ParallelStreamsBlock needs to know the true input shape)
+            if torch.is_tensor(current_input):
+                resolved_conf["_input_shape"] = tuple(current_input.shape)
             
             # Instantiate layer
             layer_class = get_from_registry("layers", layer_type)

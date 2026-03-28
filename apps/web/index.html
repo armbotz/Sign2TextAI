@@ -5,6 +5,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ASL Caption Web App</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🤟</text></svg>">
 
   <!-- IMPORTANT: keep frontend + backend host consistent (use 127.0.0.1 everywhere) -->
   <meta name="backend-base" content="http://127.0.0.1:8000" />
@@ -239,6 +240,12 @@
                   </p>
                 </div>
 
+                <!-- ASL debug badge -->
+                <div id="asl-debug-badge"
+                  class="hidden mx-2 mt-1 rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-xs text-slate-300">
+                  ASL debug
+                </div>
+
                 <!-- Auth required banner -->
                 <div id="auth-required-banner"
                   class="hidden mx-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3">
@@ -323,6 +330,28 @@
                   <span id="captionSizeLabel" class="text-slate-300 text-sm">
                     16pt
                   </span>
+                </div>
+
+                <!-- ASL tuning knobs (testing only) -->
+                <div id="asl-tuning-panel" class="mx-2 mt-2 rounded-xl border border-white/10 bg-white/5 p-3">
+                  <p class="text-slate-200 text-sm font-semibold">ASL Tuning (test)</p>
+                  <div class="mt-2 grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label for="aslWindowMs" class="text-slate-300 text-xs block">Window length (ms)</label>
+                      <input id="aslWindowMs" type="range" min="500" max="3000" step="100" value="1000" class="w-full accent-primary" />
+                      <p id="aslWindowMsLabel" class="text-slate-400 text-xs mt-1">1000 ms</p>
+                    </div>
+                    <div>
+                      <label for="aslStepMs" class="text-slate-300 text-xs block">Step window (ms)</label>
+                      <input id="aslStepMs" type="range" min="200" max="2000" step="100" value="500" class="w-full accent-primary" />
+                      <p id="aslStepMsLabel" class="text-slate-400 text-xs mt-1">500 ms</p>
+                    </div>
+                    <div>
+                      <label for="aslMinConfidence" class="text-slate-300 text-xs block">Min confidence</label>
+                      <input id="aslMinConfidence" type="range" min="0.00" max="0.99" step="0.01" value="0.40" class="w-full accent-primary" />
+                      <p id="aslMinConfidenceLabel" class="text-slate-400 text-xs mt-1">0.40</p>
+                    </div>
+                  </div>
                 </div>
               </div>
 
