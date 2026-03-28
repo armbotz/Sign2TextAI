@@ -1,0 +1,187 @@
+import json
+import random
+import argparse
+from tqdm import tqdm
+
+class SyntheticSampler:
+    def __init__(self, pack_path, index_path, seed=42):
+        with open(pack_path, "r", encoding="utf-8") as f:
+            pack = json.load(f)
+            
+        with open(index_path, "r", encoding="utf-8") as f:
+            self.index = json.load(f)
+            
+        self.rng = random.Random(seed)
+        self.pack = pack
+        self.templates = pack['templates']
+        self.slot_pools = pack['slot_pools']
+        self.verb_masks = pack.get('compatibility', {}).get('verb_masks', {})
+        self.curriculum = pack.get('curriculum', {})
+        self.lexicon = pack.get('english_lexicon', {})
+        
+    def _en(self, token, role=None):
+        val = self.lexicon.get(token, token.lower())
+        if role == 'subject' and val == 'i':
+            return 'I'
+        return val
+        
+    def _choose_from_slot(self, slot_name, verb=None):
+        pool = self.slot_pools.get(slot_name, [])
+        if verb and slot_name.startswith("OBJECT_"):
+            base_pool = list(pool)
+            allowed = self.verb_masks.get(verb, {}).get("object_tokens", [])[:]
+            if not allowed:
+                 for dep in self.verb_masks.get(verb, {}).get("object_slots", []):
+                     if dep == slot_name:
+                         allowed.extend(self.slot_pools.get(dep, []))
+                 if not allowed:
+                     for dep in self.verb_masks.get(verb, {}).get("object_slots", []):
+                         allowed.extend(self.slot_pools.get(dep, []))
+            
+            if allowed:
+                allowed = set(allowed)
+                inter = [x for x in base_pool if x in allowed]
+                pool = sorted(inter if inter else list(allowed))
+        elif verb and slot_name.startswith("PLACE_"):
+            allowed = []
+            for dep in self.verb_masks.get(verb, {}).get("place_slots", []):
+                 allowed.extend(self.slot_pools.get(dep, []))
+            if allowed:
+                pool = sorted(set(allowed))
+        elif verb and slot_name == "PERSON_TARGET":
+            allowed = []
+            for dep in self.verb_masks.get(verb, {}).get('person_slots', []):
+                 allowed.extend(self.slot_pools.get(dep, []))
+            if allowed:
+                 pool = sorted(set(allowed))
+                 
+        if not pool:
+            raise ValueError(f"No pool for slot {slot_name} with verb={verb}")
+            
+        # We also need to check if the chosen semantic gloss actually exists in our Arrow Index!
+        # Because we only want to generate things we can actually stitch.
+        valid_pool = []
+        for token in pool:
+             if token in self.index["semantic_to_surface"] and \
+                len(self.index["semantic_to_surface"][token]) > 0:
+                  
+                  # Verify we have at least one sample row for at least one surface variant
+                  has_samples = False
+                  for surf in self.index["semantic_to_surface"][token]:
+                       if len(self.index["surface_to_samples"].get(surf, [])) > 0:
+                           has_samples = True
+                           break
+                  if has_samples:
+                      valid_pool.append(token)
+                      
+        if not valid_pool:
+             raise ValueError(f"No usable isolated clip samples for any token in slot {slot_name} with verb={verb}")
+             
+        return self.rng.choice(valid_pool)
+        
+    def sample_one(self, phase="phase_a"):
+        valid = [t for t in self.templates if t.get("curriculum_stage", "phase_z") <= phase]
+        if not valid:
+            raise ValueError(f"No templates found for phase {phase}")
+            
+        weights = [t.get("sampling_weight", 1.0) for t in valid]
+        t = self.rng.choices(valid, weights=weights, k=1)[0]
+        
+        mapping = {}
+        current_verb = None
+        semantic_glosses = []
+        surface_glosses = []
+        clip_recipes = []
+        
+        # Pass 1: find verb
+        for token in t["gloss_pattern"]:
+             if token in self.slot_pools and (token.startswith("ACTION") or token.startswith("MOTION")):
+                   current_verb = self._choose_from_slot(token)
+                   mapping[token] = current_verb
+             elif token in self.verb_masks:
+                   current_verb = token
+                   mapping[token] = token
+                   
+        # Pass 2: fill everything else
+        for token in t["gloss_pattern"]:
+             if token in mapping:
+                 semantic_val = mapping[token]
+             elif token in self.slot_pools:
+                 semantic_val = self._choose_from_slot(token, current_verb)
+                 mapping[token] = semantic_val
+             else:
+                 semantic_val = token
+                 mapping[token] = token
+                 
+             semantic_glosses.append(semantic_val)
+             
+             surface_opts = self.index["semantic_to_surface"].get(semantic_val, [])
+             surface_opts = [o for o in surface_opts if len(self.index["surface_to_samples"].get(o, [])) > 0]
+             
+             if not surface_opts:
+                 return None # Abort this sample, we omit words we lack samples for
+                 
+             chosen_surf = self.rng.choice(surface_opts)
+             surface_glosses.append(chosen_surf)
+             
+             clip_opts = self.index["surface_to_samples"][chosen_surf]
+             chosen_clip = self.rng.choice(clip_opts)
+             clip_recipes.append(chosen_clip)
+             
+        english = t["english_pattern"]
+        for k, v in mapping.items():
+            role = 'subject' if 'SUBJECT' in k else None
+            english = english.replace('{' + k + '}', self._en(v, role=role))
+            
+        return {
+             "template": t["name"],
+             "semantic_glosses": semantic_glosses,
+             "surface_glosses": surface_glosses,
+             "clips": clip_recipes,
+             "english": english
+        }
+
+def main():
+    parser = argparse.ArgumentParser(description="Generate synthetic gloss recipes mapped to Arrow rows.")
+    parser.add_argument("--pack-path", required=True)
+    parser.add_argument("--index-path", required=True)
+    parser.add_argument("--num-samples", type=int, default=50000)
+    parser.add_argument("--phase", type=str, default="phase_a")
+    parser.add_argument("--output", required=True)
+    
+    args = parser.parse_args()
+    
+    sampler = SyntheticSampler(args.pack_path, args.index_path)
+    
+    seen = set()
+    manifest = []
+    
+    print(f"Generating {args.num_samples} unique recipes for {args.phase}...")
+    
+    pbar = tqdm(total=args.num_samples)
+    tries = 0
+    max_tries = args.num_samples * 50
+    
+    while len(manifest) < args.num_samples and tries < max_tries:
+        item = sampler.sample_one(phase=args.phase)
+        tries += 1
+        
+        if not item: continue
+        
+        dedupe_key = (" ".join(item['surface_glosses']), item['english'])
+        
+        if dedupe_key not in seen:
+            seen.add(dedupe_key)
+            manifest.append(item)
+            pbar.update(1)
+            
+    pbar.close()
+    
+    print(f"Saving {len(manifest)} valid unique recipes to {args.output}")
+    import os
+    os.makedirs(os.path.dirname(args.output), exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
+         json.dump({"recipes": manifest}, f, indent=2)
+
+if __name__ == "__main__":
+    main()
