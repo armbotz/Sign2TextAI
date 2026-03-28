@@ -1214,3 +1214,87 @@ class LateScoreFusionBlock(nn.Module):
             return torch.max(stacked, dim=0)[0]
         else:
             raise ValueError(f"Unknown reduction type: {self.reduction}")
+
+@register("layers", "TransformerDecoderBlock")
+class TransformerDecoderBlock(nn.Module):
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        vocab_size = config["vocab_size"]
+        embed_dim = config.get("embed_dim", 128)
+        num_heads = config.get("num_heads", 4)
+        num_layers = config.get("num_layers", 2)
+        ff_dim = config.get("ff_dim", 512)
+        dropout = config.get("dropout", 0.1)
+        max_len = config.get("max_len", 100)
+        
+        self.embedding = nn.Embedding(vocab_size, embed_dim)
+        
+        # We reuse the existing PositionalEncoding inside this same file
+        self.pos_encoder = PositionalEncoding(d_model=embed_dim, max_len=max_len)
+        
+        decoder_layer = nn.TransformerDecoderLayer(
+            d_model=embed_dim, 
+            nhead=num_heads, 
+            dim_feedforward=ff_dim, 
+            dropout=dropout, 
+            batch_first=True
+        )
+        self.transformer_decoder = nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
+        
+    def generate_square_subsequent_mask(self, sz, device):
+        mask = (torch.triu(torch.ones(sz, sz, device=device)) == 1).transpose(0, 1)
+        mask = mask.float().masked_fill(mask == 0, float('-inf')).masked_fill(mask == 1, float(0.0))
+        return mask
+        
+    def forward(self, memory, tgt_tokens=None, tgt_padding_mask=None, memory_padding_mask=None):
+        """
+        memory: (B, T_enc, C) - the full unpooled temporal features from the encoder
+        tgt_tokens: (B, T_tgt) - the target English token indices, pre-shifted for teacher forcing
+        tgt_padding_mask: (B, T_tgt) - boolean tensor, True for padding positions
+        memory_padding_mask: (B, T_enc) - boolean tensor, True for padding positions
+        """
+        import math
+        
+        # Safe fallback for ModelBuilder dry run which only passes memory
+        if tgt_tokens is None:
+            tgt_tokens = torch.zeros((memory.size(0), 1), dtype=torch.long, device=memory.device)
+            
+        B, T_tgt = tgt_tokens.size()
+        
+        # Create causal mask ensuring decoder cannot peak into the future
+        tgt_causal_mask = self.generate_square_subsequent_mask(T_tgt, tgt_tokens.device)
+        
+        # Note PositionalEncoding scales by math.sqrt(d_model) internally
+        tgt_emb = self.embedding(tgt_tokens)
+        
+        # PositionalEncoding in this file expects (B, T, D)
+        tgt_emb = self.pos_encoder(tgt_emb) 
+        
+        # In case the encoder applied temporal pooling (e.g. TemporalPoolBlock), the memory sequence 
+        # length will be smaller than the padding mask. We dynamically downsample the mask to match.
+        if memory_padding_mask is not None and memory_padding_mask.size(1) != memory.size(1):
+            import torch.nn.functional as F
+            mask_float = memory_padding_mask.unsqueeze(1).float()
+            mask_down = F.interpolate(mask_float, size=memory.size(1), mode='nearest')
+            memory_padding_mask = mask_down.squeeze(1).bool()
+        
+        out = self.transformer_decoder(
+             tgt=tgt_emb, 
+             memory=memory, 
+             tgt_mask=tgt_causal_mask,
+             tgt_key_padding_mask=tgt_padding_mask,
+             memory_key_padding_mask=memory_padding_mask
+        )
+        return out
+
+@register("layers", "OutputLinearBlock")
+class OutputLinearBlock(nn.Module):
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_features = config["in_features"]
+        vocab_size = config["vocab_size"]
+        self.linear = nn.Linear(in_features, vocab_size)
+    
+    def forward(self, x):
+        return self.linear(x)
+

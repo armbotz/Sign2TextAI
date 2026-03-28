@@ -145,6 +145,52 @@ class WordErrorRate(AbstractMetric):
                 )
         return d[len(ref)][len(hyp)]
 
+@register("metrics", "SeqAccuracy")
+class SeqAccuracy(AbstractMetric):
+    """
+    Computes Token-level accuracy for Sequence-to-Sequence outputs.
+    Compares two 2D tensors of shape (Batch, Token_Len) handling varying lengths and padding.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        self.pad_index = config.get("pad_index", 0)
+        self.correct = 0
+        self.total = 0
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        # preds: (B, T_pred)
+        # targets: (B, T_targ)
+        
+        # Determine the maximum sequence length dynamically
+        max_len = max(preds.size(1), targets.size(1))
+        
+        # Pad shorter sequences to match the max length to allow element-wise comparison
+        if preds.size(1) < max_len:
+            pad_tensor = torch.full((preds.size(0), max_len - preds.size(1)), self.pad_index, dtype=preds.dtype, device=preds.device)
+            preds = torch.cat([preds, pad_tensor], dim=1)
+            
+        if targets.size(1) < max_len:
+            pad_tensor = torch.full((targets.size(0), max_len - targets.size(1)), self.pad_index, dtype=targets.dtype, device=targets.device)
+            targets = torch.cat([targets, pad_tensor], dim=1)
+            
+        # Create a boolean mask to ignore padding in the targets
+        valid_mask = targets != self.pad_index
+        
+        # Count matches where targets are valid
+        correct_matches = ((preds == targets) & valid_mask).sum().item()
+        total_valid = valid_mask.sum().item()
+        
+        self.correct += correct_matches
+        self.total += total_valid
+
+    def compute(self) -> float:
+        if self.total == 0:
+            return 0.0
+        return self.correct / self.total
+
+    def reset(self):
+        self.correct = 0
+        self.total = 0
+
 class MetricManager:
     """
     Orchestrates multiple metrics.

@@ -141,35 +141,26 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         
         # Only tokenize in seq2seq mode
         if self.task_mode == "seq2seq":
-            if not hasattr(self, 'union_vocab'):
+            if not hasattr(self, 'hf_tokenizer'):
+                from transformers import AutoTokenizer
+                # Future compatibility: allow config, default to user's choice
+                tokenizer_name = self.config.get("tokenizer_name", "HuggingFaceTB/SmolLM2-135M")
                 try:
-                    import json
-                    from pathlib import Path
-                    
-                    config_vocab = self.config.get("vocab_path", "data/training_ready/union_gloss_vocab.json")
-                    vocab_path = Path(config_vocab)
-                    
-                    if vocab_path.exists():
-                        with open(vocab_path, "r", encoding="utf-8") as f:
-                            self.union_vocab = json.load(f)
-                    else:
-                        # Silenced: The pipeline uses native sequence mapping intercepted by collate_fn
-                        self.union_vocab = {}
+                    self.hf_tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
+                    # For teacher forcing and batching:
+                    if self.hf_tokenizer.pad_token_id is None:
+                        self.hf_tokenizer.pad_token = self.hf_tokenizer.eos_token
+                        self.hf_tokenizer.pad_token_id = self.hf_tokenizer.eos_token_id
                 except Exception as e:
-                    print(f"Failed loading seq2seq vocab: {e}")
-                    self.union_vocab = {}
-
-            # Map the ASL sequence ("APPLE BOOK OUTSIDE") to Token IDs
-            words = text.split()
-            token_ids = []
-            for w in words:
-                clean = w.strip().upper()
-                if clean in self.union_vocab:
-                    token_ids.append(self.union_vocab[clean])
-                elif "<unk>" in self.union_vocab:
-                    token_ids.append(self.union_vocab["<unk>"])
+                    print(f"Failed loading HF tokenizer {tokenizer_name}: {e}")
+                    raise e
                     
-            tokens_tensor = torch.tensor(token_ids, dtype=torch.long)
+            if not text:
+                text = row.get("sentence", "") # Fallback to gloss sequence if English is missing
+                
+            # Tokenize target text. add_special_tokens=True adds <BOS> / <EOS> if model uses them
+            encoded = self.hf_tokenizer(text, add_special_tokens=True)
+            tokens_tensor = torch.tensor(encoded["input_ids"], dtype=torch.long)
         else:
             tokens_tensor = torch.tensor([], dtype=torch.long)
 

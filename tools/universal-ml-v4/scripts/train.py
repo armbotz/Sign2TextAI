@@ -368,12 +368,16 @@ def main():
 
     # 6. Instantiate Data Pipeline (Blocker 3)
     # Using Registry to build the loader
+    is_eval_only = getattr(args, "eval_only", False)
     try:
-        # Build Train Source
-        train_source = get_from_registry("blocks", "ArrowSourceBlock")({
-            "arrow_path": config.data.train_path,
-            "split": "train"
-        })
+        train_loader_block = None
+        train_adapter = None
+        if not is_eval_only:
+            # Build Train Source
+            train_source = get_from_registry("blocks", "ArrowSourceBlock")({
+                "arrow_path": config.data.train_path,
+                "split": "train" if not config.data.train_path else None
+            })
         
         # Detect task mode: classification (word-level) or seq2seq (sentence-level)
         task_mode = getattr(config.data, "task_mode", "classification")
@@ -447,15 +451,17 @@ def main():
             "drop_last": getattr(train_conf, "drop_last", False),
             "feature_engineering": [], # MOVED TO GPU
         }
-        train_loader_block = loader_block_cls(
-            train_source, train_adapter,
-            {**loader_config, "shuffle": True, "augmentations": []} # MOVED TO GPU
-        )
+        
+        if not is_eval_only:
+            train_loader_block = loader_block_cls(
+                train_source, train_adapter,
+                {**loader_config, "shuffle": True, "augmentations": []} # MOVED TO GPU
+            )
         
         # Build Val Loader (use same sampler type to prevent OOM on large lengths)
         val_source = get_from_registry("blocks", "ArrowSourceBlock")({
             "arrow_path": config.data.val_path,
-            "split": "val"
+            "split": "val" if not config.data.val_path else None
         })
         val_loader_block = loader_block_cls(
             val_source, val_adapter,
@@ -489,9 +495,9 @@ def main():
         if resume_path:
             runner.load_checkpoint(resume_path)
             
-        if getattr(args, "eval_only", False):
+        if is_eval_only:
             logger.info("Initializing eval-only pass (skipping training)...")
-            runner.train_loader = train_loader_block.loader
+            runner.train_loader = train_loader_block.loader if train_loader_block else None
             runner.val_loader = val_loader_block.loader
             metrics = runner.validate()
             logger.info(f"Evaluation Results: {metrics}")

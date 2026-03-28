@@ -433,6 +433,10 @@ class DeepLearningRunner:
                     logger.info(f"[Diagnostic] Pred: {pred_words}")
                     preds_logged += 1
                 
+        if len(self.val_loader) == 0:
+            logger.warning("Validation loader is empty. Skipping metrics calculation.")
+            return {}
+            
         avg_loss = total_loss / len(self.val_loader)
         metrics = self.metric_manager.compute()
         return {"val_loss": avg_loss, **{f"val_{k}": v for k, v in metrics.items()}}
@@ -455,33 +459,57 @@ class DeepLearningRunner:
         device_type = self.device.type
         amp_enabled = self.use_amp and device_type == 'cuda'
         
+        task_mode = self.config.get("data", {}).get("task_mode", "classification")
+        
         with torch.amp.autocast(device_type=device_type, enabled=amp_enabled):
-            preds = self.model(kp)
-            
-            if isinstance(self.loss_fn, nn.CTCLoss):
-                import torch.nn.functional as F
-                log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
-                
-                # The model performs temporal pooling (e.g. 2x or 4x reduction)
-                # Compute the effective reduced sequence lengths for CTCLoss
-                seq_len = log_probs.shape[0]  # T_out
-                max_in_time = batch["keypoints"].shape[1]  # T_in
-                
-                # Map raw input_lengths to pooled dimensions
-                input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
-                ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
-                reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
-                
-                target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+            if task_mode == "seq2seq":
                 seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                # True means active, False means padding. PyTorch expects True for ignored padding
+                memory_padding_mask = ~(batch["kp_mask"].to(self.device, non_blocking=True))
+                # Target mask needs to be shifted just like the targets!
+                tgt_padding_mask = ~(batch["token_mask"].to(self.device, non_blocking=True))[:, :-1]
                 
-                loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+                # Model wrapper will handle the shifting internally or we can do it here. 
+                # Let's pass the targets directly to the model.
+                preds = self.model(
+                     kp, 
+                     tgt_tokens=seq_targets[:, :-1], 
+                     tgt_padding_mask=tgt_padding_mask,
+                     memory_padding_mask=memory_padding_mask
+                ) 
+                
+                # CrossEntropyLoss expects (B, C, ...). Preds is (B, T, V)
+                # We transpose to (B, V, T) for loss
+                preds_loss = preds.transpose(1, 2)
+                shifted_targets = seq_targets[:, 1:]
+                
+                loss = self.loss_fn(preds_loss, shifted_targets)
             else:
-                if preds.dim() == 4:
-                    preds = torch.mean(preds, dim=[1, 2])
-                elif preds.dim() == 3:
-                    preds = torch.mean(preds, dim=1)
-                loss = self.loss_fn(preds, targets)
+                # Classification/CTC
+                preds = self.model(kp)
+                
+                if isinstance(self.loss_fn, nn.CTCLoss):
+                    import torch.nn.functional as F
+                    log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
+                    
+                    seq_len = log_probs.shape[0]  # T_out
+                    max_in_time = batch["keypoints"].shape[1]  # T_in
+                    
+                    input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
+                    ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
+                    reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
+                    
+                    target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+                    seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                    
+                    loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+                else:
+                    if preds.dim() == 4:
+                        preds = torch.mean(preds, dim=[1, 2])
+                    elif preds.dim() == 3:
+                        preds = torch.mean(preds, dim=1)
+                    loss = self.loss_fn(preds, targets)
+            
             # Scale loss for gradient accumulation (avg over logical batch)
             if loss_scale != 1.0:
                 loss = loss * loss_scale
@@ -490,11 +518,11 @@ class DeepLearningRunner:
             self.scaler.scale(loss).backward()
         else:
             loss.backward()
-        
-        if targets.numel() > 0:
-            self.metric_manager.update(preds, targets)
-        elif isinstance(self.loss_fn, nn.CTCLoss):
-            self.metric_manager.update(preds, seq_targets)
+        if task_mode != "seq2seq":
+            if targets.numel() > 0:
+                self.metric_manager.update(preds, targets)
+            elif isinstance(self.loss_fn, nn.CTCLoss):
+                self.metric_manager.update(preds, seq_targets)
             
         return loss.item() / loss_scale if loss_scale != 1.0 else loss.item()
 
@@ -508,36 +536,76 @@ class DeepLearningRunner:
         if self.feature_engineering_blocks:
             for block in self.feature_engineering_blocks:
                 kp = block(kp)
-        
-        preds = self.model(kp)
-        
-        if isinstance(self.loss_fn, torch.nn.CTCLoss):
-            import torch.nn.functional as F
-            log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
-            
-            seq_len = log_probs.shape[0]
-            max_in_time = batch["keypoints"].shape[1]
-            
-            input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
-            ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
-            reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
-            
-            target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
-            seq_targets = batch["tokens"].to(self.device, non_blocking=True)
-            
-            loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
-        else:
-            if preds.dim() == 4:
-                preds = torch.mean(preds, dim=[1, 2])
-            elif preds.dim() == 3:
-                preds = torch.mean(preds, dim=1)
                 
-            loss = self.loss_fn(preds, targets)
+        task_mode = self.config.get("data", {}).get("task_mode", "classification")
+        
+        if task_mode == "seq2seq":
+             seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+             
+             memory_padding_mask = ~(batch["kp_mask"].to(self.device, non_blocking=True))
+             tgt_padding_mask = ~(batch["token_mask"].to(self.device, non_blocking=True))[:, :-1]
+             
+             # During validation evaluation, we still use teacher forcing to compute the validation loss exactly like training loss.
+             # Pure generative sequence-metric evaluation (BLEU/ROUGE) should be handled via a separate generation loop.
+             preds = self.model(
+                  kp, 
+                  tgt_tokens=seq_targets[:, :-1], 
+                  tgt_padding_mask=tgt_padding_mask,
+                  memory_padding_mask=memory_padding_mask
+             )
+             
+             preds_loss = preds.transpose(1, 2)
+             shifted_targets = seq_targets[:, 1:]
+             
+             loss = self.loss_fn(preds_loss, shifted_targets)
+             
+             # Generative sequence-metric evaluation via Greedy Decoding
+             if not getattr(self.model, "training", True) and len(self.metric_manager.metrics) > 0:
+                 bos_index = seq_targets[0, 0].item() # The first token of target is always BOS
+                 eos_index = self.config.get("data", {}).get("blank_index", 0)
+                 
+                 greedy_preds = self.model.generate(
+                     kp, 
+                     max_length=seq_targets.size(1), 
+                     bos_index=bos_index, 
+                     eos_index=eos_index,
+                     memory_padding_mask=memory_padding_mask
+                 )
+                 # Both greedy_preds and seq_targets start with BOS token, they align directly.
+                 self.metric_manager.update(greedy_preds, seq_targets)
+                 
+                 # Store predictions for qualitative logging if requested
+                 preds = greedy_preds
+        else:
+            preds = self.model(kp)
             
-        if targets.numel() > 0:
-            self.metric_manager.update(preds, targets)
-        elif isinstance(self.loss_fn, torch.nn.CTCLoss):
-            self.metric_manager.update(preds, seq_targets)
+            if isinstance(self.loss_fn, torch.nn.CTCLoss):
+                import torch.nn.functional as F
+                log_probs = F.log_softmax(preds, dim=-1).transpose(0, 1)
+                
+                seq_len = log_probs.shape[0]
+                max_in_time = batch["keypoints"].shape[1]
+                
+                input_lengths = batch["input_lengths"].to(self.device, non_blocking=True)
+                ratio = seq_len / float(max_in_time) if max_in_time > 0 else 1.0
+                reduced_lengths = torch.clamp((input_lengths.float() * ratio).long(), min=1, max=seq_len)
+                
+                target_lengths = batch["target_lengths"].to(self.device, non_blocking=True)
+                seq_targets = batch["tokens"].to(self.device, non_blocking=True)
+                
+                loss = self.loss_fn(log_probs, seq_targets, reduced_lengths, target_lengths)
+            else:
+                if preds.dim() == 4:
+                    preds = torch.mean(preds, dim=[1, 2])
+                elif preds.dim() == 3:
+                    preds = torch.mean(preds, dim=1)
+                    
+                loss = self.loss_fn(preds, targets)
+        if task_mode != "seq2seq":
+            if targets.numel() > 0:
+                self.metric_manager.update(preds, targets)
+            elif isinstance(self.loss_fn, torch.nn.CTCLoss):
+                self.metric_manager.update(preds, seq_targets)
             
         if return_preds:
             return loss.item(), preds, seq_targets
