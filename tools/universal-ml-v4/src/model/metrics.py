@@ -75,28 +75,50 @@ class TokenAccuracy(AbstractMetric):
     Ignores padding tokens during calculation.
     """
     def __init__(self, config: Dict[str, Any] = None):
-        self.pad_index = config.get("pad_index", 0) if config else 0
+        self.config = config or {}
+        self.pad_index = self.config.get("pad_index", 0)
+        self.eos_index = self.config.get("eos_index", 2)
+        self.bos_index = self.config.get("bos_index", -1)
         self.correct = 0
         self.total = 0
 
     def update(self, preds: torch.Tensor, targets: torch.Tensor):
-        # preds: (B, T_pred) or (B, T_pred, V)
-        # targets: (B, T_targ)
+        # [v040] EOS-Aware Filtering: Metric calculation should only happen up to first EOS
         if preds.dim() == 3:
             preds = torch.argmax(preds, dim=-1)
 
-        # Align lengths if mismatched
-        max_len = max(preds.size(1), targets.size(1))
-        if preds.size(1) < max_len:
-            pad = torch.full((preds.size(0), max_len - preds.size(1)), self.pad_index, dtype=preds.dtype, device=preds.device)
-            preds = torch.cat([preds, pad], dim=1)
-        if targets.size(1) < max_len:
-            pad = torch.full((targets.size(0), max_len - targets.size(1)), self.pad_index, dtype=targets.dtype, device=targets.device)
-            targets = torch.cat([targets, pad], dim=1)
-
-        valid_mask = targets != self.pad_index
-        self.correct += ((preds == targets) & valid_mask).sum().item()
-        self.total += valid_mask.sum().item()
+        batch_size = preds.size(0)
+        for b in range(batch_size):
+            p = preds[b]
+            t = targets[b]
+            
+            # Find first EOS in prediction and target
+            p_eos = (p == self.eos_index).nonzero(as_tuple=True)[0]
+            p_end = p_eos[0].item() if len(p_eos) > 0 else len(p)
+            
+            t_eos = (t == self.eos_index).nonzero(as_tuple=True)[0]
+            t_end = t_eos[0].item() if len(t_eos) > 0 else len(t)
+            
+            # Extract content (excluding special tokens)
+            p_content = p[:p_end]
+            t_content = t[:t_end]
+            
+            # For TokenAccuracy, we compare the overlap (standard TF metric behavior)
+            # but we only count matches where target actually has content.
+            # However, for seq2seq, we usually just compare index-by-index.
+            # To be robust, we pad to match the lengths of these truncated sequences.
+            max_len = max(len(p_content), len(t_content))
+            if max_len == 0: continue
+            
+            p_padded = torch.full((max_len,), self.pad_index, dtype=p.dtype, device=p.device)
+            t_padded = torch.full((max_len,), self.pad_index, dtype=t.dtype, device=t.device)
+            p_padded[:len(p_content)] = p_content
+            t_padded[:len(t_content)] = t_content
+            
+            # Validate against target's non-pad length
+            valid_mask = (t_padded != self.pad_index) & (t_padded != self.eos_index)
+            self.correct += ((p_padded == t_padded) & valid_mask).sum().item()
+            self.total += max(1, valid_mask.sum().item())
 
     def compute(self) -> float:
         return self.correct / self.total if self.total > 0 else 0.0
@@ -112,7 +134,10 @@ class ExactMatch(AbstractMetric):
     A sample is correct only if EVERY non-padding token matches perfectly.
     """
     def __init__(self, config: Dict[str, Any] = None):
-        self.pad_index = config.get("pad_index", 0) if config else 0
+        self.config = config or {}
+        self.pad_index = self.config.get("pad_index", 0)
+        self.eos_index = self.config.get("eos_index", 2)
+        self.bos_index = self.config.get("bos_index", -1)
         self.correct = 0
         self.total = 0
 
@@ -120,26 +145,28 @@ class ExactMatch(AbstractMetric):
         if preds.dim() == 3:
             preds = torch.argmax(preds, dim=-1)
 
-        max_len = max(preds.size(1), targets.size(1))
-        if preds.size(1) < max_len:
-            pad = torch.full((preds.size(0), max_len - preds.size(1)), self.pad_index, dtype=preds.dtype, device=preds.device)
-            preds = torch.cat([preds, pad], dim=1)
-        if targets.size(1) < max_len:
-            pad = torch.full((targets.size(0), max_len - targets.size(1)), self.pad_index, dtype=targets.dtype, device=targets.device)
-            targets = torch.cat([targets, pad], dim=1)
-
-        valid_mask = targets != self.pad_index
-        # Identity match on valid tokens AND identity on padding (padding must be in the same place or correctly predicted)
-        # Wait, usually for exact match we just care about the tokens.
-        # Check if all valid tokens match and no extra tokens were predicted.
-        mismatches = (preds != targets) & valid_mask
-        sample_correct = ~torch.any(mismatches, dim=1)
-        
-        # Also check if model predicted an EOS/Pad where target still had tokens
-        # Actually simplest: if shifted_targets is used, they are already aligned.
-        
-        self.correct += sample_correct.sum().item()
-        self.total += targets.size(0)
+        batch_size = preds.size(0)
+        for b in range(batch_size):
+            p = preds[b]
+            t = targets[b]
+            
+            # Find first EOS in prediction and target
+            p_eos = (p == self.eos_index).nonzero(as_tuple=True)[0]
+            p_stop = p_eos[0].item() if len(p_eos) > 0 else len(p)
+            
+            t_eos = (t == self.eos_index).nonzero(as_tuple=True)[0]
+            t_stop = t_eos[0].item() if len(t_eos) > 0 else len(t)
+            
+            # Correct if text content matches and BOTH stopped at the same point
+            # We strip BOS because metrics often only care about the emitted text
+            p_clean = p[:p_stop]
+            t_clean = t[:t_stop]
+            
+            # Exact Match Condition: Lengths must be equal and all tokens match
+            if len(p_clean) == len(t_clean) and torch.all(p_clean == t_clean):
+                self.correct += 1
+            
+            self.total += 1
 
     def compute(self) -> float:
         return self.correct / self.total if self.total > 0 else 0.0
@@ -151,7 +178,10 @@ class ExactMatch(AbstractMetric):
 @register("metrics", "BLEU")
 class BLEUMetric(AbstractMetric):
     def __init__(self, config: Dict[str, Any]):
-        self.pad_index = config.get("pad_index", 0)
+        self.config = config or {}
+        self.pad_index = self.config.get("pad_index", 0)
+        self.eos_index = self.config.get("eos_index", 2)
+        self.bos_index = self.config.get("bos_index", -1)
         self.refs = []
         self.hyps = []
         self._tokenizer = None
@@ -177,8 +207,9 @@ class BLEUMetric(AbstractMetric):
         targets = targets.detach().cpu().numpy()
         
         for p, t in zip(preds, targets):
-            p_ids = [int(i) for i in p if i > self.pad_index]
-            t_ids = [int(i) for i in t if i > self.pad_index]
+            # [v040] Correct Filtering: Ignore BOS, EOS, and PAD specifically
+            p_ids = [int(i) for i in p if i != self.pad_index and i != self.bos_index and i != self.eos_index]
+            t_ids = [int(i) for i in t if i != self.pad_index and i != self.bos_index and i != self.eos_index]
             hyp = self.tokenizer.decode(p_ids, skip_special_tokens=True)
             ref = self.tokenizer.decode(t_ids, skip_special_tokens=True)
             self.hyps.append(hyp)
@@ -196,7 +227,10 @@ class BLEUMetric(AbstractMetric):
 @register("metrics", "chrF")
 class ChrFMetric(AbstractMetric):
     def __init__(self, config: Dict[str, Any]):
-        self.pad_index = config.get("pad_index", 0)
+        self.config = config or {}
+        self.pad_index = self.config.get("pad_index", 0)
+        self.eos_index = self.config.get("eos_index", 2)
+        self.bos_index = self.config.get("bos_index", -1)
         self.refs = []
         self.hyps = []
         self._tokenizer = None
@@ -220,8 +254,9 @@ class ChrFMetric(AbstractMetric):
         preds = preds.detach().cpu().numpy()
         targets = targets.detach().cpu().numpy()
         for p, t in zip(preds, targets):
-            p_ids = [int(i) for i in p if i > self.pad_index]
-            t_ids = [int(i) for i in t if i > self.pad_index]
+            # [v040] Correct Filtering
+            p_ids = [int(i) for i in p if i != self.pad_index and i != self.bos_index and i != self.eos_index]
+            t_ids = [int(i) for i in t if i != self.pad_index and i != self.bos_index and i != self.eos_index]
             hyp = self.tokenizer.decode(p_ids, skip_special_tokens=True)
             ref = self.tokenizer.decode(t_ids, skip_special_tokens=True)
             self.hyps.append(hyp)

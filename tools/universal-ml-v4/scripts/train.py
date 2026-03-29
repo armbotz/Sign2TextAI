@@ -439,14 +439,15 @@ def main():
                         layer["vocab_size"] = new_vocab_size
                         logger.info(f"Sync: Updated {layer['type']} vocab_size to {new_vocab_size}")
 
-            # [v022] Sync Metric Indices (SequenceDiagnostics)
+            # [v040] UNIVERSAL Metric Sync: Ensure ALL metrics know the actual special token IDs
             if hasattr(config.training, "metrics"):
                 for m_conf in config.training.metrics:
-                    # Metrics are Pydantic models (MetricConfig) with extra="allow"
-                    if getattr(m_conf, "type", None) == "SequenceDiagnostics":
+                    m_type = getattr(m_conf, "type", None)
+                    if m_type in ["TokenAccuracy", "ExactMatch", "BLEU", "chrF", "SequenceDiagnostics"]:
                         m_conf.pad_index = tokenizer.pad_token_id
+                        m_conf.bos_index = tokenizer.bos_token_id
                         m_conf.eos_index = tokenizer.eos_token_id
-                        logger.info(f"Sync: Updated SequenceDiagnostics indices (PAD={m_conf.pad_index}, EOS={m_conf.eos_index})")
+                        logger.info(f"Sync: Updated {m_type} indices (PAD={tokenizer.pad_token_id}, EOS={tokenizer.eos_token_id})")
 
             # Remove legacy blank_index semantics for seq2seq to avoid confusion
             if hasattr(config.data, "blank_index"):
@@ -528,10 +529,18 @@ def main():
             )
         
         # Build Val Loader (use same sampler type to prevent OOM on large lengths)
-        val_source = get_from_registry("blocks", "ArrowSourceBlock")({
-            "arrow_path": config.data.val_path,
-            "split": "val" if not config.data.val_path else None
-        })
+        if getattr(config.data, "memorize_limit", None):
+            # [v038] Optimize Validation: Only validate on the unique samples ONCE
+            # Greedy decoding is slow; we don't need to repeat it 20x.
+            val_config = data_config.copy()
+            val_config["samples_per_epoch"] = config.data.memorize_limit
+            val_source = source_cls(val_config)
+            logger.info(f"Overfitting Mode: Validation capped at {config.data.memorize_limit} unique samples (Speed Optimization)")
+        else:
+            val_source = get_from_registry("blocks", "ArrowSourceBlock")({
+                "arrow_path": config.data.val_path,
+                "split": "val" if not config.data.val_path else None
+            })
         val_loader_block = loader_block_cls(
             val_source, val_adapter,
             {**loader_config, "shuffle": False, "sampler": sampler_type, "augmentations": []}

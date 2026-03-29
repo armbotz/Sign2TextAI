@@ -21,6 +21,7 @@ class DataConfig(BaseModel):
     input_shape: Optional[List[Any]] = Field(None, description="Expected input shape [B, T, V, C]")
     tokenizer_name: Optional[str] = Field(None, description="HF tokenizer model name")
     batch_size: int = Field(32, gt=0, description="Batch size")
+    memorize_limit: Optional[int] = Field(None, description="If set, only generate this many unique samples and repeat them")
 
 class SchedulerConfig(BaseModel):
     model_config = ConfigDict(extra="allow")

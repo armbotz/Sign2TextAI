@@ -618,7 +618,17 @@ class DeepLearningRunner:
                         logger.info(f"--- [Conditioning Diagnostic: Generation Ablation (Epoch {self.current_epoch})] ---")
                         logger.info(f"  Reference Sentence: {ref_text}")
                         logger.info(f"  A) Normal Input:   {decode_gen(kp_test)}")
-                        logger.info(f"  B) Shuffled Input: {decode_gen(kp_test[torch.randperm(1)])}")
+                        
+                        # [v040] FIX: Actually shuffle the temporal dimension (T) of the first batch sample.
+                        # kp_test is (1, T, D). We want (1, randperm(T), D).
+                        T = kp_test.size(1)
+                        if T > 1:
+                            shuffled_idx = torch.randperm(T)
+                            kp_shuffled = kp_test[:, shuffled_idx, :]
+                            logger.info(f"  B) Shuffled Input: {decode_gen(kp_shuffled)}")
+                        else:
+                            logger.info(f"  B) Shuffled Input: (Sequence too short to shuffle)")
+                            
                         logger.info(f"  C) Zeroed Input:   {decode_gen(kp_test * 0)}")
                         logger.info("------------------------------------------------------")
                         setattr(self, f"_diag_logged_e{self.current_epoch}", True)
@@ -697,6 +707,14 @@ class DeepLearningRunner:
                 # Randomly zero out input tokens during training to prevent LM overfitting and force conditioning
                 train_conf = self.config.get("training", {})
                 dropout_p = train_conf.get("decoder_input_dropout", 0.0)
+                
+                # --- [v032] Clean Test Verification ---
+                if not self.debug_done and self.current_epoch == 0:
+                    if dropout_p > 0:
+                        logger.info(f"[v032] Decoder Word Dropout: ENABLED (p={dropout_p})")
+                    else:
+                        logger.info(f"[v032] Decoder Word Dropout: DISABLED (Clean Test)")
+
                 if self.model.training and dropout_p > 0:
                     # Create mask: True for tokens to keep, False for tokens to drop
                     word_mask = (torch.rand(dec_input.shape, device=self.device) > dropout_p)
@@ -790,11 +808,9 @@ class DeepLearningRunner:
                     masked_loss = raw_token_loss * shifted_mask.float()
                     loss = masked_loss.sum() / (shifted_mask.sum() + 1e-6)
                 else:
-                    # Standard value-based masking is safe if indices differ
-                    loss = torch.nn.functional.cross_entropy(
-                        preds_loss, shifted_targets, 
-                        ignore_index=self.pad_token_id
-                    )
+                    # [v040] UNIFIED LOSS: Standardize on self.loss_fn to support label smoothing and ignore_index consistency.
+                    # This fixes the mismatch between training and validation loss calculations.
+                    loss = self.loss_fn(preds_loss, shifted_targets)
             else:
                 # Classification/CTC
                 preds = self.model(kp)

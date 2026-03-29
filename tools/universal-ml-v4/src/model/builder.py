@@ -140,8 +140,9 @@ class ModelBuilder:
                             # Greedy Select
                             next_tokens = torch.argmax(logits, dim=-1).squeeze(-1) # (B,)
                             
-                            # Place in fixed buffer
-                            tgt_buffer[:, t] = next_tokens
+                            # [v040] Masked Update: Only update sequences that haven't finished yet.
+                            # This prevents "zombie tokens" (text appearing after <eos>).
+                            tgt_buffer[:, t] = torch.where(finished, pad_index, next_tokens)
                             cur_len += 1
                             
                             # Update finished status
@@ -151,7 +152,7 @@ class ModelBuilder:
                             if finished.all():
                                 break
                                 
-                    return tgt_buffer[:, :cur_len]
+                    return tgt_buffer[:, :t+1] # [v040] Return exactly t+1 tokens (including the <eos> or last token)
                     
             model = AutoRegressiveModelWrapper(model_layers)
             logger.info("Wrapped model in AutoRegressiveModelWrapper for Sequence-to-Sequence support.")
