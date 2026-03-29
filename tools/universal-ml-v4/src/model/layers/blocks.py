@@ -1215,6 +1215,75 @@ class LateScoreFusionBlock(nn.Module):
         else:
             raise ValueError(f"Unknown reduction type: {self.reduction}")
 
+class DiagnosticTransformerDecoderLayer(nn.TransformerDecoderLayer):
+    """
+    A TransformerDecoderLayer that records the L2-norm of the delta added by each sub-block.
+    This allows diagnosing 'Conditioning Collapse' by comparing the 'energy' of 
+    Cross-Attention (Encoder signal) vs Self-Attention (Language Model signal).
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.last_norms = {
+            "self_attn": 0.0,
+            "cross_attn": 0.0,
+            "ffn": 0.0
+        }
+
+    def forward(self, tgt, memory, tgt_mask=None, memory_mask=None,
+                tgt_key_padding_mask=None, memory_key_padding_mask=None,
+                tgt_is_causal=False, memory_is_causal=False):
+        
+        # We assume batch_first=True based on TransformerDecoderBlock config
+        
+        # 1. Self Attention Block
+        x = tgt
+        if self.norm_first:
+            sa_out = self.self_attn(self.norm1(x), self.norm1(x), self.norm1(x), 
+                                   attn_mask=tgt_mask, 
+                                   key_padding_mask=tgt_key_padding_mask,
+                                   is_causal=tgt_is_causal)[0]
+            x = x + self.dropout1(sa_out)
+        else:
+            sa_out = self.self_attn(x, x, x, 
+                                   attn_mask=tgt_mask, 
+                                   key_padding_mask=tgt_key_padding_mask,
+                                   is_causal=tgt_is_causal)[0]
+            x = self.norm1(x + self.dropout1(sa_out))
+        norm_sa = torch.norm(x - tgt).item()
+
+        # 2. Cross Attention Block (Encoder-Decoder)
+        x_before_ca = x
+        if self.norm_first:
+            ca_out = self.multihead_attn(self.norm2(x), memory, memory, 
+                                        attn_mask=memory_mask, 
+                                        key_padding_mask=memory_key_padding_mask,
+                                        is_causal=memory_is_causal)[0]
+            x = x + self.dropout2(ca_out)
+        else:
+            ca_out = self.multihead_attn(x, memory, memory, 
+                                        attn_mask=memory_mask, 
+                                        key_padding_mask=memory_key_padding_mask,
+                                        is_causal=memory_is_causal)[0]
+            x = self.norm2(x + self.dropout2(ca_out))
+        norm_ca = torch.norm(x - x_before_ca).item()
+
+        # 3. Feed Forward Block
+        x_before_ffn = x
+        if self.norm_first:
+            ffn_out = self.linear2(self.dropout(self.activation(self.linear1(self.norm3(x)))))
+            x = x + self.dropout3(ffn_out)
+        else:
+            ffn_out = self.linear2(self.dropout(self.activation(self.linear1(x))))
+            x = self.norm3(x + self.dropout3(ffn_out))
+        norm_ffn = torch.norm(x - x_before_ffn).item()
+
+        self.last_norms = {
+            "self_attn": norm_sa,
+            "cross_attn": norm_ca,
+            "ffn": norm_ffn
+        }
+        return x
+
 @register("layers", "TransformerDecoderBlock")
 class TransformerDecoderBlock(nn.Module):
     def __init__(self, config: Dict[str, Any]):
@@ -1232,7 +1301,7 @@ class TransformerDecoderBlock(nn.Module):
         # We reuse the existing PositionalEncoding inside this same file
         self.pos_encoder = PositionalEncoding(d_model=embed_dim, max_len=max_len)
         
-        decoder_layer = nn.TransformerDecoderLayer(
+        decoder_layer = DiagnosticTransformerDecoderLayer(
             d_model=embed_dim, 
             nhead=num_heads, 
             dim_feedforward=ff_dim, 
@@ -1240,6 +1309,20 @@ class TransformerDecoderBlock(nn.Module):
             batch_first=True
         )
         self.transformer_decoder = nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
+        
+    def get_internal_norms(self):
+        """Returns the average norms across all decoder layers."""
+        norms = {"self_attn": 0.0, "cross_attn": 0.0, "ffn": 0.0}
+        count = 0
+        for layer in self.transformer_decoder.layers:
+            if hasattr(layer, "last_norms"):
+                for k in norms:
+                    norms[k] += layer.last_norms[k]
+                count += 1
+        if count > 0:
+            for k in norms:
+                norms[k] /= count
+        return norms
         
     def generate_square_subsequent_mask(self, sz, device):
         # Boolean Mask: True means masked out (future tokens).

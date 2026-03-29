@@ -82,6 +82,7 @@ def _parse_args():
     parser.add_argument("--eval_only", action="store_true", help="Run validation only and exit")
     parser.add_argument("--max_batches", type=int, default=None, help="Limit number of physical batches per epoch (for debugging)")
     parser.add_argument("--samples_per_epoch", type=int, default=None, help="Override samples_per_epoch (for debugging)")
+    parser.add_argument("--epochs", "--training.epochs", type=int, dest="epochs", default=None, help="Override number of training epochs")
     
     args, overrides = parser.parse_known_args()
     return args, overrides
@@ -359,6 +360,9 @@ def main():
     # 4. Load Config
     try:
         config = load_config(args.config, overrides)
+        if args.epochs is not None:
+            config.training.epochs = args.epochs
+            logger.info(f"Overriding training.epochs: {args.epochs}")
         logger.info(f"Config loaded and validated from {args.config}")
     except Exception as e:
         logger.error(f"Failed to load/validate config: {e}")

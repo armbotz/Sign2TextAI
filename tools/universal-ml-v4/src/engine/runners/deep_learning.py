@@ -595,6 +595,36 @@ class DeepLearningRunner:
                         }
                         qual_diagnostics.append(diag)
                 
+                # [v027] One-time per epoch: Conditioning Diagnostic: Generation Ablation
+                if not getattr(self, f"_diag_logged_e{self.current_epoch}", False):
+                    # Use the first sample and run 3 variants of generation
+                    try:
+                        # Get a fresh batch for clean comparison
+                        test_batch = next(iter(self.val_loader)) 
+                        kp_test = test_batch["keypoints"][:1].to(self.device)
+                        mem_mask_test = ~(test_batch["kp_mask"][:1].to(self.device))
+                        ref_text = test_batch.get("text", ["N/A"])[0]
+                        
+                        def decode_gen(x):
+                            p_ids = self.model.generate(
+                                x, max_length=20, 
+                                bos_index=self.bos_token_id, 
+                                eos_index=self.eos_token_id, 
+                                pad_index=self.pad_token_id,
+                                memory_padding_mask=mem_mask_test
+                            )
+                            return self.tokenizer.decode(p_ids[0].tolist(), skip_special_tokens=True)
+
+                        logger.info(f"--- [Conditioning Diagnostic: Generation Ablation (Epoch {self.current_epoch})] ---")
+                        logger.info(f"  Reference Sentence: {ref_text}")
+                        logger.info(f"  A) Normal Input:   {decode_gen(kp_test)}")
+                        logger.info(f"  B) Shuffled Input: {decode_gen(kp_test[torch.randperm(1)])}")
+                        logger.info(f"  C) Zeroed Input:   {decode_gen(kp_test * 0)}")
+                        logger.info("------------------------------------------------------")
+                        setattr(self, f"_diag_logged_e{self.current_epoch}", True)
+                    except Exception as e:
+                        logger.warning(f"Could not run Generation Ablation: {e}")
+
                 # One-time Train qualitative log during first epoch
                 if self.current_epoch == 0 and not getattr(self, "_train_qual_logged", False) and len(qual_diagnostics) >= log_preds_count:
                     logger.info("--- [Training Diagnostics: Qualitative (Batch 0)] ---")
@@ -663,6 +693,18 @@ class DeepLearningRunner:
                 shifted_targets = seq_targets[:, 1:]
                 shifted_mask = raw_token_mask[:, 1:]
                 
+                # [v029] Decoder Word Dropout (Step 4)
+                # Randomly zero out input tokens during training to prevent LM overfitting and force conditioning
+                train_conf = self.config.get("training", {})
+                dropout_p = train_conf.get("decoder_input_dropout", 0.0)
+                if self.model.training and dropout_p > 0:
+                    # Create mask: True for tokens to keep, False for tokens to drop
+                    word_mask = (torch.rand(dec_input.shape, device=self.device) > dropout_p)
+                    # We always keep the BOS token (index 0) to ensure the sequence can start
+                    word_mask[:, 0] = True
+                    # Replace dropped tokens with UNK or 0 (PAD)
+                    dec_input = dec_input.where(word_mask, torch.tensor(self.pad_token_id, device=self.device))
+                
                 # --- [Stability Orbit] Debug Logs (One-time) ---
                 if not self.debug_done and self.current_epoch == 0:
                     self.debug_done = True
@@ -676,6 +718,52 @@ class DeepLearningRunner:
                     eos_count_post = ((shifted_targets == self.eos_token_id) & shifted_mask).sum().item()
                     
                     logger.info(f"  BOS in Input: {bos_count} | EOS in Target (Pre-Mask): {eos_count_pre} | EOS (Post-Mask): {eos_count_post}")
+                    
+                    # [v027] Loss Ablation Diagnostic
+                    # Determine if the decoder is conditioning on the encoder
+                    with torch.no_grad():
+                        # Normal forward pass
+                        preds_normal = self.model(kp, tgt_tokens=dec_input, tgt_padding_mask=tgt_padding_mask, memory_padding_mask=memory_padding_mask)
+                        loss_normal = torch.nn.functional.cross_entropy(preds_normal.transpose(1, 2), shifted_targets, ignore_index=self.pad_token_id)
+                        
+                        # Zeroed forward pass
+                        preds_zeroed = self.model(kp * 0, tgt_tokens=dec_input, tgt_padding_mask=tgt_padding_mask, memory_padding_mask=memory_padding_mask)
+                        loss_zeroed = torch.nn.functional.cross_entropy(preds_zeroed.transpose(1, 2), shifted_targets, ignore_index=self.pad_token_id)
+                        
+                        inc = (loss_zeroed - loss_normal) / (loss_normal + 1e-6) * 100
+                        logger.info(f"--- [Conditioning Diagnostic: Loss Ablation] ---")
+                        logger.info(f"  Normal Loss: {loss_normal.item():.4f}")
+                        logger.info(f"  Zeroed Loss: {loss_zeroed.item():.4f} ({inc:+.2f}% change)")
+
+                        # [v029] Deep-Internal Diagnostics (Step 1 & 2)
+                        mask_pct = (memory_padding_mask.float().mean() * 100).item()
+                        mem_std = kp.std().item()
+                        mem_max = kp.max().item()
+                        
+                        norms = {"self_attn": 0.0, "cross_attn": 0.0, "ffn": 0.0}
+                        found_decoder = False
+                        target_model = getattr(self.model, "model", self.model)
+                        for layer in getattr(target_model, "layers", []):
+                            if hasattr(layer, "get_internal_norms"):
+                                norms = layer.get_internal_norms()
+                                found_decoder = True
+                                break
+                        
+                        logger.info(f"--- [Conditioning Diagnostic: Internal Signal Analysis] ---")
+                        logger.info(f"  Encoder Memory: std={mem_std:.4f}, max={mem_max:.4f}, masked={mask_pct:.1f}%")
+                        if found_decoder:
+                            ratio = norms["cross_attn"] / (norms["self_attn"] + 1e-6)
+                            logger.info(f"  Internal Energy: Self-Attn={norms['self_attn']:.4f}, Cross-Attn={norms['cross_attn']:.4f} (Ratio: {ratio:.4f})")
+                            if ratio < 0.01:
+                                logger.error("🚨 CRITICAL: Cross-Attention signal is 100x weaker than Self-Attention!")
+                        else:
+                            logger.warning("  (Could not find DiagnosticTransformerDecoderLayer to retrieve norms)")
+
+                        if abs(inc) < 1.0:
+                             logger.warning("🚨 CONDITIONING COLLAPSE: Decoder ignores encoder (Loss barely changes with zeroed input)!")
+                        else:
+                             logger.info("✅ Encoder contribution detected (Loss increases with zeroed input).")
+
                     if eos_count_pre > 0 and eos_count_post == 0:
                          logger.error("🛑 BUG DETECTED: EOS tokens are being masked out by mistake!")
                 # -----------------------------------------------

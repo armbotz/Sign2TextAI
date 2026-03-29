@@ -63,11 +63,12 @@ training:
   lr: 0.0005
   weight_decay: 0.1
   epochs: 150
-  batch_size: 256
+  batch_size: 128
   drop_last: true
   sampler: bucket
   max_vram_tokens: 20000
   use_amp: true
+  decoder_input_dropout: 0.3
   pin_memory: true
   prefetch_factor: 3
   persistent_workers: false

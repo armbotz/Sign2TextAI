@@ -43,6 +43,7 @@ class TrainingConfig(BaseModel):
     frozen_lr: Optional[float] = Field(None, description="LR for un-frozen body layers after freeze_epochs")
     use_amp: bool = Field(False, description="Use automatic mixed precision")
     gradient_clip_val: float = Field(0.0, ge=0, description="Max gradient norm for clipping (0=disabled)")
+    decoder_input_dropout: float = Field(0.0, ge=0, le=1.0, description="Probability of zeroing out a decoder input token during training")
     loss: Union[str, Dict[str, Any]] = Field("CrossEntropy", description="Loss function name or config dict")
     metrics: List[MetricConfig] = Field(default_factory=list, description="Metric configs")
     scheduler: Optional[SchedulerConfig] = Field(None, description="LR scheduler config")
