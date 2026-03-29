@@ -80,7 +80,9 @@ class RuntimeLoaderBlock(Block):
         # Feature Engineering on CPU
         feature_configs = config.get("feature_engineering", [])
         
-        base_collator = SequenceCollator(config.get("blank_index", 18244))
+        # Prioritize pad_token_id for seq2seq; fallback to blank_index for isolated recognition
+        pad_id = config.get("pad_token_id") or config.get("blank_index", 18244)
+        base_collator = SequenceCollator(pad_id)
         
         if feature_configs or augmentations:
             from src.data.loader import FeatureEngineeringCollator

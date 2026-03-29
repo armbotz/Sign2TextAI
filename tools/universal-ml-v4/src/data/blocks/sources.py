@@ -190,14 +190,18 @@ class ArrowSourceBlock(Block):
                 kp = torch.empty(0)
             
             text_val = self._text_column[table_idx].as_py() if self._text_column is not None else ""
-            class_id_val = self._class_id_column[table_idx].as_py() if self._class_id_column is not None else -1
-            
+            local_cols = self.table.column_names
+            excluded = ['keypoints', 'text', 'shape']
+            metadata = {}
+            for col in local_cols:
+                if col not in excluded:
+                    val = self.table.column(col)[table_idx].as_py()
+                    metadata[col] = val
+
             yield {
                 "keypoints": kp,
                 "text": text_val,
-                "metadata": {
-                    "class_id": class_id_val,
-                }
+                "metadata": metadata
             }
 
     def __len__(self) -> int:
@@ -575,7 +579,8 @@ class SyntheticGenerativeSourceBlock(Block):
                 "metadata": {
                     "class_id": -1,
                     "template": recipe.get("template", ""),
-                    "glosses": recipe.get("surface_glosses", [])
+                    "glosses": recipe.get("surface_glosses", []),
+                    "semantic_glosses": recipe.get("semantic_glosses", [])
                 }
             }
 

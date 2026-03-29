@@ -12,8 +12,10 @@ class CheckpointManager:
     Supports 'Best' metric tracking.
     """
     def __init__(self, run_dir: str, config: Dict[str, Any]):
+        self.enabled = config.get("enabled", True)
         self.ckpt_dir = os.path.join(run_dir, "checkpoints")
-        os.makedirs(self.ckpt_dir, exist_ok=True)
+        if self.enabled:
+            os.makedirs(self.ckpt_dir, exist_ok=True)
         
         self.track_metric = config.get("monitor_metric", "val_loss")
         self.mode = config.get("monitor_mode", "min") # 'min' or 'max'
@@ -27,6 +29,9 @@ class CheckpointManager:
         """
         Save 'last.ckpt' and track 'best'.
         """
+        if not self.enabled:
+            return
+            
         state = {
             "epoch": epoch,
             "step": step,

@@ -151,45 +151,43 @@ class ExactMatch(AbstractMetric):
 @register("metrics", "BLEU")
 class BLEUMetric(AbstractMetric):
     def __init__(self, config: Dict[str, Any]):
-        self.tokenizer_name = config.get("tokenizer_name", "HuggingFaceTB/SmolLM2-135M")
         self.pad_index = config.get("pad_index", 0)
         self.refs = []
         self.hyps = []
         self._tokenizer = None
+        # Try singleton
+        try:
+            from src.data.tokenizer import _TOKENIZER_CACHE
+            if _TOKENIZER_CACHE:
+                self._tokenizer = list(_TOKENIZER_CACHE.values())[0]
+        except: pass
 
     @property
     def tokenizer(self):
         if self._tokenizer is None:
-            from transformers import AutoTokenizer
-            self._tokenizer = AutoTokenizer.from_pretrained(self.tokenizer_name)
+            from src.data.tokenizer import get_tokenizer
+            self._tokenizer = get_tokenizer("HuggingFaceTB/SmolLM2-135M")
         return self._tokenizer
 
     def update(self, preds: torch.Tensor, targets: torch.Tensor):
         if preds.dim() == 3:
             preds = torch.argmax(preds, dim=-1)
         
-        # Move to CPU for decoding
         preds = preds.detach().cpu().numpy()
         targets = targets.detach().cpu().numpy()
         
         for p, t in zip(preds, targets):
-            # Strip BOS/EOS/PAD if possible, or just let tokenizer handle it
-            # Usually we filter out values <= 0 if 0 is pad
             p_ids = [int(i) for i in p if i > self.pad_index]
             t_ids = [int(i) for i in t if i > self.pad_index]
-            
             hyp = self.tokenizer.decode(p_ids, skip_special_tokens=True)
             ref = self.tokenizer.decode(t_ids, skip_special_tokens=True)
-            
             self.hyps.append(hyp)
             self.refs.append(ref)
 
     def compute(self) -> float:
         if not self.hyps: return 0.0
         import sacrebleu
-        # sacrebleu expects list of hyp strings and list of list of ref strings
-        bleu = sacrebleu.corpus_bleu(self.hyps, [self.refs])
-        return bleu.score
+        return sacrebleu.corpus_bleu(self.hyps, [self.refs]).score
 
     def reset(self):
         self.refs = []
@@ -198,45 +196,146 @@ class BLEUMetric(AbstractMetric):
 @register("metrics", "chrF")
 class ChrFMetric(AbstractMetric):
     def __init__(self, config: Dict[str, Any]):
-        self.tokenizer_name = config.get("tokenizer_name", "HuggingFaceTB/SmolLM2-135M")
         self.pad_index = config.get("pad_index", 0)
         self.refs = []
         self.hyps = []
         self._tokenizer = None
+        # Try singleton
+        try:
+            from src.data.tokenizer import _TOKENIZER_CACHE
+            if _TOKENIZER_CACHE:
+                self._tokenizer = list(_TOKENIZER_CACHE.values())[0]
+        except: pass
 
     @property
     def tokenizer(self):
         if self._tokenizer is None:
-            from transformers import AutoTokenizer
-            self._tokenizer = AutoTokenizer.from_pretrained(self.tokenizer_name)
+            from src.data.tokenizer import get_tokenizer
+            self._tokenizer = get_tokenizer("HuggingFaceTB/SmolLM2-135M")
         return self._tokenizer
 
     def update(self, preds: torch.Tensor, targets: torch.Tensor):
         if preds.dim() == 3:
             preds = torch.argmax(preds, dim=-1)
-        
         preds = preds.detach().cpu().numpy()
         targets = targets.detach().cpu().numpy()
-        
         for p, t in zip(preds, targets):
             p_ids = [int(i) for i in p if i > self.pad_index]
             t_ids = [int(i) for i in t if i > self.pad_index]
-            
             hyp = self.tokenizer.decode(p_ids, skip_special_tokens=True)
             ref = self.tokenizer.decode(t_ids, skip_special_tokens=True)
-            
             self.hyps.append(hyp)
             self.refs.append(ref)
 
     def compute(self) -> float:
         if not self.hyps: return 0.0
         import sacrebleu
-        chrf = sacrebleu.corpus_chrf(self.hyps, [self.refs])
-        return chrf.score
+        return sacrebleu.corpus_chrf(self.hyps, [self.refs]).score
 
     def reset(self):
         self.refs = []
         self.hyps = []
+
+@register("metrics", "SequenceDiagnostics")
+class SequenceDiagnostics(AbstractMetric):
+    """
+    Rich diagnostics for sequence decoding behavior.
+    Monitors length ratios, EOS placement, repetitions, and leakage.
+    """
+    def __init__(self, config: Dict[str, Any] = None):
+        self.config = config or {}
+        self.pad_index = self.config.get("pad_index", 0)
+        self.eos_index = self.config.get("eos_index", 0)
+        self.bos_index = self.config.get("bos_index", -1)
+        self.unk_index = self.config.get("unk_index", 1)
+        self.min_expected_len = self.config.get("min_expected_length", 3)
+        self.reset()
+
+    def update(self, preds: torch.Tensor, targets: torch.Tensor):
+        if preds.dim() == 3: preds = torch.argmax(preds, dim=-1)
+        p_cpu = preds.detach().cpu().numpy()
+        t_cpu = targets.detach().cpu().numpy()
+        
+        for p, t in zip(p_cpu, t_cpu):
+            # Find actual stop position (first EOS)
+            import numpy as np
+            indices = np.where(p == self.eos_index)[0]
+            if len(indices) > 0:
+                p_stop = indices[0]
+                self.stats["eos_count"] += 1
+            else:
+                p_stop = len(p) - 1
+            
+            p_actual = p[:p_stop+1] # Include the EOS token itself
+            
+            # Clean (strip BOS/PAD)
+            p_clean = [int(i) for i in p_actual if i != self.pad_index and i != self.bos_index]
+            t_clean = [int(i) for i in t if i != self.pad_index and i != self.bos_index]
+            p_len, t_len = len(p_clean), len(t_clean)
+            
+            self.stats["gen_len_sum"] += p_len
+            self.stats["ref_len_sum"] += t_len
+            self.stats["count"] += 1
+            
+            if p_len == 0:
+                self.stats["empty_count"] += 1
+                continue
+                
+            # EOS Placement (within first 3 tokens)
+            for step in [0, 1, 2]:
+                if len(p_clean) > step and p_clean[step] == self.eos_index:
+                    self.stats[f"eos_at_{step+1}"] += 1
+                    
+            if p_len < self.min_expected_len and any(i == self.eos_index for i in p_clean):
+                 self.stats["eos_before_min"] += 1
+                 
+            # UNK Rate
+            self.stats["unk_count"] += sum(1 for i in p_clean if i == self.unk_index)
+            self.stats["total_tokens"] += p_len
+            
+            # BOS Leakage (BOS appearing after position 0)
+            if self.bos_index != -1:
+                # Use 'p' as provided for leakage check on internal structure
+                leakage = (p_actual[1:] == self.bos_index).sum()
+                self.stats["bos_leakage"] += leakage
+                
+            # Repetition (Bigrams/Trigrams)
+            if p_len >= 2:
+                bigrams = [(p_clean[i], p_clean[i+1]) for i in range(p_len - 1)]
+                self.stats["repeat_bigram"] += (len(bigrams) - len(set(bigrams)))
+            if p_len >= 3:
+                trigrams = [(p_clean[i], p_clean[i+1], p_clean[i+2]) for i in range(p_len - 2)]
+                self.stats["repeat_trigram"] += (len(trigrams) - len(set(trigrams)))
+            self.stats["unique_tokens_sum"] += len(set(p_clean))
+
+    def compute(self) -> Dict[str, float]:
+        n = self.stats["count"]
+        if n == 0: return {}
+        m_gen = self.stats["gen_len_sum"] / n
+        m_ref = self.stats["ref_len_sum"] / n
+        total_tok = max(1, self.stats["total_tokens"])
+        return {
+            "mean_gen_len": m_gen, "mean_ref_len": m_ref,
+            "length_ratio": m_gen / m_ref if m_ref > 0 else 0,
+            "eos_rate": self.stats["eos_count"] / n,
+            "empty_rate": self.stats["empty_count"] / n,
+            "eos_at_1": self.stats["eos_at_1"] / n, "eos_at_2": self.stats["eos_at_2"] / n, "eos_at_3": self.stats["eos_at_3"] / n,
+            "unk_rate": self.stats["unk_count"] / total_tok,
+            "repeat_bigram_rate": self.stats["repeat_bigram"] / total_tok,
+            "repeat_trigram_rate": self.stats["repeat_trigram"] / total_tok,
+            "unique_token_ratio": self.stats["unique_tokens_sum"] / total_tok,
+            "bos_leakage_count": float(self.stats["bos_leakage"]),
+            "eos_before_min_rate": self.stats["eos_before_min"] / n
+        }
+
+    def reset(self):
+        self.stats = {
+            "gen_len_sum": 0, "ref_len_sum": 0, "count": 0, "eos_count": 0,
+            "empty_count": 0, "eos_at_1": 0, "eos_at_2": 0, "eos_at_3": 0,
+            "unk_count": 0, "total_tokens": 0, "bos_leakage": 0,
+            "repeat_bigram": 0, "repeat_trigram": 0, "unique_tokens_sum": 0,
+            "eos_before_min": 0
+        }
 
 class MetricManager:
     def __init__(self, metric_configs: List[Union[Dict[str, Any], str]]):
@@ -263,7 +362,11 @@ class MetricManager:
     def compute(self) -> Dict[str, float]:
         results = {}
         for name, m in self.metrics.items():
-            results[name] = m.compute()
+            val = m.compute()
+            if isinstance(val, dict):
+                results.update(val)
+            else:
+                results[name] = val
         return results
 
     def reset(self):

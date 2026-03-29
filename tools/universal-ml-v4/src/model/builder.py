@@ -96,7 +96,7 @@ class ModelBuilder:
                     return x
                     
                 @torch.no_grad()
-                def generate(self, x, max_length=128, bos_index=0, eos_index=0, memory_padding_mask=None):
+                def generate(self, x, max_length=128, bos_index=0, eos_index=0, pad_index=0, memory_padding_mask=None):
                     """Greedy autoregressive decoding with pre-allocated buffers for memory stability."""
                     memory = x
                     decoder_layer = None
@@ -117,8 +117,8 @@ class ModelBuilder:
                     
                     # 2. Setup targets with BOS Token
                     # REUSE OPTIMIZATION: Pre-allocate full TGT buffer to avoid 128 different tensor re-allocations
-                    # which fragments CUDA VRAM and causes the "Epoch 1 Peak Jump".
-                    tgt_buffer = torch.full((batch_size, max_length), 0, dtype=torch.long, device=device)
+                    # [v022] Fill with pad_index instead of hardcoded 0 to avoid BOS/EOS collisions
+                    tgt_buffer = torch.full((batch_size, max_length), pad_index, dtype=torch.long, device=device)
                     tgt_buffer[:, 0] = bos_index
                     
                     finished = torch.zeros(batch_size, dtype=torch.bool, device=device)

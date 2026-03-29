@@ -79,6 +79,11 @@ training:
     - type: TokenAccuracy
     - type: BLEU
     - type: chrF
+    - type: SequenceDiagnostics
+      pad_index: 0
+      eos_index: 2
+      unk_index: 0
+      min_expected_length: 3
   scheduler:
     type: linear_decay
     warmup_epochs: 12
@@ -200,7 +205,9 @@ model:
     vocab_size: 49152
 logging:
   use_tensorboard: true
+  log_predictions: 5
 checkpointing:
-  monitor_metric: val_SeqAccuracy
+  enabled: false
+  monitor_metric: val_chrF
   monitor_mode: max
   save_top_k: 3

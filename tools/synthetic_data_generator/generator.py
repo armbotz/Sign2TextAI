@@ -26,6 +26,29 @@ class SyntheticSampler:
         
         self.usage = {"templates": {}, "semantic": {}, "clips": {}}
         
+        # Intent Index: Which templates are driven by which slots
+        self.head_to_templates = {}
+        self._build_intent_index()
+
+    def _build_intent_index(self):
+        """
+        Identify the 'driving head' of each template.
+        Preference: Explicitly declared 'head_slot' > ACTION_* > MOTION_*.
+        """
+        for t in self.templates:
+            head = t.get("head_slot")
+            if not head:
+                # Heuristic: First Action or Motion slot
+                for slot in t["gloss_pattern"]:
+                    if slot in self.slot_pools and (slot.startswith("ACTION") or slot.startswith("MOTION")):
+                        head = slot
+                        break
+            
+            t["_head_slot"] = head # Internal cache
+            if head:
+                if head not in self.head_to_templates:
+                    self.head_to_templates[head] = []
+                self.head_to_templates[head].append(t)
     def reset_epoch(self, decay_factor=0.5):
         """
         Instead of clearing usage, we decay it.
@@ -95,13 +118,75 @@ class SyntheticSampler:
         if not valid_pool:
              raise ValueError(f"No usable isolated clip samples for any token in slot {slot_name} with verb={verb}")
              
-        # Quota enforcement
-        if self.max_semantic > 0:
-            unfilled = [t for t in valid_pool if self.usage["semantic"].get(t, 0) < self.max_semantic]
-            if unfilled:
-                valid_pool = unfilled
+    def _get_semantic_weights(self, pool):
+        """
+        Hybrid Balancing:
+        - Soft: Weight = 1 / (1 + usage)
+        - Hard: If usage >= max_semantic, weight = weight * 0.01 (loose cap)
+        """
+        weights = []
+        for t in pool:
+            usage = self.usage["semantic"].get(t, 0)
+            weight = 1.0 / (1.0 + usage)
+            
+            # Loose Hard Cap
+            if self.max_semantic > 0 and usage >= self.max_semantic:
+                weight *= 0.01
                 
-        chosen = self.rng.choice(valid_pool)
+            weights.append(weight)
+        return weights
+
+    def _choose_from_slot(self, slot_name, verb=None):
+        pool = self.slot_pools.get(slot_name, [])
+        if verb and slot_name.startswith("OBJECT_"):
+            base_pool = list(pool)
+            allowed = self.verb_masks.get(verb, {}).get("object_tokens", [])[:]
+            if not allowed:
+                 for dep in self.verb_masks.get(verb, {}).get("object_slots", []):
+                     if dep == slot_name:
+                         allowed.extend(self.slot_pools.get(dep, []))
+            
+            if allowed:
+                allowed = set(allowed)
+                inter = [x for x in base_pool if x in allowed]
+                pool = sorted(inter if inter else list(allowed))
+        elif verb and slot_name.startswith("PLACE_"):
+            allowed = []
+            for dep in self.verb_masks.get(verb, {}).get("place_slots", []):
+                 allowed.extend(self.slot_pools.get(dep, []))
+            if allowed:
+                pool = sorted(set(allowed))
+        elif verb and slot_name == "PERSON_TARGET":
+            allowed = []
+            for dep in self.verb_masks.get(verb, {}).get('person_slots', []):
+                 allowed.extend(self.slot_pools.get(dep, []))
+            if allowed:
+                 pool = sorted(set(allowed))
+                 
+        if not pool:
+            raise ValueError(f"No pool for slot {slot_name} with verb={verb}")
+            
+        # Check if samples exist in Arrow Index
+        valid_pool = []
+        for token in pool:
+             if token in self.index["semantic_to_surface"] and \
+                len(self.index["semantic_to_surface"][token]) > 0:
+                  
+                  has_samples = False
+                  for surf in self.index["semantic_to_surface"][token]:
+                       if len(self.index["surface_to_samples"].get(surf, [])) > 0:
+                           has_samples = True
+                           break
+                  if has_samples:
+                      valid_pool.append(token)
+                      
+        if not valid_pool:
+             raise ValueError(f"No usable isolated clip samples for any token in slot {slot_name} with verb={verb}")
+             
+        # Hybrid Selection
+        weights = self._get_semantic_weights(valid_pool)
+        chosen = self.rng.choices(valid_pool, weights=weights, k=1)[0]
+        
         self.usage["semantic"][chosen] = self.usage["semantic"].get(chosen, 0) + 1
         return chosen
         
@@ -109,39 +194,38 @@ class SyntheticSampler:
         # Apply deterministic seed for this specific sample
         self.rng.seed(sample_seed)
         
-        valid = [t for t in self.templates if t.get("curriculum_stage", "phase_z") <= phase]
+        # 1. Filter viable templates by phase
+        viable_templates = [t for t in self.templates if t.get("curriculum_stage", "phase_z") <= phase]
         
-        # Template quota enforcement
+        # Pass A: Template Selection (Quota aware)
         if self.max_template > 0:
-            unfilled = [t for t in valid if self.usage["templates"].get(t["name"], 0) < self.max_template]
+            unfilled = [t for t in viable_templates if self.usage["templates"].get(t["name"], 0) < self.max_template]
             if not unfilled:
-                # If all templates are full, we gently reset template quotas to keep generating
                 self.usage["templates"] = {}
-                unfilled = valid
-            valid = unfilled
+                unfilled = viable_templates
+            viable_templates = unfilled
             
-        weights = [t.get("sampling_weight", 1.0) for t in valid]
-        t = self.rng.choices(valid, weights=weights, k=1)[0]
+        weights = [t.get("sampling_weight", 1.0) for t in viable_templates]
+        t = self.rng.choices(viable_templates, weights=weights, k=1)[0]
         
         # Increment template quota
         self.usage["templates"][t["name"]] = self.usage["templates"].get(t["name"], 0) + 1
         
+        # Pass B: Intent/Head Selection
         mapping = {}
+        head_slot = t.get("_head_slot")
         current_verb = None
+        
+        if head_slot:
+            # Pick the semantic head first to drive the narrative
+            current_verb = self._choose_from_slot(head_slot)
+            mapping[head_slot] = current_verb
+            
         semantic_glosses = []
         surface_glosses = []
         clip_recipes = []
         
-        # Pass 1: find verb
-        for token in t["gloss_pattern"]:
-             if token in self.slot_pools and (token.startswith("ACTION") or token.startswith("MOTION")):
-                   current_verb = self._choose_from_slot(token)
-                   mapping[token] = current_verb
-             elif token in self.verb_masks:
-                   current_verb = token
-                   mapping[token] = token
-                   
-        # Pass 2: fill everything else
+        # Pass C: Fill everything else
         for token in t["gloss_pattern"]:
              if token in mapping:
                  semantic_val = mapping[token]
@@ -158,22 +242,19 @@ class SyntheticSampler:
              surface_opts = [o for o in surface_opts if len(self.index["surface_to_samples"].get(o, [])) > 0]
              
              if not surface_opts:
-                 return None # Abort this sample, we omit words we lack samples for
+                 return None
                  
              chosen_surf = self.rng.choice(surface_opts)
              surface_glosses.append(chosen_surf)
-             
              clip_opts = self.index["surface_to_samples"][chosen_surf]
              
-             # Clip quota enforcement
              if self.max_clip > 0:
                  unfilled_clips = [c for c in clip_opts if self.usage["clips"].get(c["row_index"], 0) < self.max_clip]
                  if unfilled_clips:
                      clip_opts = unfilled_clips
-                     
+                      
              chosen_clip = self.rng.choice(clip_opts)
              self.usage["clips"][chosen_clip["row_index"]] = self.usage["clips"].get(chosen_clip["row_index"], 0) + 1
-             
              clip_recipes.append(chosen_clip)
              
         english = t["english_pattern"]

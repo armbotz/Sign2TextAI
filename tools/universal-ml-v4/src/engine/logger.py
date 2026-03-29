@@ -20,7 +20,13 @@ class ConsoleBackend(AbstractBackend):
         self.logger = logging.getLogger("ConsoleLogger")
 
     def log_metrics(self, metrics: Dict[str, float], step: int):
-        msg = f"Step {step}: " + " | ".join([f"{k}: {v:.4f}" for k, v in metrics.items()])
+        formatted = []
+        for k, v in metrics.items():
+            if k == "lr":
+                formatted.append(f"{k}: {v:.2e}")
+            else:
+                formatted.append(f"{k}: {v:.4f}")
+        msg = f"Step {step}: " + " | ".join(formatted)
         self.logger.info(msg)
 
 class TensorBoardBackend(AbstractBackend):

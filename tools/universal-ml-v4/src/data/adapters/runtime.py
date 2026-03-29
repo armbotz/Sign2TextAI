@@ -140,27 +140,18 @@ class RuntimeDataAdapter(AbstractDataAdapter):
         text = row.get("text", "")
         
         # Only tokenize in seq2seq mode
-        if self.task_mode == "seq2seq":
-            if not hasattr(self, 'hf_tokenizer'):
-                from transformers import AutoTokenizer
-                # Future compatibility: allow config, default to user's choice
-                tokenizer_name = self.config.get("tokenizer_name", "HuggingFaceTB/SmolLM2-135M")
-                try:
-                    self.hf_tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
-                    # For teacher forcing and batching:
-                    if self.hf_tokenizer.pad_token_id is None:
-                        self.hf_tokenizer.pad_token = self.hf_tokenizer.eos_token
-                        self.hf_tokenizer.pad_token_id = self.hf_tokenizer.eos_token_id
-                except Exception as e:
-                    print(f"Failed loading HF tokenizer {tokenizer_name}: {e}")
-                    raise e
-                    
-            if not text:
-                text = row.get("sentence", "") # Fallback to gloss sequence if English is missing
-                
-            # Tokenize target text. add_special_tokens=True adds <BOS> / <EOS> if model uses them
-            encoded = self.hf_tokenizer(text, add_special_tokens=True)
-            tokens_tensor = torch.tensor(encoded["input_ids"], dtype=torch.long)
+        if self.task_mode == "seq2seq" and self.tokenizer:
+            # Tokenize target text. 
+            # We explicitly add BOS/EOS to guarantee alignment, regardless of HF defaults.
+            encoded = self.tokenizer.tokenizer(text, add_special_tokens=False, truncation=True)
+            ids = encoded["input_ids"]
+            
+            # Explicit Framing: [BOS, ...ids, EOS]
+            bos_id = self.tokenizer.bos_token_id
+            eos_id = self.tokenizer.eos_token_id
+            
+            final_ids = [bos_id] + ids + [eos_id]
+            tokens_tensor = torch.tensor(final_ids, dtype=torch.long)
         else:
             tokens_tensor = torch.tensor([], dtype=torch.long)
 
@@ -195,5 +186,6 @@ class RuntimeDataAdapter(AbstractDataAdapter):
             "keypoints": kp,
             "tokens": tokens_tensor,
             "class_id": torch.tensor(class_id, dtype=torch.long),
-            "text": text # Keep original text for debugging
+            "text": text, # Keep original text for debugging
+            "metadata": metadata
         }

@@ -59,6 +59,7 @@ class LoggingConfig(BaseModel):
 
 class CheckpointConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
+    enabled: bool = Field(True, description="Enable model saving")
     monitor_metric: str = Field("val_loss", description="Metric to monitor")
     monitor_mode: str = Field("min", description="min or max")
     save_top_k: int = Field(1, ge=1, description="Number of best checkpoints to keep")

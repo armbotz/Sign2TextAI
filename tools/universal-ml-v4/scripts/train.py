@@ -94,8 +94,20 @@ def prepare_data_if_missing(config):
     val_path = config.data.val_path
     force = getattr(config.data, "force_reprocess", False)
     
-    if force or not os.path.exists(train_path) or not os.path.exists(val_path):
-        reason = "force_reprocess=true" if force else "Arrow files missing"
+    # If using generative training, we don't need a static training arrow file to exist.
+    is_generative = getattr(config.data, "generative_training", False)
+    
+    train_missing = not os.path.exists(train_path) if not is_generative else False
+    val_missing = not os.path.exists(val_path)
+
+    if force or train_missing or val_missing:
+        if force:
+            reason = "force_reprocess=true"
+        elif train_missing:
+            reason = f"Training Arrow file missing: {train_path}"
+        else:
+            reason = f"Validation Arrow file missing: {val_path}"
+            
         logger.info(f"{reason}. Running ASLProcessor...")
         processor_config = {
             "num_workers": config.system.num_workers,
@@ -407,8 +419,38 @@ def main():
         # Only instantiate tokenizer for seq2seq mode if explicitly provided (HF format)
         from src.data.adapters.runtime import RuntimeDataAdapter
         if task_mode == "seq2seq" and getattr(config.data, "tokenizer_name", None):
-            from src.data.tokenizer import TokenizerWrapper
-            tokenizer = TokenizerWrapper(config.data.tokenizer_name)
+            from src.data.tokenizer import get_tokenizer
+            tokenizer = get_tokenizer(config.data.tokenizer_name)
+            
+            # Sync Special Tokens from HF Tokenizer
+            config.data.pad_token_id = tokenizer.pad_token_id
+            config.data.bos_token_id = tokenizer.bos_token_id
+            config.data.eos_token_id = tokenizer.eos_token_id
+            
+            # [v022] Sync Vocab Size (resized) to Model Layers
+            new_vocab_size = tokenizer.vocab_size
+            if hasattr(config.model, "layers"):
+                for layer in config.model.layers:
+                    if "vocab_size" in layer:
+                        layer["vocab_size"] = new_vocab_size
+                        logger.info(f"Sync: Updated {layer['type']} vocab_size to {new_vocab_size}")
+
+            # [v022] Sync Metric Indices (SequenceDiagnostics)
+            if hasattr(config.training, "metrics"):
+                for m_conf in config.training.metrics:
+                    # Metrics are Pydantic models (MetricConfig) with extra="allow"
+                    if getattr(m_conf, "type", None) == "SequenceDiagnostics":
+                        m_conf.pad_index = tokenizer.pad_token_id
+                        m_conf.eos_index = tokenizer.eos_token_id
+                        logger.info(f"Sync: Updated SequenceDiagnostics indices (PAD={m_conf.pad_index}, EOS={m_conf.eos_index})")
+
+            # Remove legacy blank_index semantics for seq2seq to avoid confusion
+            if hasattr(config.data, "blank_index"):
+                delattr(config.data, "blank_index")
+                
+            logger.info(f"Seq2Seq Token Sync: PAD={config.data.pad_token_id}, BOS={config.data.bos_token_id}, EOS={config.data.eos_token_id}, VOCAB={new_vocab_size}")
+            if config.data.pad_token_id == config.data.eos_token_id or config.data.pad_token_id == config.data.bos_token_id:
+                 logger.warning("Triple Collision Detected! Pad token ID is not unique. You should check the tokenizer configuration.")
         else:
             tokenizer = None
             logger.info(f"Task mode: {task_mode} — skipping HF tokenizer (native sequence mappings will be used)")
@@ -472,6 +514,7 @@ def main():
             "max_vram_tokens": max_vram_tokens,
             "drop_last": getattr(train_conf, "drop_last", False),
             "feature_engineering": [], # MOVED TO GPU
+            "pad_token_id": config.data.pad_token_id if hasattr(config.data, "pad_token_id") else None,
         }
         
         if not is_eval_only:
@@ -507,7 +550,19 @@ def main():
                 feature_eng_blocks.append(block_cls(conf))
                 
         config_dict = config.model_dump()
+        
+        # Ensure special tokens are reflected in the final runner config
+        if tokenizer:
+            if "data" not in config_dict: config_dict["data"] = {}
+            # Force the IDs from the actual tokenizer object into the runner's dictionary
+            config_dict["data"]["pad_token_id"] = tokenizer.pad_token_id
+            config_dict["data"]["bos_token_id"] = tokenizer.bos_token_id
+            config_dict["data"]["eos_token_id"] = tokenizer.eos_token_id
+            logger.info(f"Runner Config Sync: PAD={config_dict['data']['pad_token_id']}, BOS={config_dict['data']['bos_token_id']}, EOS={config_dict['data']['eos_token_id']}")
+            
         runner = DeepLearningRunner(config_dict)
+        if tokenizer:
+            runner.tokenizer = tokenizer
         
         # Pass them to runner to execute on GPU
         runner.setup_preprocessors(augmentations, feature_eng_blocks)
@@ -521,6 +576,7 @@ def main():
             logger.info("Initializing eval-only pass (skipping training)...")
             runner.train_loader = train_loader_block.loader if train_loader_block else None
             runner.val_loader = val_loader_block.loader
+            runner.tokenizer = tokenizer
             metrics = runner.validate()
             logger.info(f"Evaluation Results: {metrics}")
             return
@@ -529,7 +585,8 @@ def main():
         runner.run(
             train_loader=train_loader_block.loader, 
             val_loader=val_loader_block.loader,
-            max_batches=args.max_batches
+            max_batches=args.max_batches,
+            tokenizer=tokenizer
         )
         
     except Exception as e:
