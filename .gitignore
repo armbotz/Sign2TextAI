@@ -16,6 +16,21 @@ venv/
 
 # macOS
 .DS_Store
+Thumbs.db
+*.icloud
+
+# Mobile & Native
+.expo/
+.gradle/
+android/
+ios/
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+.metro-health-check*
 
 # Ignore everything under data/ but keep the .gitkeep if present
 data/**
@@ -44,5 +59,4 @@ htmlcov/
 .idea/
 .vscode/
 
-package-lock.json
 presentation/
