@@ -46,3 +46,13 @@ htmlcov/
 
 package-lock.json
 presentation/
+
+# Synthetic Data Generator
+tools/synthetic_data_generator/debug_renders/
+tools/synthetic_data_generator/*.arrow
+tools/synthetic_data_generator/*.mp4
+tools/synthetic_data_generator/recipe_manifest*
+tools/synthetic_data_generator/index_cache.json
+
+# Universal ML v4
+tools/universal-ml-v4/diagnostic_results/
