@@ -17,9 +17,9 @@ jaxlib==0.4.30
 joblib==1.4.2
 kiwisolver==1.4.5
 matplotlib>=3.9.2
-mediapipe==0.10.14
+mediapipe==0.10.21
 ml-dtypes==0.4.0
-numpy==2.0.1
+numpy==1.26.4
 opencv-contrib-python==4.10.0.84
 opencv-python==4.10.0.84
 opt-einsum==3.3.0
@@ -44,6 +44,12 @@ google-cloud-speech
 google-cloud-texttospeech
 httpx
 itsdangerous
+rtmlib
+aiortc
+aiohttp
+google-generativeai
+python-dotenv
+
 python-multipart
 PyYAML
 torch

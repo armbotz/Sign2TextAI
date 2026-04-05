@@ -97,6 +97,11 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionStartedAt: null,
     voiceFromLang: 'en',
     voiceToLang: 'en',
+    peerConnection: null,
+    sseSource: null,
+    sseController: null,
+    currentGlosses: '',
+    lastGlossesBeforeTranslate: '',
     aslTimer: null,
     aslBusy: false,
     aslLastPrediction: '',
@@ -273,23 +278,85 @@ document.addEventListener('DOMContentLoaded', () => {
   // -----------------------------
   // Backend endpoints
   // -----------------------------
-  const meta = document.querySelector('meta[name="backend-base"]');
-  const BACKEND_HTTP_BASE = (window.APP_CONFIG?.BACKEND || meta?.content || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+  let BACKEND_HTTP_BASE = window.APP_CONFIG?.BACKEND || 'http://127.0.0.1:8000';
+  let BACKEND_WS_URL = '';
+  let TRANSLATE_URL = '';
+  let TTS_URL = '';
+  let HEALTH_URL = '';
 
-  const BACKEND_WS_URL = (() => {
+  function updateBackendUrls(base) {
+    BACKEND_HTTP_BASE = base.replace(/\/+$/, '');
     try {
       const u = new URL(BACKEND_HTTP_BASE);
       const wsOrigin = u.origin.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return `${wsOrigin}/ws/stt`;
+      BACKEND_WS_URL = `${wsOrigin}/ws/stt`;
     } catch {
-      const base = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-      return `${base.replace(/\/+$/, '')}/ws/stt`;
+      const b = BACKEND_HTTP_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+      BACKEND_WS_URL = `${b.replace(/\/+$/, '')}/ws/stt`;
     }
-  })();
+    TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
+    TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
+    HEALTH_URL = `${BACKEND_HTTP_BASE}/`;
+    
+    // Also update global config if needed by other modules
+    if (window.APP_CONFIG) window.APP_CONFIG.BACKEND = BACKEND_HTTP_BASE;
+  }
 
-  const TRANSLATE_URL = `${BACKEND_HTTP_BASE}/api/translate`;
-  const TTS_URL = `${BACKEND_HTTP_BASE}/api/tts`;
-  const HEALTH_URL = `${BACKEND_HTTP_BASE}/health`;
+  updateBackendUrls(BACKEND_HTTP_BASE);
+
+  async function ensureBackendReachable() {
+    // 1. Try currently configured URL
+    let health = await backendHealthCheck(2000);
+    if (health.ok) return true;
+
+    // 2. If it's not the default local, try local
+    const localHost = 'http://127.0.0.1:8000';
+    if (BACKEND_HTTP_BASE !== localHost) {
+      console.log("Trying local fallback...");
+      const oldBase = BACKEND_HTTP_BASE;
+      updateBackendUrls(localHost);
+      health = await backendHealthCheck(1500);
+      if (health.ok) {
+        localStorage.removeItem('demo_api_url');
+        return true;
+      }
+      updateBackendUrls(oldBase); // Restore
+    }
+
+    // 3. Prompt for ngrok
+    const promptMsg = "Could not connect to API at " + BACKEND_HTTP_BASE + "\n\nPlease enter the ngrok URL (e.g. https://xyz.ngrok-free.app):";
+    const newUrl = prompt(promptMsg, BACKEND_HTTP_BASE.includes('ngrok') ? BACKEND_HTTP_BASE : '');
+    
+    if (newUrl && newUrl.trim()) {
+      const cleanUrl = newUrl.trim().replace(/\/$/, '');
+      updateBackendUrls(cleanUrl);
+      health = await backendHealthCheck(2500);
+      if (health.ok) {
+        localStorage.setItem('demo_api_url', cleanUrl);
+        alert("Connected to " + cleanUrl);
+        return true;
+      } else {
+        alert("Failed to connect to " + cleanUrl + ". Please try again.");
+        return ensureBackendReachable(); // Recursive retry
+      }
+    }
+    
+    return false;
+  }
+
+  const resetApiBtn = document.getElementById('reset-api-button');
+  if (resetApiBtn) {
+    resetApiBtn.addEventListener('click', () => {
+      const current = localStorage.getItem('demo_api_url') || 'http://127.0.0.1:8000';
+      const n = prompt("Reset API URL:", current);
+      if (n !== null) {
+        const clean = n.trim() || 'http://127.0.0.1:8000';
+        localStorage.setItem('demo_api_url', clean);
+        updateBackendUrls(clean);
+        location.reload();
+      }
+    });
+  }
 
   // ---- HISTORY ----
   let selectedHistoryId = null;
@@ -570,7 +637,8 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'GET',
         signal: ctrl.signal,
         cache: 'no-store',
-        credentials: 'include',
+        credentials: 'omit',
+        headers: { 'ngrok-skip-browser-warning': 'true' }, // Bypass ngrok landing page
       });
       if (!res.ok) return { ok: false, status: res.status };
       const data = await res.json().catch(() => ({}));
@@ -785,7 +853,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function enqueueTts(text, lang) {
     if (!tts.enabled) return;
     if (!appState.running || appState.paused) return;
-    if (!shouldTranslate()) return;
 
     const clean = (text || '').trim();
     if (!clean) return;
@@ -839,7 +906,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (pauseBtn) pauseBtn.disabled = lock || !appState.running || appState.paused;
     if (resumeBtn) resumeBtn.disabled = lock || !appState.running || !appState.paused;
     if (stopBtn) stopBtn.disabled = lock || !appState.running;
-    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty);
+    
+    // Clear button should be enabled if there is ANY text in the transcript
+    const hasText = captions && captions.getText && captions.getText().trim().length > 0;
+    if (clearBtn) clearBtn.disabled = lock || (!appState.running && !dirty && !hasText);
 
     updateLanguageUI();
   }
@@ -882,15 +952,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (uiStatusText) {
       let uiText;
-      if (!appState.running) uiText = 'Ready • Press Start to begin';
-      else if (appState.paused) uiText = 'Paused • Press Resume to continue';
-      else {
+      if (!appState.running) {
+        uiText = appState.busy ? 'Connecting… (Backend handshake)' : 'Ready • Press Start to begin';
+      } else if (appState.paused) {
+        uiText = 'Paused • Press Resume to continue';
+      } else {
         if (appState.mode === 'speech') {
           uiText = shouldTranslate()
             ? `Translating… (Voice: ${langLabel(from)} → ${langLabel(to)})`
             : `Listening… (Voice: ${langLabel(from)})`;
         } else {
-          uiText = 'Translating… (ASL → English)';
+          // If there are glosses, show them plus translating state
+          if (appState.currentGlosses && appState.currentGlosses !== "NOTHING") {
+            uiText = `Signs: ${appState.currentGlosses} ➔ Translating…`;
+          } else {
+            uiText = 'Translating… (ASL → English)';
+          }
         }
       }
       uiStatusText.textContent = uiText;
@@ -917,8 +994,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function startSpeechPipeline() {
-    const health = await backendHealthCheck(1800);
-    if (!health.ok) throw new Error('Backend not reachable.');
+    try {
+      const ok = await ensureBackendReachable();
+      if (!ok) throw new Error('Backend not reachable after check.');
+    } catch (e) {
+      console.error("Health check error:", e);
+      throw new Error('Backend not reachable: ' + e.message);
+    }
 
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     appState.micStream = stream;
@@ -956,173 +1038,170 @@ document.addEventListener('DOMContentLoaded', () => {
     abortInFlight();
   }
 
-  async function startAslPipeline(keepCamera = false) {
-    if (!keepCamera || !appState.camStream) {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-      appState.camStream = stream;
-      if (videoEl) videoEl.srcObject = stream;
-      if (videoEl) await videoEl.play().catch(() => { });
+  async function startAslPipeline() {
+    try {
+      const ok = await ensureBackendReachable();
+      if (!ok) throw new Error('Backend not reachable after check.');
+    } catch (e) {
+      console.error("Health check error:", e);
+      throw new Error('Backend not reachable: ' + e.message);
     }
-    appState.abort = new AbortController();
-    appState.aslLastPrediction = '';
-    appState.aslLastAt = 0;
-    appState.aslPendingStep = false;
-    appState.aslFrameBuffer = [];
-    appState.aslStats = { sent: 0, completed: 0, droppedBusy: 0, avgLatencyMs: 0, lastFramesPerWindow: 0, apiErrors: 0 };
-    appState.aslSkippedTicks = 0;
-    appState.aslBackoffUntil = 0;
-    appState.aslLastError = '';
 
-    const captureFrameDataUrl = () => {
-      if (!videoEl || videoEl.readyState < 2) return '';
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(160, Math.floor(videoEl.videoWidth || 320));
-      canvas.height = Math.max(120, Math.floor(videoEl.videoHeight || 240));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return '';
-      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL('image/jpeg', 0.65);
-    };
+    if (uiStatusText) uiStatusText.textContent = "Starting camera...";
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+    appState.camStream = stream;
+    if (videoEl) videoEl.srcObject = stream;
+    if (videoEl) await videoEl.play().catch(() => { });
 
-    const sampleFrame = () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      const ts = Date.now();
-      const frame = captureFrameDataUrl();
-      if (!frame) return;
-      appState.aslFrameBuffer.push({ ts, frame });
-      const keepMs = Math.max(4000, getAslWindowMs() * 3);
-      appState.aslFrameBuffer = appState.aslFrameBuffer.filter(x => (ts - x.ts) <= keepMs);
-    };
+    if (uiStatusText) uiStatusText.textContent = "Negotiating connection (WebRTC)...";
+    appState.peerConnection = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    stream.getTracks().forEach(track => appState.peerConnection.addTrack(track, stream));
 
-    const processStep = async () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      const now = Date.now();
-      if (now < appState.aslBackoffUntil) return;
-      const windowMs = getAslWindowMs();
-      const minConf = getAslMinConfidence();
-      let frames = appState.aslFrameBuffer
-        .filter(x => (now - x.ts) <= windowMs)
-        .map(x => x.frame);
+    const offer = await appState.peerConnection.createOffer();
+    await appState.peerConnection.setLocalDescription(offer);
 
-      // Cap payload size to keep request latency bounded on CPU.
-      const MAX_FRAMES_PER_WINDOW = 24;
-      if (frames.length > MAX_FRAMES_PER_WINDOW) {
-        const stride = Math.ceil(frames.length / MAX_FRAMES_PER_WINDOW);
-        frames = frames.filter((_, i) => i % stride === 0).slice(-MAX_FRAMES_PER_WINDOW);
-      }
+    await new Promise((resolve) => {
+        if (appState.peerConnection.iceGatheringState === 'complete') return resolve();
+        appState.peerConnection.onicegatheringstatechange = () => {
+            if (appState.peerConnection.iceGatheringState === 'complete') resolve();
+        };
+        setTimeout(resolve, 2000);
+    });
 
-      if (!frames.length) return;
+    if (uiStatusText) uiStatusText.textContent = "Handshaking with backend...";
+    const finalOffer = appState.peerConnection.localDescription || offer;
+    const res = await fetch(`${BACKEND_HTTP_BASE}/offer`, {
+        method: 'POST',
+        headers: { 
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true' // Bypass ngrok landing page
+        },
+        body: JSON.stringify({ sdp: finalOffer.sdp, type: finalOffer.type }),
+    });
+    
+    if (res.ok) {
+        const answer = await res.json();
+        await appState.peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+    } else {
+        throw new Error("Backend /offer rejected: " + await res.text());
+    }
 
-      appState.aslBusy = true;
-      const started = performance.now();
-      appState.aslStats.sent += 1;
-      appState.aslStats.lastFramesPerWindow = frames.length;
-      try {
-        const res = await fetch(`${BACKEND_HTTP_BASE}/api/asl/predict_frames`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          signal: appState.abort?.signal,
-          body: JSON.stringify({ frames, top_k: 3 }),
-        });
-        if (!res.ok) {
-          let detail = `ASL API ${res.status}`;
-          try {
-            const errData = await res.json();
-            if (errData?.detail) detail = String(errData.detail);
-          } catch { }
-          appState.aslStats.apiErrors += 1;
-          appState.aslLastError = detail;
-          if (res.status === 503) {
-            // Prevent hammering while model is unavailable/loading.
-            appState.aslBackoffUntil = Date.now() + 2000;
-          }
-          if (uiStatusText) uiStatusText.textContent = `ASL error: ${detail}`;
-          return;
+    if (uiStatusText) uiStatusText.textContent = "Opening stream...";
+    const res2 = await fetch(`${BACKEND_HTTP_BASE}/start`, {
+        method: 'POST',
+        headers: { 
+            'Content-Type': 'application/json',
+            'ngrok-skip-browser-warning': 'true' // Bypass ngrok landing page
+        },
+        body: JSON.stringify({}),
+    });
+    if (!res2.ok) {
+        const errData = await res2.json().catch(() => ({}));
+        const errMsg = errData.error || "Unknown Error";
+        console.error("Backend /start failed:", res2.status, errMsg);
+
+        const ok = await ensureBackendReachable();
+        if (ok) return startAslPipeline(); // Retry with new URL
+        throw new Error(`Backend /start rejected (${res2.status}): ${errMsg}`);
+    }
+
+    // Replace EventSource with a fetch-based stream reader to support custom headers
+    const sseCtrl = new AbortController();
+    appState.sseController = sseCtrl;
+    
+    (async () => {
+        try {
+            const response = await fetch(`${BACKEND_HTTP_BASE}/stream`, {
+                headers: { 'ngrok-skip-browser-warning': 'true' },
+                signal: sseCtrl.signal
+            });
+            
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split("\n\n");
+                buffer = lines.pop(); // Keep partial line in buffer
+                
+                for (const line of lines) {
+                    if (line.startsWith("event: ")) {
+                        const eventMatch = line.match(/^event: (.*)\ndata: (.*)$/m);
+                        if (eventMatch) {
+                            const eventType = eventMatch[1];
+                            const eventData = JSON.parse(eventMatch[2]);
+                            handleSseEvent(eventType, eventData);
+                        }
+                    }
+                }
+            }
+        } catch (err) {
+            if (err.name !== 'AbortError') console.error("SSE stream error:", err);
         }
-        const data = await res.json();
-        const text = String(data?.prediction || '').trim();
-        const confidence = Number(data?.confidence || 0);
-        console.log(`[ASL API] Predicted: "${text}" with ${(confidence * 100).toFixed(1)}% confidence. Output: `, data.topK);
-        if (!text || confidence < minConf) return;
-
-        const minGap = Math.max(450, Math.floor(windowMs * 0.9));
-        if (text === appState.aslLastPrediction && (now - appState.aslLastAt) < minGap) return;
-        appState.aslLastPrediction = text;
-        appState.aslLastAt = now;
-        await handleFinalTranscript(text);
-      } catch (err) {
-        if (err?.name === 'AbortError') return;
-        // keep ASL mode resilient even when backend is warming up
-        appState.aslStats.apiErrors += 1;
-        appState.aslLastError = 'ASL request failed';
-        appState.aslBackoffUntil = Date.now() + 1200;
-      } finally {
-        const dt = performance.now() - started;
-        appState.aslStats.completed += 1;
-        appState.aslStats.avgLatencyMs =
-          (appState.aslStats.avgLatencyMs * 0.8) + (dt * 0.2);
-        appState.aslBusy = false;
-        if (appState.aslSkippedTicks > 0) {
-          appState.aslStats.droppedBusy += appState.aslSkippedTicks;
-          appState.aslSkippedTicks = 0;
-        }
-        setStatusForState();
-        if (appState.aslPendingStep) {
-          appState.aslPendingStep = false;
-          processStep().catch(() => { });
-        }
-      }
-    };
-
-    let activeApiRequests = 0;
-
-    const tick = async () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      if (activeApiRequests >= 10) {
-        if (uiStatusText) uiStatusText.textContent = "ASL Error: Model overloaded. Restarting stream...";
-        stopAslPipeline(true);
-        setTimeout(() => startAslPipeline(true).catch(() => { }), 1000);
-        return;
-      }
-      activeApiRequests++;
-      try {
-        await processStep();
-      } finally {
-        activeApiRequests--;
-      }
-    };
-
-    const scheduleTick = () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      const stepMs = Math.max(200, getAslStepMs());
-      appState.aslTimer = window.setTimeout(() => {
-        scheduleTick(); // immediately queue the next tick exactly on time
-        tick().catch(() => { }); // fire the API request asynchronously
-      }, stepMs);
-    };
-
-    const sampleMs = Math.max(40, Math.floor(getAslWindowMs() / 20)); // Ensure ~20 frames per window independently of step hop
-    appState.aslFrameSampler = window.setInterval(sampleFrame, sampleMs);
-    sampleFrame();
-    tick().catch(() => { });
-    scheduleTick();
+    })();
   }
 
-  function stopAslPipeline(keepCamera = false) {
-    if (appState.aslTimer) {
-      clearTimeout(appState.aslTimer);
-      appState.aslTimer = null;
+  function handleSseEvent(eventType, data) {
+    if (eventType === 'gloss_updated') {
+        if (data.gloss_str && data.gloss_str !== "NOTHING") {
+            appState.currentGlosses = data.gloss_str;
+            if (uiStatusText) {
+                uiStatusText.textContent = `Signs: ${data.gloss_str}`;
+            }
+        }
+    } else if (eventType === 'sentence_boundary') {
+        if (uiStatusText) {
+            const glosses = appState.currentGlosses || "pending";
+            appState.lastGlossesBeforeTranslate = glosses;
+            // Clear current glosses so we know we are waiting for next sentence
+            appState.currentGlosses = ''; 
+            uiStatusText.textContent = `Signs: ${glosses} ➔ Translating...`;
+        }
+    } else if (eventType === 'translation') {
+        if (data.english) {
+            captions.appendLine(data.english);
+            dirty = true;
+            enqueueTts(data.english, 'en');
+            
+            // Only update status bar if we haven't already started showing new glosses
+            if (uiStatusText && (!appState.currentGlosses || appState.currentGlosses === "NOTHING")) {
+                const prevGlosses = appState.lastGlossesBeforeTranslate;
+                uiStatusText.textContent = `Signs: ${prevGlosses} ➔ ${data.english}`;
+                
+                setTimeout(() => {
+                    // Only reset if we still haven't started a new bunch of signs
+                    if (!appState.currentGlosses || appState.currentGlosses === "NOTHING") {
+                        setStatusForState();
+                    }
+                }, 3500);
+            }
+        }
     }
-    if (appState.aslFrameSampler) {
-      clearInterval(appState.aslFrameSampler);
-      appState.aslFrameSampler = null;
+  }
+
+  function stopAslPipeline() {
+    fetch(`${BACKEND_HTTP_BASE}/stop`, { 
+        method: 'POST',
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+    }).catch(() => {});
+    if (appState.sseController) {
+        appState.sseController.abort();
+        appState.sseController = null;
     }
-    appState.aslFrameBuffer = [];
-    if (!keepCamera) {
-      try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
-      appState.camStream = null;
+    if (appState.sseSource) {
+        appState.sseSource.close();
+        appState.sseSource = null;
     }
+    if (appState.peerConnection) {
+        appState.peerConnection.close();
+        appState.peerConnection = null;
+    }
+    try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
+    appState.camStream = null;
   }
 
   async function switchMode(next) {
@@ -1184,7 +1263,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function pausePipeline() {
     if (!appState.running || appState.paused) return;
-    if (appState.mode === 'speech') pauseSpeechPipeline();
+    if (appState.mode === 'speech') {
+        pauseSpeechPipeline();
+    } else if (appState.camStream) {
+        appState.camStream.getTracks().forEach(t => t.enabled = false);
+        if (uiStatusText) uiStatusText.textContent = "Paused (ASL)";
+    }
     appState.paused = true;
 
     stopTtsNow();
@@ -1193,7 +1277,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function resumePipeline() {
     if (!appState.running || !appState.paused) return;
-    if (appState.mode === 'speech') resumeSpeechPipeline();
+    if (appState.mode === 'speech') {
+        resumeSpeechPipeline();
+    } else if (appState.camStream) {
+        appState.camStream.getTracks().forEach(t => t.enabled = true);
+        if (uiStatusText) uiStatusText.textContent = "Resumed (ASL)";
+    }
     appState.paused = false;
     setStatusForState();
   }
@@ -1251,11 +1340,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function clearCaptions() {
-    const text = captions.getText();
-    if (!text.trim()) return;
-    if (confirm('Clear captions?')) {
+    const text = (captions.getText() || '').trim();
+    if (!text) return;
+    
+    if (confirm('Clear transcript?')) {
       captions.clearAll();
+      fetch(`${BACKEND_HTTP_BASE}/clear`, { method: 'POST' }).catch(() => {});
+      if (uiStatusText) uiStatusText.textContent = "Transcript cleared. Ready.";
       dirty = false;
+      setStatusForState();
     }
   }
 

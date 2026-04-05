@@ -1,92 +1,62 @@
-# Web app (local dev)
+# Sign2TextAI Web Interface
 
-## Run (no Google OAuth)
+The Sign2TextAI Web Interface is a lightweight, high-performance vanilla JavaScript application that provides real-time American Sign Language (ASL) and Speech-to-Text (STT) translation.
 
-### 1) Backend (FastAPI)
+## 🚀 Key Features
 
-Create a file at `apps/web/backend/.env`:
+- **Dual-Mode Translation:** Switch between ASL sign recognition and speech-to-text.
+- **ASL Recognition:** Integrated with the Sign2TextAI backend via Server-Sent Events (SSE) for low-latency gloss updates and translations.
+- **Speech-to-Text (STT):** Continuous speech recognition using the Google Cloud Speech-to-Text API.
+- **Live Captions:** Real-time feedback with adjustable font sizes.
+- **Text-to-Speech (TTS):** Optionally speaks out translated text using the backend TTS engine.
+- **Session History:** Locally stores translation blocks for easy review, copying, and saving.
+- **Mobile-Responsive:** Adaptive UI using modern CSS for desktop and mobile browsers.
 
-```env
-AUTH_REQUIRED=false
-FRONTEND_ORIGIN=http://127.0.0.1:5500
-SESSION_SECRET=dev_change_me
-ASL_API_ENABLED=true
-# Optional overrides:
-# ASL_MODEL_CONFIG=../../tools/universal-ml-v4/config/asl_signnet_v16a_ctr_conformer_best.yaml
-# ASL_MODEL_CHECKPOINT=../../tools/universal-ml-v4/experiments/2026-03-08/asl_signnet_v16a_ctr_v001/checkpoints/best_val_Accuracy.ckpt
-# ASL_GLOSS_VOCAB=../../data/training_ready/asl_citizen_arrow/gloss_vocab.json
-```
+## 🏗️ Architecture
 
-Start the backend:
+The app is built using clean, modular vanilla JavaScript:
 
-```powershell
-# from repo root
-cd .\Sign2TextAI
-.\tools\universal-ml-v4\.venv\Scripts\activate
-cd .\apps\web\backend
-python -m uvicorn stt_backend:app --host 127.0.0.1 --port 8000 --reload
-```
+- **`app.js`:** Main application controller managing UI state, backend communication, and event routing.
+- **`camera.js`:** Manages webcam access and MediaStream lifecycle.
+- **`captions.js`:** Specialized renderer for the live captioning interface.
+- **`googleSttSource.js`:** Handles real-time speech-to-text via WebSocket connection to the backend.
+- **`index.html` & `style.css`:** Core structure and design using modern CSS flexbox/grid and glassmorphism.
 
-### 2) Frontend (static server)
+## 🛠️ Getting Started
 
-```powershell
-# in a second terminal
-cd apps\web
-python -m http.server 5500
-```
+### Prerequisites
 
-Open:
+- **Sign2TextAI Backend:** The backend server (`api_server.py`) must be running and accessible.
+- **Google Cloud STT Key:** For speech-to-text functionality, a service account JSON is required by the backend.
 
-`http://127.0.0.1:5500/index.html`
+### Setup & Run
 
-### 3) ASL smoketest (optional)
+1.  **Configure Backend Proxy (Optional):**
+    If running locally, ensure the `BACKEND_HTTP_BASE` in `app.js` points to your backend instance:
+    ```javascript
+    let BACKEND_HTTP_BASE = 'http://127.0.0.1:8000';
+    ```
 
-With the backend dependencies installed and venv active:
+2.  **Serve the Application:**
+    Since the app uses ES Modules, it must be served through a web server (not opened from `file:///`):
+    ```bash
+    # Example using Python:
+    python -m http.server 8080
+    
+    # Or using live-server:
+    npx live-server .
+    ```
 
-```powershell
-cd .\Sign2TextAI
-.\tools\universal-ml-v4\.venv\Scripts\activate
-python apps/web/backend/asl_smoke_test.py --image data/5629493048361089-HANDSOME_1.mp4 --video
-```
+3.  **Access the App:**
+    Open `http://localhost:8080` in your browser.
 
-You should see a JSON prediction block where `prediction` is the gloss (e.g. `"HANDSOME"`).
+## 🚦 Usage Tips
 
-## Run (with Google OAuth)
+- **Connecting to Ngrok:** If your backend is hosted remotely via ngrok, the app will prompt for the URL on first launch if it cannot detect a local instance.
+- **Google STT Setup:** Ensure your Google Cloud service account JSON is configured on the backend to avoid errors in Speech mode.
+- **Clear & Save:** Use the "Clear" button to wipe the current canvas, and "Save" to move the current transcript into the local history sidebar.
 
-- Remove `AUTH_REQUIRED=false` (or set it to `true`), then configure
-  `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URIS`
-  (or `GOOGLE_REDIRECT_URI`) for the backend.
+## 📄 License & Contact
 
-## ASL API contract (phase 1 REST)
-
-- `GET /api/asl/health`
-  - Returns readiness/config info:
-  - `enabled`, `ready`, `error`, `checkpointPath`, `configPath`, `vocabPath`, `device`.
-
-- `POST /api/asl/predict` (`multipart/form-data`)
-  - Form fields:
-    - `file`: image (`image/jpeg`, `image/png`) or short clip (`video/*`)
-    - `top_k` (optional, default `5`)
-  - Success payload:
-    - `prediction`: top gloss string
-    - `classId`: top class id
-    - `confidence`: top confidence score
-    - `topK`: array of `{ classId, gloss, confidence }`
-    - `latencyMs`, `modelVersion`, `numFrames`
-  - Errors:
-    - `400`: empty/invalid media payload
-    - `503`: model disabled or failed to load
-    - `500`: unexpected inference/runtime failure
-
-## ASL API contract (phase 2 WebSocket)
-
-- `WS /ws/asl`
-  - Client messages:
-    - `{"type":"config","windowFrames":24,"strideFrames":8,"topK":3}`
-    - `{"type":"chunk","image":"<base64 or data-url jpeg>"}` or binary jpeg frame
-    - `{"type":"stop"}`
-  - Server messages:
-    - `{"type":"status", ...}`
-    - `{"type":"interim","text":"...","confidence":0.0,"topK":[...],"numFrames":N}`
-    - `{"type":"final","text":"...","confidence":0.0,"topK":[...],"numFrames":N}`
-    - `{"type":"error","text":"..."}`
+- **Author:** LaPlace Sallis IV ([laplace.sallis@gmail.com](mailto:laplace.sallis@gmail.com))
+- **GitHub:** [laplaces42](https://github.com/laplaces42)
