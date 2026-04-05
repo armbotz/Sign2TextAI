@@ -1,0 +1,936 @@
+{
+  "slot_pools": {
+    "SUBJECT_CORE": [
+      "AUNT",
+      "BABY",
+      "BOY",
+      "BROTHER",
+      "COUSIN",
+      "DAUGHTER",
+      "FATHER",
+      "FRIEND",
+      "GIRL",
+      "HE",
+      "MAN",
+      "ME",
+      "MOTHER",
+      "SELF",
+      "SISTER",
+      "SON",
+      "THAT",
+      "THEY1",
+      "THEY2",
+      "UNCLE",
+      "US",
+      "WE",
+      "WOMAN1",
+      "WOMAN2",
+      "YOU"
+    ],
+    "SUBJECT_PERSON": [
+      "AUNT",
+      "BABY",
+      "BOSS",
+      "BOY",
+      "BOYFRIEND",
+      "BROTHER",
+      "CAMERAMAN",
+      "CLIENT",
+      "COUNSELOR",
+      "COUSIN",
+      "COWBOY",
+      "DAUGHTER",
+      "DOCTOR1",
+      "DOCTOR2",
+      "FATHER",
+      "FIANCE",
+      "FRIEND",
+      "GIRL",
+      "HE",
+      "HUSBAND",
+      "MAILMAN",
+      "MAN",
+      "ME",
+      "MOTHER",
+      "NURSE",
+      "PATIENT",
+      "PEOPLE",
+      "PERSON",
+      "POLICEMAN",
+      "PRINCIPAL",
+      "PSYCHOLOGIST",
+      "SECRETARY",
+      "SELF",
+      "SHORTPERSON",
+      "SISTER",
+      "SNOWMAN",
+      "SON",
+      "STUDENT",
+      "SURGEON",
+      "TEACHER",
+      "THAT",
+      "THEY1",
+      "THEY2",
+      "UNCLE",
+      "US",
+      "VISITOR",
+      "WAITER",
+      "WE",
+      "WHITEPERSON",
+      "WIFE",
+      "WOMAN1",
+      "WOMAN2",
+      "YOU"
+    ],
+    "TIME_CORE": [
+      "AFTER",
+      "AFTERNOON",
+      "BEFORE",
+      "FRIDAY",
+      "LATER",
+      "MONDAY",
+      "MONTH",
+      "MORNING",
+      "NIGHT",
+      "NOW",
+      "SATURDAY",
+      "SUNDAY",
+      "THURSDAY",
+      "TODAY",
+      "TOMORROW",
+      "TUESDAY",
+      "WEDNESDAY",
+      "WEEK",
+      "WEEKEND",
+      "YEAR",
+      "YESTERDAY"
+    ],
+    "QUESTION_CORE": [
+      "HOW1",
+      "HOW2",
+      "W.H.A.T",
+      "WHAT1",
+      "WHAT2",
+      "WHEN",
+      "WHERE",
+      "WHICH",
+      "WHO",
+      "WHY",
+      "WHYNOT"
+    ],
+    "NEGATION_CORE": [
+      "NEVER",
+      "NO",
+      "NOT",
+      "NOT-CAN",
+      "NOT-KNOW",
+      "NOT-LIKE",
+      "NOT-NEED",
+      "NOT-WANT",
+      "NOTHING",
+      "NOTYET"
+    ],
+    "MODAL_CORE": [
+      "CAN1",
+      "CAN2",
+      "MAYBE",
+      "NEED",
+      "POSSIBLE",
+      "SHOULD",
+      "TRY",
+      "WANT1",
+      "WANT2",
+      "WILL"
+    ],
+    "STATE_CORE": [
+      "ANGRY",
+      "BAD",
+      "BUSY",
+      "CALM",
+      "CONFUSED",
+      "EARLY",
+      "EXCITED",
+      "GOOD",
+      "HAPPY",
+      "HUNGRY",
+      "LATE",
+      "READY",
+      "SAD",
+      "SCARED",
+      "SICK",
+      "THIRSTY",
+      "TIRED"
+    ],
+    "MOTION_CORE": [
+      "ARRIVE",
+      "COME",
+      "DRIVE",
+      "ENTER",
+      "GO",
+      "LEAVE",
+      "TRAVEL"
+    ],
+    "ACTION_GENERAL_CORE": [
+      "ASK",
+      "BUY",
+      "EMAIL",
+      "FIND",
+      "HELP",
+      "KNOW",
+      "LIKE",
+      "LOVE",
+      "PAY",
+      "PREFER",
+      "SEE",
+      "SHOW",
+      "SLEEP",
+      "TAKE",
+      "TELL",
+      "TEXT",
+      "THINK",
+      "USE",
+      "WAIT",
+      "WATCH",
+      "WORK"
+    ],
+    "ACTION_CLASSROOM_CORE": [
+      "ANSWER",
+      "LEARN",
+      "PRACTICE",
+      "READ",
+      "STUDY",
+      "TEACH1",
+      "TEACH2",
+      "UNDERSTAND",
+      "WRITE"
+    ],
+    "ACTION_CLINIC_CORE": [
+      "FIND",
+      "HELP",
+      "NEED",
+      "SEE",
+      "TAKE",
+      "WAIT"
+    ],
+    "ACTION_FOOD_CORE": [
+      "BUY",
+      "COOK",
+      "DRINK1",
+      "DRINK2",
+      "EAT1",
+      "EAT2"
+    ],
+    "PLACE_COMMON": [
+      "BATHROOM",
+      "BEACH",
+      "CAFETERIA",
+      "CLASS",
+      "COLLEGE",
+      "HOME",
+      "HOSPITAL",
+      "HOUSE",
+      "LIBRARY",
+      "OFFICE",
+      "PARK",
+      "RESTAURANT",
+      "ROOM",
+      "SCHOOL",
+      "UNIVERSITY"
+    ],
+    "PLACE_DAILY": [
+      "BATHROOM",
+      "BEACH",
+      "HOME",
+      "HOUSE",
+      "OFFICE",
+      "PARK",
+      "RESTAURANT",
+      "ROOM"
+    ],
+    "PLACE_SCHOOL": [
+      "CLASS",
+      "COLLEGE",
+      "DEAF-SCHOOL",
+      "ELEMENTARY-SCHOOL",
+      "SCHOOL",
+      "UNIVERSITY"
+    ],
+    "PLACE_CLINIC": [
+      "DOCTOR1",
+      "DOCTOR2",
+      "HOSPITAL"
+    ],
+    "OBJECT_FOOD": [
+      "APPLE",
+      "BANANA",
+      "BREAD",
+      "CAKE",
+      "CANDY",
+      "CHEESE",
+      "COFFEE",
+      "COOKIE",
+      "DONUT",
+      "JUICE",
+      "MILK1",
+      "MILK2",
+      "PIZZA",
+      "POTATO",
+      "SALAD",
+      "SANDWICH",
+      "SODA",
+      "SOUP",
+      "STEAK",
+      "SUSHI",
+      "TEA",
+      "TOMATO",
+      "WATER"
+    ],
+    "OBJECT_DRINK": [
+      "COFFEE",
+      "JUICE",
+      "MILK1",
+      "MILK2",
+      "SODA",
+      "TEA",
+      "WATER"
+    ],
+    "OBJECT_CLASSROOM": [
+      "ANSWER",
+      "BOOK",
+      "CLASS",
+      "COLLEGE",
+      "HOMEWORK",
+      "LIBRARY",
+      "PAPER",
+      "PEN",
+      "PENCIL",
+      "SCHOOL",
+      "TEST",
+      "UNIVERSITY"
+    ],
+    "OBJECT_MEDICAL": [
+      "APPOINTMENT",
+      "BANDAGE",
+      "BANDAID",
+      "MEDICINE",
+      "PAIN",
+      "PILL",
+      "SURGERY",
+      "TAKE-PILL",
+      "THERAPY",
+      "THERMOMETER",
+      "WHEELCHAIR"
+    ],
+    "BODY_PART": [
+      "ARM",
+      "BACK",
+      "EAR",
+      "EYES",
+      "FACE",
+      "HANDS",
+      "HEAD",
+      "MOUTH",
+      "NECK",
+      "NOSE",
+      "SHOULDER",
+      "STOMACH"
+    ],
+    "PERSON_TARGET": [
+      "AUNT",
+      "BABY",
+      "BOSS",
+      "BOY",
+      "BOYFRIEND",
+      "BROTHER",
+      "CAMERAMAN",
+      "CLIENT",
+      "COUNSELOR",
+      "COUSIN",
+      "COWBOY",
+      "DAUGHTER",
+      "DOCTOR1",
+      "DOCTOR2",
+      "FATHER",
+      "FIANCE",
+      "FRIEND",
+      "GIRL",
+      "HE",
+      "HUSBAND",
+      "MAILMAN",
+      "MAN",
+      "ME",
+      "MOTHER",
+      "NURSE",
+      "PATIENT",
+      "PEOPLE",
+      "PERSON",
+      "POLICEMAN",
+      "PRINCIPAL",
+      "PSYCHOLOGIST",
+      "SECRETARY",
+      "SELF",
+      "SHORTPERSON",
+      "SISTER",
+      "SNOWMAN",
+      "SON",
+      "STUDENT",
+      "SURGEON",
+      "TEACHER",
+      "THAT",
+      "THEY1",
+      "THEY2",
+      "UNCLE",
+      "US",
+      "VISITOR",
+      "WAITER",
+      "WE",
+      "WHITEPERSON",
+      "WIFE",
+      "WOMAN1",
+      "WOMAN2",
+      "YOU"
+    ]
+  },
+  "verb_masks": {
+    "GO": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "COME": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "LEAVE": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "ARRIVE": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "ENTER": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "TRAVEL": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "DRIVE": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_COMMON"
+      ],
+      "person_slots": []
+    },
+    "EAT1": {
+      "object_slots": [
+        "OBJECT_FOOD"
+      ],
+      "object_tokens": [
+        "APPLE",
+        "BANANA",
+        "BREAD",
+        "CAKE",
+        "CANDY",
+        "CHEESE",
+        "COOKIE",
+        "DONUT",
+        "PIZZA",
+        "POTATO",
+        "SALAD",
+        "SANDWICH",
+        "SOUP",
+        "STEAK",
+        "SUSHI",
+        "TOMATO"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "EAT2": {
+      "object_slots": [
+        "OBJECT_FOOD"
+      ],
+      "object_tokens": [
+        "APPLE",
+        "BANANA",
+        "BREAD",
+        "CAKE",
+        "CANDY",
+        "CHEESE",
+        "COOKIE",
+        "DONUT",
+        "PIZZA",
+        "POTATO",
+        "SALAD",
+        "SANDWICH",
+        "SOUP",
+        "STEAK",
+        "SUSHI",
+        "TOMATO"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "DRINK1": {
+      "object_slots": [
+        "OBJECT_DRINK"
+      ],
+      "object_tokens": [
+        "WATER",
+        "COFFEE",
+        "TEA",
+        "JUICE",
+        "MILK1",
+        "MILK2",
+        "SODA"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "DRINK2": {
+      "object_slots": [
+        "OBJECT_DRINK"
+      ],
+      "object_tokens": [
+        "WATER",
+        "COFFEE",
+        "TEA",
+        "JUICE",
+        "MILK1",
+        "MILK2",
+        "SODA"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "COOK": {
+      "object_slots": [
+        "OBJECT_FOOD"
+      ],
+      "object_tokens": [
+        "BREAD",
+        "CHEESE",
+        "PIZZA",
+        "POTATO",
+        "SALAD",
+        "SANDWICH",
+        "SOUP",
+        "STEAK",
+        "TOMATO"
+      ],
+      "place_slots": [
+        "PLACE_DAILY"
+      ],
+      "person_slots": []
+    },
+    "READ": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "BOOK",
+        "PAPER",
+        "HOMEWORK",
+        "QUESTION"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "WRITE": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "PAPER",
+        "HOMEWORK",
+        "QUESTION",
+        "ANSWER"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "STUDY": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "BOOK",
+        "HOMEWORK",
+        "TEST",
+        "CLASS"
+      ],
+      "place_slots": [
+        "PLACE_SCHOOL"
+      ],
+      "person_slots": []
+    },
+    "LEARN": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "BOOK",
+        "CLASS",
+        "QUESTION",
+        "ANSWER"
+      ],
+      "place_slots": [
+        "PLACE_SCHOOL"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "TEACH1": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "BOOK",
+        "CLASS",
+        "QUESTION",
+        "ANSWER"
+      ],
+      "place_slots": [
+        "PLACE_SCHOOL"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "TEACH2": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "BOOK",
+        "CLASS",
+        "QUESTION",
+        "ANSWER"
+      ],
+      "place_slots": [
+        "PLACE_SCHOOL"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "UNDERSTAND": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL"
+      ],
+      "object_tokens": [
+        "CLASS",
+        "HOMEWORK",
+        "QUESTION",
+        "ANSWER",
+        "TEST",
+        "MEDICINE",
+        "PAIN"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "ANSWER": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "QUESTION",
+        "TEST",
+        "HOMEWORK"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "PRACTICE": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "object_tokens": [
+        "BOOK",
+        "HOMEWORK",
+        "QUESTION",
+        "ANSWER",
+        "CLASS"
+      ],
+      "place_slots": [
+        "PLACE_SCHOOL"
+      ],
+      "person_slots": []
+    },
+    "HELP": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "ASK": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "TELL": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "SHOW": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL",
+        "OBJECT_FOOD"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "FIND": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL",
+        "OBJECT_FOOD"
+      ],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "BUY": {
+      "object_slots": [
+        "OBJECT_FOOD"
+      ],
+      "object_tokens": [
+        "WATER",
+        "COFFEE",
+        "TEA",
+        "JUICE",
+        "MILK1",
+        "MILK2",
+        "SODA",
+        "APPLE",
+        "BANANA",
+        "BREAD",
+        "CAKE",
+        "CANDY",
+        "CHEESE",
+        "COOKIE",
+        "DONUT",
+        "PIZZA",
+        "POTATO",
+        "SALAD",
+        "SANDWICH",
+        "SOUP",
+        "STEAK",
+        "SUSHI",
+        "TOMATO"
+      ],
+      "place_slots": [
+        "PLACE_DAILY"
+      ],
+      "person_slots": []
+    },
+    "PAY": {
+      "object_slots": [
+        "OBJECT_FOOD",
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_CLINIC"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "TAKE": {
+      "object_slots": [
+        "OBJECT_MEDICAL",
+        "OBJECT_FOOD"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "USE": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "WATCH": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "SEE": {
+      "object_slots": [
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [
+        "PLACE_CLINIC"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "TEXT": {
+      "object_slots": [],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "EMAIL": {
+      "object_slots": [],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "WORK": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY",
+        "PLACE_SCHOOL",
+        "PLACE_CLINIC"
+      ],
+      "person_slots": []
+    },
+    "SLEEP": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_DAILY"
+      ],
+      "person_slots": []
+    },
+    "WAIT": {
+      "object_slots": [],
+      "place_slots": [
+        "PLACE_CLINIC",
+        "PLACE_COMMON"
+      ],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "LIKE": {
+      "object_slots": [
+        "OBJECT_FOOD",
+        "OBJECT_CLASSROOM"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "LOVE": {
+      "object_slots": [
+        "OBJECT_FOOD",
+        "OBJECT_CLASSROOM"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "PREFER": {
+      "object_slots": [
+        "OBJECT_FOOD",
+        "OBJECT_CLASSROOM"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "THINK": {
+      "object_slots": [
+        "OBJECT_CLASSROOM"
+      ],
+      "place_slots": [],
+      "person_slots": []
+    },
+    "KNOW": {
+      "object_slots": [
+        "OBJECT_CLASSROOM",
+        "OBJECT_MEDICAL"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    },
+    "NEED": {
+      "object_slots": [
+        "OBJECT_MEDICAL",
+        "OBJECT_FOOD",
+        "OBJECT_CLASSROOM"
+      ],
+      "place_slots": [],
+      "person_slots": [
+        "PERSON_TARGET"
+      ]
+    }
+  }
+}

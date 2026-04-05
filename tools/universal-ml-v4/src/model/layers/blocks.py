@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from typing import Dict, Any, Tuple, List, Optional
+from typing import Dict, Any, List, Tuple, Union, Optional
 from src.core.registry import register
 import torch.nn.functional as F
 
@@ -208,23 +208,34 @@ class KinematicsBlock(nn.Module):
     """
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
+        self.force_recompute = config.get("force_recompute", False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, V, C = x.shape
         pos = x[:, :, :, :3]
         
-        if C >= 6:
+        # Identify padding frames (where pos is entirely zeros)
+        # Summing abs over V and C dims. If < 1e-6, it's a padding frame.
+        valid_mask = (torch.abs(pos).sum(dim=(2, 3), keepdim=True) > 1e-6).to(x.dtype)
+        
+        if C >= 6 and not self.force_recompute:
             v = x[:, :, :, 3:6]
         else:
             v_diff = torch.diff(pos, dim=1)
             # Pad first frame to keep T
             v = torch.cat([v_diff[:, :1, :, :], v_diff], dim=1)
             
+        v = v * valid_mask  # Zero out velocity at padding frames (removes drop-off spike)
+            
         a_diff = torch.diff(v, dim=1)
         a = torch.cat([a_diff[:, :1, :, :], a_diff], dim=1)
         
+        a = a * valid_mask  # Zero out acceleration at padding frames
+        
         j_diff = torch.diff(a, dim=1)
         j = torch.cat([j_diff[:, :1, :, :], j_diff], dim=1)
+        
+        j = j * valid_mask  # Zero out jerk at padding frames
         
         return torch.cat([x, a, j], dim=-1)
 
@@ -252,6 +263,70 @@ class FeatureNormalizationBlock(nn.Module):
             x_norm = self.bn(x_flat)
             return x_norm.view(B, T, C)
         return self.bn(x)
+
+
+@register("layers", "PoseInvarianceBlock")
+class PoseInvarianceBlock(nn.Module):
+    """
+    Geometric normalization layer that makes the model invariant to camera position, 
+    and scale using the shoulder line as a reference.
+    
+    1. Centering: Offsets all landmarks so the mid-shoulder (neck) is at (0, 0).
+    2. Scaling: Resizes the skeleton based on the robust median shoulder width.
+    """
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        # Defaults for mediapipe86 layout
+        self.l_shoulder_idx = config.get("l_shoulder_idx", 0)
+        self.r_shoulder_idx = config.get("r_shoulder_idx", 1)
+        self.scale_target = config.get("scale_target", 1.0)
+        self.robust_scaling = config.get("robust_scaling", True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, V, C)
+        B, T, V, C = x.shape
+        
+        # 1. Centering (on Neck)
+        # neck = average of shoulders: (B, T, 2)
+        l_sh = x[:, :, self.l_shoulder_idx, :2]
+        r_sh = x[:, :, self.r_shoulder_idx, :2]
+        neck = (l_sh + r_sh) / 2.0
+        
+        # Center all landmarks: subract neck from every point
+        # (B, T, V, 2) - (B, T, 1, 2)
+        x_centered = x.clone() # Clone to avoid in-place modification of input
+        x_centered[:, :, :, :2] = x[:, :, :, :2] - neck.unsqueeze(2)
+        
+        # 2. Scaling (Shoulder Width)
+        # Calculate shoulder width (distance between shoulders)
+        l_sh_c = x_centered[:, :, self.l_shoulder_idx, :2]
+        r_sh_c = x_centered[:, :, self.r_shoulder_idx, :2]
+        widths = torch.norm(r_sh_c - l_sh_c, dim=-1) # (B, T)
+        
+        # Mask out padding zeros (widths < 1e-6) to avoid the padding ruining the average
+        masked_widths = widths.clone()
+        masked_widths[widths < 1e-6] = float('nan')
+        
+        # Use sequence-level mean to calculate one constant scale factor per video.
+        # This prevents random frame-to-frame stretching which would ruin Kinematics (velocity).
+        # We avoid nanmedian as it has known instability on certain CUDA versions.
+        seq_widths = torch.nanmean(masked_widths, dim=1, keepdim=True)
+        
+        # If a whole video is empty (all NaN), fallback to scale_target (gives factor 1.0)
+        seq_widths = torch.nan_to_num(seq_widths, nan=self.scale_target)
+        
+        # STRICT BOUND: Prevent exploding scale_factor. Since the dataset min is ~0.26, 
+        # any width below 0.1 is pure noise or a failed detection.
+        seq_widths = torch.clamp(seq_widths, min=0.1)
+        
+        scale_factors = self.scale_target / seq_widths # (B, 1)
+        
+        # Apply scaling to all spatial channels (first 6: x,y,z,vx,vy,vz)
+        spatial_channels = min(C, 6) 
+        x_centered[:, :, :, :spatial_channels] *= scale_factors.unsqueeze(-1).unsqueeze(-1)
+
+        return x_centered
+
 
 
 @register("layers", "HandAnglesBlock")
@@ -1086,11 +1161,18 @@ class ParallelStreamsBlock(nn.Module):
         from src.model.builder import ModelBuilder
         builder = ModelBuilder()
         
+        # Use the injected input shape from the ModelBuilder if available,
+        # otherwise fall back to a default dummy shape.
+        injected_shape = config.get("_input_shape", None)
+        if injected_shape is not None:
+            sub_input_shape = injected_shape
+        else:
+            in_d = config.get("in_dim", 28)
+            sub_input_shape = (1, 64, 86, in_d)
+        
         for stream_conf in self.streams_config:
             self.stream_names.append(stream_conf["name"])
-            # Initialize with the correct input dimension from the preceding block
-            in_d = config.get("in_dim", 28)
-            sub_model = builder.build_model({"layers": stream_conf["layers"]}, (1, 64, 86, in_d))
+            sub_model = builder.build_model({"layers": stream_conf["layers"]}, sub_input_shape)
             self.streams.append(sub_model)
             
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, ...]:
@@ -1133,82 +1215,87 @@ class LateScoreFusionBlock(nn.Module):
         else:
             raise ValueError(f"Unknown reduction type: {self.reduction}")
 
-@register("layers", "HandshapeClassifierBlock")
-class HandshapeClassifierBlock(nn.Module):
-    """
-    Dedicated classifier for 21 hand landmarks to recognize static ASL alphabet handshapes.
-    Input: (B, T, 42) or (B, T, 21, C) representing hand nodes
-    Output: (B, T, Handshape_Classes) or an embedding
-    """
+@register("layers", "TransformerDecoderBlock")
+class TransformerDecoderBlock(nn.Module):
     def __init__(self, config: Dict[str, Any]):
         super().__init__()
-        in_dim = config.get("in_dim", 42) # Flattened 21 * x,y or similar
-        hidden_dim = config.get("hidden_dim", 64)
-        out_dim = config.get("out_dim", 32)
-        dropout = config.get("dropout", 0.2)
-        
-        self.net = nn.Sequential(
-            nn.Linear(in_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim) if config.get("use_bn", True) else nn.Identity(),
-            nn.ReLU(inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.BatchNorm1d(hidden_dim) if config.get("use_bn", True) else nn.Identity(),
-            nn.ReLU(inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, out_dim)
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.dim() == 4:
-            B, T, V, C = x.shape
-            x = x.reshape(B * T, V * C)
-            x = self.net(x)
-            return x.reshape(B, T, -1)
-        elif x.dim() == 3:
-            B, T, C = x.shape
-            x = x.reshape(B * T, C)
-            x = self.net(x)
-            return x.reshape(B, T, -1)
-        return self.net(x)
-
-@register("layers", "LSTMSequenceBlock")
-class LSTMSequenceBlock(nn.Module):
-    """
-    Temporal sequence modeling using LSTM as per PRD requirements.
-    Input: (B, T, C)
-    Output: (B, T, C_out) or (B, C_out) depending on return_sequences
-    """
-    def __init__(self, config: Dict[str, Any]):
-        super().__init__()
-        in_dim = config["in_dim"]
-        hidden_dim = config.get("hidden_dim", 128)
+        vocab_size = config["vocab_size"]
+        embed_dim = config.get("embed_dim", 128)
+        num_heads = config.get("num_heads", 4)
         num_layers = config.get("num_layers", 2)
-        dropout = config.get("dropout", 0.2)
-        bidirectional = config.get("bidirectional", True)
-        self.return_sequences = config.get("return_sequences", True)
+        ff_dim = config.get("ff_dim", 512)
+        dropout = config.get("dropout", 0.1)
+        max_len = config.get("max_len", 100)
         
-        self.lstm = nn.LSTM(
-            input_size=in_dim,
-            hidden_size=hidden_dim,
-            num_layers=num_layers,
-            batch_first=True,
-            dropout=dropout if num_layers > 1 else 0,
-            bidirectional=bidirectional
+        self.embedding = nn.Embedding(vocab_size, embed_dim)
+        
+        # We reuse the existing PositionalEncoding inside this same file
+        self.pos_encoder = PositionalEncoding(d_model=embed_dim, max_len=max_len)
+        
+        decoder_layer = nn.TransformerDecoderLayer(
+            d_model=embed_dim, 
+            nhead=num_heads, 
+            dim_feedforward=ff_dim, 
+            dropout=dropout, 
+            batch_first=True
         )
+        self.transformer_decoder = nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
         
-        self.out_dim = hidden_dim * 2 if bidirectional else hidden_dim
+    def generate_square_subsequent_mask(self, sz, device):
+        # Boolean Mask: True means masked out (future tokens).
+        # Consistent with boolean padding masks to re-enable FlashAttention (PyTorch Fast Path).
+        mask = torch.triu(torch.ones(sz, sz, device=device), diagonal=1).bool()
+        return mask
+        
+    def forward(self, memory, tgt_tokens=None, tgt_padding_mask=None, memory_padding_mask=None):
+        """
+        memory: (B, T_enc, C) - the full unpooled temporal features from the encoder
+        tgt_tokens: (B, T_tgt) - the target English token indices, pre-shifted for teacher forcing
+        tgt_padding_mask: (B, T_tgt) - boolean tensor, True for padding positions
+        memory_padding_mask: (B, T_enc) - boolean tensor, True for padding positions
+        """
+        import math
+        
+        # Safe fallback for ModelBuilder dry run which only passes memory
+        if tgt_tokens is None:
+            tgt_tokens = torch.zeros((memory.size(0), 1), dtype=torch.long, device=memory.device)
+            
+        B, T_tgt = tgt_tokens.size()
+        
+        # Create causal mask ensuring decoder cannot peak into the future
+        tgt_causal_mask = self.generate_square_subsequent_mask(T_tgt, tgt_tokens.device)
+        
+        # Note PositionalEncoding scales by math.sqrt(d_model) internally
+        tgt_emb = self.embedding(tgt_tokens)
+        
+        # PositionalEncoding in this file expects (B, T, D)
+        tgt_emb = self.pos_encoder(tgt_emb) 
+        
+        # In case the encoder applied temporal pooling (e.g. TemporalPoolBlock), the memory sequence 
+        # length will be smaller than the padding mask. We dynamically downsample the mask to match.
+        if memory_padding_mask is not None and memory_padding_mask.size(1) != memory.size(1):
+            import torch.nn.functional as F
+            mask_float = memory_padding_mask.unsqueeze(1).float()
+            mask_down = F.interpolate(mask_float, size=memory.size(1), mode='nearest')
+            memory_padding_mask = mask_down.squeeze(1).bool()
+        
+        out = self.transformer_decoder(
+             tgt=tgt_emb, 
+             memory=memory, 
+             tgt_mask=tgt_causal_mask,
+             tgt_key_padding_mask=tgt_padding_mask,
+             memory_key_padding_mask=memory_padding_mask
+        )
+        return out
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x is assumed to be (B, T, C)
-        output, (hn, cn) = self.lstm(x)
-        if self.return_sequences:
-            return output
-        else:
-            # Return last hidden state
-            if self.lstm.bidirectional:
-                # Concat the forward and backward hidden states from the last layer
-                return torch.cat((hn[-2], hn[-1]), dim=-1)
-            else:
-                return hn[-1]
+@register("layers", "OutputLinearBlock")
+class OutputLinearBlock(nn.Module):
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__()
+        in_features = config["in_features"]
+        vocab_size = config["vocab_size"]
+        self.linear = nn.Linear(in_features, vocab_size)
+    
+    def forward(self, x):
+        return self.linear(x)
 

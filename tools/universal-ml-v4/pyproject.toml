@@ -28,6 +28,7 @@ dependencies = [
     "tokenizers",
     "transformers",
     "tensorboard",
+    "sacrebleu",
 ]
 
 [project.optional-dependencies]

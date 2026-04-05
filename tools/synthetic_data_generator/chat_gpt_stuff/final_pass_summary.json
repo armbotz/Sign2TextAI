@@ -1,0 +1,38 @@
+{
+  "total_original_glosses": 2731,
+  "semantic_generation_canonical_count": 2341,
+  "generation_status_counts": {
+    "allowed_extended": 2012,
+    "allowed_core": 307,
+    "avoid_early": 22
+  },
+  "slot_pool_sizes": {
+    "SUBJECT_CORE": 25,
+    "SUBJECT_PERSON": 53,
+    "TIME_CORE": 21,
+    "QUESTION_CORE": 11,
+    "NEGATION_CORE": 10,
+    "MODAL_CORE": 10,
+    "STATE_CORE": 17,
+    "MOTION_CORE": 7,
+    "ACTION_GENERAL_CORE": 21,
+    "ACTION_CLASSROOM_CORE": 9,
+    "ACTION_CLINIC_CORE": 6,
+    "ACTION_FOOD_CORE": 6,
+    "PLACE_COMMON": 15,
+    "PLACE_DAILY": 8,
+    "PLACE_SCHOOL": 6,
+    "PLACE_CLINIC": 3,
+    "OBJECT_FOOD": 23,
+    "OBJECT_DRINK": 7,
+    "OBJECT_CLASSROOM": 12,
+    "OBJECT_MEDICAL": 11,
+    "BODY_PART": 12,
+    "PERSON_TARGET": 53
+  },
+  "template_count_final": 25,
+  "capacity_total_upper_bound": 110168450,
+  "phase_a_templates": 13,
+  "phase_b_templates": 8,
+  "phase_c_templates": 4
+}

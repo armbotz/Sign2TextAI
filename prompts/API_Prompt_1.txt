@@ -1,0 +1,9 @@
+This is a project for an ASL to English mobile application. We want to design an API to communicate between the machine learning model and the front end @apps/mobile @apps/web 
+
+This is the data documentation for the machine learning model:@tools/universal-ml-v4/docs/data/data_documentation.md 
+
+This is the best config we have so far: @tools/universal-ml-v4/config/asl_signnet_v16a_ctr_conformer_best.yaml 
+
+This is where the model training code initiates: @tools/universal-ml-v4/scripts/train.py 
+
+I have the best checkpoints saved at: @tools/universal-ml-v4/experiments/2026-03-08/asl_signnet_v16a_ctr_v001/checkpoints/best_val_Accuracy.ckpt that i want to use to test.

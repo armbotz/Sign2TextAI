@@ -1,0 +1,564 @@
+{
+  "templates": [
+    {
+      "name": "state_stmt",
+      "domain": "mixed",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "STATE_CORE"
+      ],
+      "english_pattern": "{SUBJECT_CORE} is {STATE_CORE}.",
+      "length_range": [
+        2,
+        2
+      ],
+      "compatibility": {},
+      "fixed_tokens": {},
+      "sampling_weight": 1.2,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "motion_stmt",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "MOTION_CORE",
+        "PLACE_DAILY"
+      ],
+      "english_pattern": "{SUBJECT_CORE} {MOTION_CORE} to {PLACE_DAILY}.",
+      "length_range": [
+        3,
+        3
+      ],
+      "compatibility": {},
+      "fixed_tokens": {},
+      "sampling_weight": 1.1,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "food_stmt",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "ACTION_FOOD_CORE",
+        "OBJECT_FOOD"
+      ],
+      "english_pattern": "{SUBJECT_CORE} {ACTION_FOOD_CORE} {OBJECT_FOOD}.",
+      "length_range": [
+        3,
+        3
+      ],
+      "compatibility": {
+        "ACTION_FOOD_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.1,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "school_stmt",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "ACTION_CLASSROOM_CORE",
+        "OBJECT_CLASSROOM"
+      ],
+      "english_pattern": "{SUBJECT_CORE} {ACTION_CLASSROOM_CORE} {OBJECT_CLASSROOM}.",
+      "length_range": [
+        3,
+        3
+      ],
+      "compatibility": {
+        "ACTION_CLASSROOM_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "clinic_need",
+      "domain": "clinic_health",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "NEED",
+        "OBJECT_MEDICAL"
+      ],
+      "english_pattern": "{SUBJECT_CORE} needs {OBJECT_MEDICAL}.",
+      "length_range": [
+        3,
+        3
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "2": "OBJECT_MEDICAL"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "clinic_pain",
+      "domain": "clinic_health",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "BODY_PART",
+        "PAIN"
+      ],
+      "english_pattern": "{SUBJECT_CORE} has {BODY_PART} pain.",
+      "length_range": [
+        3,
+        3
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "2": "PAIN"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "question_where",
+      "domain": "mixed",
+      "gloss_pattern": [
+        "WHERE",
+        "SUBJECT_CORE",
+        "MOTION_CORE",
+        "PLACE_COMMON"
+      ],
+      "english_pattern": "Where does {SUBJECT_CORE} {MOTION_CORE}?",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {
+        "MOTION_CORE": "verb_masks"
+      },
+      "fixed_tokens": {
+        "0": "WHERE"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "question_who_help",
+      "domain": "mixed",
+      "gloss_pattern": [
+        "WHO",
+        "HELP",
+        "SUBJECT_CORE"
+      ],
+      "english_pattern": "Who helps {SUBJECT_CORE}?",
+      "length_range": [
+        3,
+        3
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "0": "WHO",
+        "1": "HELP"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "neg_food",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "NEGATION_CORE",
+        "ACTION_FOOD_CORE",
+        "OBJECT_FOOD"
+      ],
+      "english_pattern": "{SUBJECT_CORE} does not {ACTION_FOOD_CORE} {OBJECT_FOOD}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {
+        "ACTION_FOOD_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "neg_school",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "NEGATION_CORE",
+        "ACTION_CLASSROOM_CORE",
+        "OBJECT_CLASSROOM"
+      ],
+      "english_pattern": "{SUBJECT_CORE} does not {ACTION_CLASSROOM_CORE} {OBJECT_CLASSROOM}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {
+        "ACTION_CLASSROOM_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "time_motion",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "MOTION_CORE",
+        "PLACE_DAILY"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} {MOTION_CORE} to {PLACE_DAILY}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {
+        "MOTION_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "time_school",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "ACTION_CLASSROOM_CORE",
+        "OBJECT_CLASSROOM"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} {ACTION_CLASSROOM_CORE} {OBJECT_CLASSROOM}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {
+        "ACTION_CLASSROOM_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "time_clinic",
+      "domain": "clinic_health",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "ACTION_CLINIC_CORE",
+        "OBJECT_MEDICAL"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} {ACTION_CLINIC_CORE} {OBJECT_MEDICAL}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {
+        "ACTION_CLINIC_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_a"
+    },
+    {
+      "name": "modal_daily",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "MODAL_CORE",
+        "ACTION_FOOD_CORE",
+        "OBJECT_FOOD"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} will {ACTION_FOOD_CORE} {OBJECT_FOOD}.",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {
+        "ACTION_FOOD_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "modal_school",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "MODAL_CORE",
+        "ACTION_CLASSROOM_CORE",
+        "OBJECT_CLASSROOM"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} will {ACTION_CLASSROOM_CORE} {OBJECT_CLASSROOM}.",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {
+        "ACTION_CLASSROOM_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "modal_clinic",
+      "domain": "clinic_health",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "MODAL_CORE",
+        "ACTION_CLINIC_CORE",
+        "OBJECT_MEDICAL"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} will {ACTION_CLINIC_CORE} {OBJECT_MEDICAL}.",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {
+        "ACTION_CLINIC_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "state_then_clinic",
+      "domain": "clinic_health",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "STATE_CORE",
+        "NEED",
+        "OBJECT_MEDICAL"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} is {STATE_CORE} and needs {OBJECT_MEDICAL}.",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {},
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "school_place_long",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "ACTION_CLASSROOM_CORE",
+        "OBJECT_CLASSROOM",
+        "PLACE_SCHOOL"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} {ACTION_CLASSROOM_CORE} {OBJECT_CLASSROOM} at {PLACE_SCHOOL}.",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {
+        "ACTION_CLASSROOM_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "daily_place_long",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "ACTION_FOOD_CORE",
+        "OBJECT_FOOD",
+        "PLACE_DAILY"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} {ACTION_FOOD_CORE} {OBJECT_FOOD} at {PLACE_DAILY}.",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {
+        "ACTION_FOOD_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "help_person",
+      "domain": "mixed",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "HELP",
+        "PERSON_TARGET",
+        "OBJECT_MEDICAL"
+      ],
+      "english_pattern": "{SUBJECT_CORE} helps {PERSON_TARGET} with {OBJECT_MEDICAL}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "1": "HELP"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "ask_person_school",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "SUBJECT_CORE",
+        "ASK",
+        "PERSON_TARGET",
+        "OBJECT_CLASSROOM"
+      ],
+      "english_pattern": "{SUBJECT_CORE} asks {PERSON_TARGET} about {OBJECT_CLASSROOM}.",
+      "length_range": [
+        4,
+        4
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "1": "ASK"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_b"
+    },
+    {
+      "name": "clinic_full",
+      "domain": "clinic_health",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "STATE_CORE",
+        "NEGATION_CORE",
+        "SEE",
+        "PERSON_TARGET",
+        "PLACE_CLINIC"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} is {STATE_CORE} and cannot see {PERSON_TARGET} at {PLACE_CLINIC}.",
+      "length_range": [
+        7,
+        7
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "4": "SEE"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_c"
+    },
+    {
+      "name": "school_full",
+      "domain": "school_classroom",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "MODAL_CORE",
+        "NEGATION_CORE",
+        "UNDERSTAND",
+        "OBJECT_CLASSROOM",
+        "PLACE_SCHOOL"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} may not understand {OBJECT_CLASSROOM} at {PLACE_SCHOOL}.",
+      "length_range": [
+        7,
+        7
+      ],
+      "compatibility": {},
+      "fixed_tokens": {
+        "4": "UNDERSTAND"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_c"
+    },
+    {
+      "name": "daily_full",
+      "domain": "daily_life",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "SUBJECT_CORE",
+        "MODAL_CORE",
+        "MOTION_CORE",
+        "PLACE_DAILY",
+        "ACTION_FOOD_CORE",
+        "OBJECT_FOOD"
+      ],
+      "english_pattern": "{TIME_CORE}, {SUBJECT_CORE} will {MOTION_CORE} to {PLACE_DAILY} and {ACTION_FOOD_CORE} {OBJECT_FOOD}.",
+      "length_range": [
+        7,
+        7
+      ],
+      "compatibility": {
+        "ACTION_FOOD_CORE": "verb_masks",
+        "MOTION_CORE": "verb_masks"
+      },
+      "fixed_tokens": {},
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_c"
+    },
+    {
+      "name": "who_where_combo",
+      "domain": "mixed",
+      "gloss_pattern": [
+        "TIME_CORE",
+        "WHO",
+        "MOTION_CORE",
+        "PLACE_COMMON",
+        "QUESTION_CORE"
+      ],
+      "english_pattern": "{TIME_CORE}, who {MOTION_CORE} to {PLACE_COMMON}?",
+      "length_range": [
+        5,
+        5
+      ],
+      "compatibility": {
+        "MOTION_CORE": "verb_masks"
+      },
+      "fixed_tokens": {
+        "1": "WHO"
+      },
+      "sampling_weight": 1.0,
+      "curriculum_stage": "phase_c"
+    }
+  ],
+  "capacity_upper_bounds": {
+    "state_stmt": 425,
+    "motion_stmt": 1400,
+    "food_stmt": 1950,
+    "school_stmt": 725,
+    "clinic_need": 275,
+    "clinic_pain": 300,
+    "question_where": 3125,
+    "question_who_help": 25,
+    "neg_food": 19500,
+    "neg_school": 7250,
+    "time_motion": 65625,
+    "time_school": 15225,
+    "time_clinic": 34650,
+    "modal_daily": 409500,
+    "modal_school": 152250,
+    "modal_clinic": 346500,
+    "state_then_clinic": 98175,
+    "school_place_long": 91350,
+    "daily_place_long": 327600,
+    "help_person": 14575,
+    "ask_person_school": 15900,
+    "clinic_full": 14190750,
+    "school_full": 3780000,
+    "daily_full": 90562500,
+    "who_where_combo": 28875
+  }
+}
