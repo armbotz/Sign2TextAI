@@ -21,6 +21,7 @@ class DataConfig(BaseModel):
     input_shape: Optional[List[Any]] = Field(None, description="Expected input shape [B, T, V, C]")
     tokenizer_name: Optional[str] = Field(None, description="HF tokenizer model name")
     batch_size: int = Field(32, gt=0, description="Batch size")
+    memorize_limit: Optional[int] = Field(None, description="If set, only generate this many unique samples and repeat them")
 
 class SchedulerConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -43,6 +44,7 @@ class TrainingConfig(BaseModel):
     frozen_lr: Optional[float] = Field(None, description="LR for un-frozen body layers after freeze_epochs")
     use_amp: bool = Field(False, description="Use automatic mixed precision")
     gradient_clip_val: float = Field(0.0, ge=0, description="Max gradient norm for clipping (0=disabled)")
+    decoder_input_dropout: float = Field(0.0, ge=0, le=1.0, description="Probability of zeroing out a decoder input token during training")
     loss: Union[str, Dict[str, Any]] = Field("CrossEntropy", description="Loss function name or config dict")
     metrics: List[MetricConfig] = Field(default_factory=list, description="Metric configs")
     scheduler: Optional[SchedulerConfig] = Field(None, description="LR scheduler config")
@@ -59,6 +61,7 @@ class LoggingConfig(BaseModel):
 
 class CheckpointConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
+    enabled: bool = Field(True, description="Enable model saving")
     monitor_metric: str = Field("val_loss", description="Metric to monitor")
     monitor_mode: str = Field("min", description="min or max")
     save_top_k: int = Field(1, ge=1, description="Number of best checkpoints to keep")

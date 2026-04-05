@@ -1,47 +1,45 @@
-# Sign2Text Mobile App
+# Sign2Text Mobile App Technical Documentation
 
 ## Overview
-A React Native (Expo) mobile application designed to interpret American Sign Language (ASL) via the camera and provide Speech-to-Text (STT) functionality. The app is currently under active development to be connected to the ASL-to-English translation model backend.
+A React Native (Expo) mobile application designed to interpret American Sign Language (ASL) via real-time video and provide Speech-to-Text (STT) functionality. The app interfaces with a Python FastAPI backend for high-performance sign recognition and LLM-based translation.
 
 ## Architecture & Navigation
-The application uses `expo-router` for file-based routing. The main entry point is wrapped with context providers.
-- **`app/_layout.tsx`**: The root layout that wraps the application in the `TranslationProvider` and defines a headless `Stack` navigator.
-- **`app/index.tsx`**: The primary Camera and Transcription screen.
-- **`app/saved.tsx`**: A screen dedicated to viewing, copying, exporting, and managing saved translations.
-- **`app/settings.tsx`**: A screen displaying application information and settings.
+The application uses `expo-router` for file-based routing.
+- **`app/_layout.tsx`**: The root layout that wraps the application in the `TranslationProvider` and defines the core navigation structure.
+- **`app/index.tsx`**: The primary interaction screen, managing the camera feed, real-time data ingestion, and mode switching.
+- **`app/saved.tsx`**: A dedicated screen for viewing and exporting session history.
+- **`app/settings.tsx`**: Configuration screen for setting the backend API/SSE URL.
 
-## Core Components
+## Core Services & Integration
 
-### Screens
-- **`CameraScreen` (`app/index.tsx`)**: 
-  The monolithic main screen managing the camera feed (`expo-camera`), user permissions, dynamic UI overlays (like the focus frame and glowing animations), and toggling between ASL and STT modes. Currently, the ASL mode utilizes mock translation data on an interval for demonstration purposes.
-- **`SavedScreen` (`app/saved.tsx`)**: 
-  Displays a scrollable list of saved translations retrieved from context. Users can copy the text to clipboard, delete it, or export it to a local `.txt` file using `expo-file-system` and share it natively.
+### WebRTC & SSE (`app/services/webrtc.ts`)
+The app uses a custom service layer to manage the real-time communication stack:
+- **`initWebRTC`**: Initializes the device camera and handles the WebRTC signaling to stream video frames (or MJPEG frames) to the backend.
+- **`EventSource` (SSE)**: Connects to the backend's `/stream` endpoint to receive asynchronous events:
+  - `gloss_updated`: Real-time ASL gloss predictions.
+  - `sentence_boundary`: Trigger for the end of a signed sentence.
+  - `translation`: Final English translation from the LLM.
 
-### UI Components (`app/components/`)
-- **`BottomControls.tsx`**: 
-  Houses the main recording actions depending on the app's state (`idle`, `recording`, `paused`). Shows main action buttons (Start, Stop, Pause/Resume) and secondary icons (QR Code Modal, Saved Translations button).
-- **`TranslationBubble.tsx`**: 
-  A floating overlay component displaying the active translation or transcript. It includes:
-  - Mode toggles (ASL vs. STT).
-  - Action icons (Copy, Save, Trash).
-  - Font size slider to adjust the text dynamically.
+### Custom Hooks
+- **`useSpeechRecognition.ts`**: Provides a managed lifecycle for the `expo-speech-recognition` module, handling permissions, acoustic events, and transcript concatenation.
+- **`useTranslations.ts`**: A hook for interacting with the `TranslationContext` to persist session data locally.
+
+## UI Components (`app/components/`)
+- **`BottomControls.tsx`**: Manages the recording lifecycle states (`idle`, `recording`, `paused`).
+- **`TranslationBubble.tsx`**: A complex overlay that displays:
+  - Real-time ASL glosses (pending).
+  - Final translated sentences.
+  - STT transcripts.
+  - Dynamic font size adjustments.
+  - Quick actions (Save, Copy, Clear).
 
 ## State Management
-
-- **`TranslationContext.tsx`**: 
-  A React Context (`TranslationProvider`) that provides global state for saved transcripts. It exposes `savedTranslations` array, along with `addTranslation` and `deleteTranslation` methods, accessible anywhere via the `useTranslations` hook.
-- **`types.ts`**: Defines the central `Translation` interface (`id`, `text`, `date`).
-
-## Custom Hooks
-
-- **`useSpeechRecognition.ts` (`app/hooks/`)**: 
-  A robust wrapper around the `expo-speech-recognition` module. It abstracts away permission requests, manages the start/stop lifecycle, processes incoming audio events, and handles the concatenation of generic `interim` and `final` speech results into a clean UI-ready string.
+- **`TranslationContext.tsx`**: A React Context provider that persists saved translation session data across the app using `AsyncStorage`.
 
 ## Key Dependencies
-- `expo-camera`
-- `expo-router`
-- `expo-speech-recognition`
-- `expo-file-system`
-- `lucide-react-native` (Icons)
-- `@react-native-community/slider`
+- `react-native-webrtc`: Core video integration.
+- `react-native-sse`: Real-time data streaming.
+- `expo-router`: File-system routing.
+- `expo-speech-recognition`: Native speech-to-text.
+- `lucide-react-native`: Modern iconography.
+- `@react-native-community/slider`: Interactive font resizing.

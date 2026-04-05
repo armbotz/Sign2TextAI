@@ -63,11 +63,12 @@ training:
   lr: 0.0005
   weight_decay: 0.1
   epochs: 150
-  batch_size: 256
+  batch_size: 128
   drop_last: true
   sampler: bucket
   max_vram_tokens: 20000
   use_amp: true
+  decoder_input_dropout: 0.3
   pin_memory: true
   prefetch_factor: 3
   persistent_workers: false
@@ -79,6 +80,11 @@ training:
     - type: TokenAccuracy
     - type: BLEU
     - type: chrF
+    - type: SequenceDiagnostics
+      pad_index: 0
+      eos_index: 2
+      unk_index: 0
+      min_expected_length: 3
   scheduler:
     type: linear_decay
     warmup_epochs: 12
@@ -200,7 +206,9 @@ model:
     vocab_size: 49152
 logging:
   use_tensorboard: true
+  log_predictions: 5
 checkpointing:
-  monitor_metric: val_SeqAccuracy
+  enabled: false
+  monitor_metric: val_chrF
   monitor_mode: max
   save_top_k: 3

@@ -190,14 +190,18 @@ class ArrowSourceBlock(Block):
                 kp = torch.empty(0)
             
             text_val = self._text_column[table_idx].as_py() if self._text_column is not None else ""
-            class_id_val = self._class_id_column[table_idx].as_py() if self._class_id_column is not None else -1
-            
+            local_cols = self.table.column_names
+            excluded = ['keypoints', 'text', 'shape']
+            metadata = {}
+            for col in local_cols:
+                if col not in excluded:
+                    val = self.table.column(col)[table_idx].as_py()
+                    metadata[col] = val
+
             yield {
                 "keypoints": kp,
                 "text": text_val,
-                "metadata": {
-                    "class_id": class_id_val,
-                }
+                "metadata": metadata
             }
 
     def __len__(self) -> int:
@@ -238,11 +242,13 @@ class SyntheticGenerativeSourceBlock(Block):
         self.high_value_joints = [44, 65]
         
         self.current_epoch = config.get("start_epoch", 0)
+        self.memorize_limit = config.get("memorize_limit", None) # Overfitting diagnostic
         self._lengths_cache = None
         self._recipes_cache = None # Full pre-computed recipe list for the epoch
         self._table_cache = {}
         self._shape_cache = {} # Cache for shape columns as numpy arrays
         self._sampler = None
+        self._frozen_recipes = None # [v034] Freeze 64 samples for overfit diagnostics
         
     @property
     def sampler(self):
@@ -271,6 +277,11 @@ class SyntheticGenerativeSourceBlock(Block):
 
     def set_epoch(self, epoch: int):
         self.current_epoch = epoch
+        
+        # [v035] DO NOT reset caches if we are in Frozen Harness mode
+        if self.memorize_limit and self._frozen_recipes is not None:
+            return
+            
         self._lengths_cache = None 
         self._recipes_cache = None # Bust recipe cache on epoch change
         if self._sampler:
@@ -342,6 +353,11 @@ class SyntheticGenerativeSourceBlock(Block):
                     self._shape_cache[p] = table.column('shape').to_numpy()
                 else:
                     self._shape_cache[p] = None
+        
+        # [v034] Overfitting Mode: Freeze recipes once and reuse them for every epoch
+        if self.memorize_limit and self._frozen_recipes is not None and self._lengths_cache is not None:
+            self._recipes_cache = self._frozen_recipes
+            return self._lengths_cache
 
         # 2. SERIAL RECIPE SELECTION (Main Process)
         # We must do this serially to maintain perfect diversity/quota tracking in the sampler
@@ -351,9 +367,13 @@ class SyntheticGenerativeSourceBlock(Block):
         logger.info(f"Generating {self.samples_per_epoch} recipes (Diversity mode)...")
         final_recipes = []
         
-        recipe_rng = random.Random(f"{self.base_seed}_{self.current_epoch}_curriculum")
+        recipe_rng_seed = f"{self.base_seed}_curriculum" if self.memorize_limit else f"{self.base_seed}_{self.current_epoch}_curriculum"
+        recipe_rng = random.Random(recipe_rng_seed)
         
-        for i in range(self.samples_per_epoch):
+        # If memorize_limit is set, we only generate that many unique recipes
+        num_to_gen = self.memorize_limit if self.memorize_limit else self.samples_per_epoch
+        
+        for i in range(num_to_gen):
             if self.phase_mix:
                 phases = list(self.phase_mix.keys())
                 weights = list(self.phase_mix.values())
@@ -361,13 +381,30 @@ class SyntheticGenerativeSourceBlock(Block):
             else:
                 chosen_phase = self.phase
 
-            seed_str = f"{self.base_seed}_{self.current_epoch}_{i}"
+            # Use a static seed for memorization to ensure it doesn't drift per epoch
+            if self.memorize_limit:
+                seed_str = f"{self.base_seed}_memorize_{i}"
+            else:
+                seed_str = f"{self.base_seed}_{self.current_epoch}_{i}"
+                
             sample_seed = int(hashlib.sha256(seed_str.encode()).hexdigest(), 16) % (2**32)
             
             recipe = sampler_obj.sample_one(sample_seed=sample_seed, phase=chosen_phase)
             if recipe:
                 recipe["chosen_phase"] = chosen_phase
             final_recipes.append(recipe)
+
+        # 2.5 Infinite Mapping: If memorizing, repeat the small set to fill the epoch
+        if self.memorize_limit:
+            logger.info(f"[Memorization Mode] Repeating {len(final_recipes)} unique recipes to fill {self.samples_per_epoch} samples.")
+            repeated_recipes = []
+            for i in range(self.samples_per_epoch):
+                repeated_recipes.append(final_recipes[i % len(final_recipes)])
+            final_recipes = repeated_recipes
+            
+            # Store once and freeze forever
+            if self._frozen_recipes is None:
+                 self._frozen_recipes = final_recipes
 
         # 3. PARALLEL LENGTH ESTIMATION
         # Now that recipes are fixed, we can parallelize the slow Arrow probing
@@ -575,7 +612,8 @@ class SyntheticGenerativeSourceBlock(Block):
                 "metadata": {
                     "class_id": -1,
                     "template": recipe.get("template", ""),
-                    "glosses": recipe.get("surface_glosses", [])
+                    "glosses": recipe.get("surface_glosses", []),
+                    "semantic_glosses": recipe.get("semantic_glosses", [])
                 }
             }
 

@@ -36,6 +36,14 @@ class WarmupDecayScheduler(LRScheduler):
                 lr = base_lr - (base_lr - self.min_lr) * progress
             lrs.append(max(self.min_lr, lr))
         return lrs
+        
+class ConstantScheduler(LRScheduler):
+    """
+    Returns the same LR for all steps.
+    Simple, stable, used for overfit checks.
+    """
+    def get_lr(self):
+        return [base_lr for base_lr in self.base_lrs]
 
 def get_scheduler(
     optimizer: torch.optim.Optimizer, 
@@ -76,6 +84,8 @@ def get_scheduler(
         scheduler = WarmupDecayScheduler(optimizer, warmup_steps, decay_steps, "cosine", min_lr)
     elif s_type in ["linear", "linear_decay"]:
         scheduler = WarmupDecayScheduler(optimizer, warmup_steps, decay_steps, "linear", min_lr)
+    elif s_type == "constant":
+        scheduler = ConstantScheduler(optimizer)
     else:
         return None, False
         

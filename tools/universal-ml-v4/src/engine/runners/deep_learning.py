@@ -34,6 +34,17 @@ class DeepLearningRunner:
         # 3. Training state
         self.current_epoch = 0
         self.global_step = 0
+        self.debug_done = False # One-time debug logs
+        
+        # Seq2Seq Token IDs (synced from scripts/train.py)
+        # Using .get() for dict access (getattr fails on dict keys)
+        data_conf = config.get("data", {})
+        self.pad_token_id = data_conf.get("pad_token_id", 0)
+        self.bos_token_id = data_conf.get("bos_token_id", 0)
+        self.eos_token_id = data_conf.get("eos_token_id", 0)
+        self.tokenizer = None # Injected by train.py
+        
+        logger.info(f"[DeepLearningRunner] Final Sync: PAD={self.pad_token_id}, BOS={self.bos_token_id}, EOS={self.eos_token_id}")
         
         # AMP
         self.use_amp = config.get("training", {}).get("use_amp", False)
@@ -184,7 +195,7 @@ class DeepLearningRunner:
             self.feature_engineering_blocks = torch.nn.ModuleList(feature_eng_blocks).to(self.device)
             logger.info(f"GPU feature engineering loaded: {[type(b).__name__ for b in self.feature_engineering_blocks]}")
 
-    def run(self, train_loader, val_loader=None, id_to_gloss=None, max_batches: int = None):
+    def run(self, train_loader, val_loader=None, id_to_gloss=None, max_batches: int = None, tokenizer: Any = None):
         """
         Execute the full training job.
         """
@@ -192,6 +203,7 @@ class DeepLearningRunner:
         self.val_loader = val_loader
         self.max_batches = max_batches
         self.id_to_gloss = id_to_gloss
+        self.tokenizer = tokenizer
         
         if self.train_loader is None:
             logger.error("No train_loader provided to Runner.run()")
@@ -308,7 +320,17 @@ class DeepLearningRunner:
             raise e
 
     def _save_interrupted(self):
-        # Save a special checkpoint on failure/interrupt
+        # Save a special checkpoint on failure/interrupt if enabled
+        checkpoint_conf = self.config.get("checkpointing", {})
+        if isinstance(checkpoint_conf, dict):
+            enabled = checkpoint_conf.get("enabled", True)
+        else:
+            enabled = getattr(checkpoint_conf, "enabled", True)
+            
+        if not enabled:
+            logger.info("Checkpointing disabled in config. Skipping emergency interrupt save.")
+            return
+
         state = {
             "epoch": self.current_epoch,
             "step": self.global_step,
@@ -386,7 +408,7 @@ class DeepLearningRunner:
         accumulated_samples = 0
         self.optimizer.zero_grad()
         
-        for batch in pbar:
+        for batch_idx, batch in enumerate(pbar):
             t_data_ready = time.perf_counter()
             data_wait = t_data_ready - t_batch_end
             
@@ -398,7 +420,36 @@ class DeepLearningRunner:
             # Forward + backward (no optimizer step)
             # Scale loss so gradients are averaged over the logical batch
             scale = phys_bs / self.logical_batch_size if self.use_grad_accum else 1.0
-            loss_val = self._forward_backward(batch, scale)
+            
+            # One-time Train qualitative log (Batch 0, Epoch 0)
+            if epoch == 0 and batch_idx == 0 and not getattr(self, "_train_qual_logged", False) and self.tokenizer:
+                loss_val, preds, shifted_targets = self._forward_backward(batch, scale, return_preds=True)
+                
+                log_preds_count = self.config.get("logging", {}).get("log_preds_count", 5)
+                logger.info("--- [Training Diagnostics: Qualitative (Live Generator)] ---")
+                for b_idx in range(min(preds.size(0), log_preds_count)):
+                    meta = batch["metadata"][b_idx] if "metadata" in batch else {}
+                    source_info = meta.get("semantic_glosses") or meta.get("glosses") or meta.get("video_id") or "(no info)"
+                    source_text = " ".join(source_info) if isinstance(source_info, list) else str(source_info)
+                    
+                    # Teacher Forcing predictions (argmax of logits)
+                    p_ids = torch.argmax(preds[b_idx], dim=-1).tolist()
+                    # [v021] Failsafe: Filter out PAD to avoid "ectable" string noise
+                    p_ids = [pid for pid in p_ids if pid != self.pad_token_id]
+                    
+                    ref_ids = shifted_targets[b_idx].tolist()
+                    ref_ids = [rid for rid in ref_ids if rid != self.pad_token_id]
+                    
+                    ref_text = batch["text"][b_idx] if "text" in batch else self.tokenizer.decode(ref_ids, skip_special_tokens=True)
+                    pred_text = self.tokenizer.decode(p_ids, skip_special_tokens=True)
+                    
+                    logger.info(f"Sample {b_idx}: [GLOSS: {source_text}] -> [REF: {ref_text}]")
+                    if b_idx == 0:
+                        logger.info(f"   (Initial Model Predictions): {pred_text[:80]}...")
+                logger.info("----------------------------------------------------------")
+                self._train_qual_logged = True
+            else:
+                loss_val = self._forward_backward(batch, scale)
             accumulated_samples += phys_bs
             
             # Optimizer step when logical batch is full or last batch
@@ -496,8 +547,14 @@ class DeepLearningRunner:
         self.metric_manager.reset()
         total_loss = 0
         
-        log_preds_count = self.config.get("logging", {}).get("log_predictions", 0)
-        preds_logged = 0
+        # [Stability Orbit] Qualitative Diagnostics Setup
+        log_conf = self.config.get("logging", {})
+        log_preds_count = log_conf.get("log_predictions", 0) if isinstance(log_conf, dict) else getattr(log_conf, "log_predictions", 0)
+        
+        data_conf = self.config.get("data", {})
+        task_mode = data_conf.get("task_mode", "classification") if isinstance(data_conf, dict) else getattr(data_conf, "task_mode", "classification")
+        
+        qual_diagnostics = []
         
         with torch.no_grad():
             pbar = tqdm(self.val_loader, desc=f"Epoch {self.current_epoch} [Val]")
@@ -506,24 +563,87 @@ class DeepLearningRunner:
                 total_loss += loss_val
                 pbar.set_postfix({"loss": f"{loss_val:.4f}"})
                 
-                # Diagnostic logging
-                if preds_logged < log_preds_count and isinstance(self.loss_fn, torch.nn.CTCLoss) and getattr(self, "id_to_gloss", None):
-                    b_idx = 0
-                    blank_idx = self.config.get("training", {}).get("loss", {}).get("blank_index", 18244)
-                    
-                    if seq_targets is not None:
-                        true_seq = [t.item() for t in seq_targets[b_idx] if t.item() != blank_idx]
-                        true_words = [self.id_to_gloss.get(t, f"<{t}>") for t in true_seq]
-                    else:
-                        true_words = []
+                # Gather Qualitative Info
+                if len(qual_diagnostics) < log_preds_count and task_mode == "seq2seq" and hasattr(self, "id_to_gloss"):
+                    # preds is (B, T_pred) indices from greedy decoding
+                    # seq_targets is (B, T_ref) tokens from dataset
+                    for b_idx in range(min(preds.size(0), log_preds_count - len(qual_diagnostics))):
+                        # Use tokenizer to decode properly
+                        p_line = preds[b_idx].tolist()
+                        t_line = seq_targets[b_idx].tolist()
                         
-                    pred_logits = preds.transpose(0, 1)[b_idx] # (T_out, C)
-                    pred_indices = torch.argmax(pred_logits, dim=-1).cpu().numpy()
-                    pred_words = [self.id_to_gloss.get(p, f"<{p}>") if p != blank_idx else "" for p in pred_indices]
-                    
-                    logger.info(f"[Diagnostic] True: {true_words}")
-                    logger.info(f"[Diagnostic] Pred: {pred_words}")
-                    preds_logged += 1
+                        # [v021] Filter out PAD tokens manually to ensure clean decoding (skip_special_tokens failsafe)
+                        p_line = [pid for pid in p_line if pid != self.pad_token_id]
+                        t_line = [tid for tid in t_line if tid != self.pad_token_id]
+                        
+                        # Extract source (semantic_glosses -> surface glosses -> video_id)
+                        meta = batch["metadata"][b_idx] if "metadata" in batch else {}
+                        source_info = meta.get("semantic_glosses") or meta.get("glosses") or meta.get("video_id") or "(no info)"
+                        
+                        # Find first EOS (starting from index 1 to avoid BOS collision)
+                        try:
+                            eos_pos = p_line[1:].index(self.eos_token_id) + 1
+                        except ValueError:
+                            eos_pos = -1
+                            
+                        diag = {
+                            "source": source_info,
+                            "ref": self.tokenizer.decode(t_line, skip_special_tokens=True),
+                            "pred": self.tokenizer.decode(p_line, skip_special_tokens=True),
+                            "p_ids": p_line,
+                            "eos_pos": eos_pos
+                        }
+                        qual_diagnostics.append(diag)
+                
+                # [v027] One-time per epoch: Conditioning Diagnostic: Generation Ablation
+                if not getattr(self, f"_diag_logged_e{self.current_epoch}", False):
+                    # Use the first sample and run 3 variants of generation
+                    try:
+                        # Get a fresh batch for clean comparison
+                        test_batch = next(iter(self.val_loader)) 
+                        kp_test = test_batch["keypoints"][:1].to(self.device)
+                        mem_mask_test = ~(test_batch["kp_mask"][:1].to(self.device))
+                        ref_text = test_batch.get("text", ["N/A"])[0]
+                        
+                        def decode_gen(x):
+                            p_ids = self.model.generate(
+                                x, max_length=20, 
+                                bos_index=self.bos_token_id, 
+                                eos_index=self.eos_token_id, 
+                                pad_index=self.pad_token_id,
+                                memory_padding_mask=mem_mask_test
+                            )
+                            return self.tokenizer.decode(p_ids[0].tolist(), skip_special_tokens=True)
+
+                        logger.info(f"--- [Conditioning Diagnostic: Generation Ablation (Epoch {self.current_epoch})] ---")
+                        logger.info(f"  Reference Sentence: {ref_text}")
+                        logger.info(f"  A) Normal Input:   {decode_gen(kp_test)}")
+                        
+                        # [v040] FIX: Actually shuffle the temporal dimension (T) of the first batch sample.
+                        # kp_test is (1, T, D). We want (1, randperm(T), D).
+                        T = kp_test.size(1)
+                        if T > 1:
+                            shuffled_idx = torch.randperm(T)
+                            kp_shuffled = kp_test[:, shuffled_idx, :]
+                            logger.info(f"  B) Shuffled Input: {decode_gen(kp_shuffled)}")
+                        else:
+                            logger.info(f"  B) Shuffled Input: (Sequence too short to shuffle)")
+                            
+                        logger.info(f"  C) Zeroed Input:   {decode_gen(kp_test * 0)}")
+                        logger.info("------------------------------------------------------")
+                        setattr(self, f"_diag_logged_e{self.current_epoch}", True)
+                    except Exception as e:
+                        logger.warning(f"Could not run Generation Ablation: {e}")
+
+                # One-time Train qualitative log during first epoch
+                if self.current_epoch == 0 and not getattr(self, "_train_qual_logged", False) and len(qual_diagnostics) >= log_preds_count:
+                    logger.info("--- [Training Diagnostics: Qualitative (Batch 0)] ---")
+                    for i, d in enumerate(qual_diagnostics[:log_preds_count]):
+                         source_info = d['source']
+                         source_text = " ".join(source_info) if isinstance(source_info, list) else str(source_info)
+                         logger.info(f"Sample {i}: [SOURCE: {source_text}] -> [REF: {d['ref']}]")
+                    logger.info("-----------------------------------------------------")
+                    self._train_qual_logged = True
                 
         if len(self.val_loader) == 0:
             logger.warning("Validation loader is empty. Skipping metrics calculation.")
@@ -531,9 +651,23 @@ class DeepLearningRunner:
             
         avg_loss = total_loss / len(self.val_loader)
         metrics = self.metric_manager.compute()
+        
+        if log_preds_count > 0 and task_mode == "seq2seq" and self.tokenizer:
+            logger.info("--- [Validation Diagnostics: Qualitative] ---")
+            for i, d in enumerate(qual_diagnostics[:log_preds_count]):
+                 logger.info(f"Sample {i}:")
+                 source_info = d['source']
+                 source_text = " ".join(source_info) if isinstance(source_info, list) else str(source_info)
+                 logger.info(f"  Source Info: {source_text}")
+                 logger.info(f"  Reference text: {d['ref']}")
+                 logger.info(f"  Predicted text: {d['pred']}")
+                 logger.info(f"  First 15 IDs:   {d['p_ids'][:15]}")
+                 logger.info(f"  First EOS Pos:  {d['eos_pos']}")
+            logger.info("---------------------------------------------")
+
         return {"val_loss": avg_loss, **{f"val_{k}": v for k, v in metrics.items()}}
 
-    def _forward_backward(self, batch: Dict[str, torch.Tensor], loss_scale: float = 1.0) -> float:
+    def _forward_backward(self, batch: Dict[str, torch.Tensor], loss_scale: float = 1.0, return_preds: bool = False) -> Union[float, Tuple[float, torch.Tensor, torch.Tensor]]:
         """Forward pass + scaled backward. Optimizer step is handled by train_epoch."""
         kp = batch["keypoints"].to(self.device, non_blocking=True)
         targets = batch["class_id"].to(self.device, non_blocking=True)
@@ -558,24 +692,125 @@ class DeepLearningRunner:
                 seq_targets = batch["tokens"].to(self.device, non_blocking=True)
                 # True means active, False means padding. PyTorch expects True for ignored padding
                 memory_padding_mask = ~(batch["kp_mask"].to(self.device, non_blocking=True))
-                # Target mask needs to be shifted just like the targets!
-                tgt_padding_mask = ~(batch["token_mask"].to(self.device, non_blocking=True))[:, :-1]
                 
-                # Model wrapper will handle the shifting internally or we can do it here. 
-                # Let's pass the targets directly to the model.
+                # Target mask needs to be shifted just like the targets!
+                # Note: token_mask is True for valid tokens, False for pad.
+                raw_token_mask = batch["token_mask"].to(self.device, non_blocking=True)
+                tgt_padding_mask = ~(raw_token_mask)[:, :-1]
+                
+                # Decoder-input (starts with BOS) vs Shifted-target (ends with EOS)
+                dec_input = seq_targets[:, :-1]
+                shifted_targets = seq_targets[:, 1:]
+                shifted_mask = raw_token_mask[:, 1:]
+                
+                # [v029] Decoder Word Dropout (Step 4)
+                # Randomly zero out input tokens during training to prevent LM overfitting and force conditioning
+                train_conf = self.config.get("training", {})
+                dropout_p = train_conf.get("decoder_input_dropout", 0.0)
+                
+                # --- [v032] Clean Test Verification ---
+                if not self.debug_done and self.current_epoch == 0:
+                    if dropout_p > 0:
+                        logger.info(f"[v032] Decoder Word Dropout: ENABLED (p={dropout_p})")
+                    else:
+                        logger.info(f"[v032] Decoder Word Dropout: DISABLED (Clean Test)")
+
+                if self.model.training and dropout_p > 0:
+                    # Create mask: True for tokens to keep, False for tokens to drop
+                    word_mask = (torch.rand(dec_input.shape, device=self.device) > dropout_p)
+                    # We always keep the BOS token (index 0) to ensure the sequence can start
+                    word_mask[:, 0] = True
+                    # Replace dropped tokens with UNK or 0 (PAD)
+                    dec_input = dec_input.where(word_mask, torch.tensor(self.pad_token_id, device=self.device))
+                
+                # --- [Stability Orbit] Debug Logs (One-time) ---
+                if not self.debug_done and self.current_epoch == 0:
+                    self.debug_done = True
+                    b_idx = 0
+                    logger.info(f"[Debug] Shift-Alignment (Batch {b_idx})")
+                    logger.info(f"  Decoder Input (starts with BOS): {dec_input[b_idx, :10].tolist()}")
+                    logger.info(f"  Shifted Target (ends with EOS): {shifted_targets[b_idx, :10].tolist()}")
+                    
+                    bos_count = (dec_input == self.bos_token_id).sum().item()
+                    eos_count_pre = (shifted_targets == self.eos_token_id).sum().item()
+                    eos_count_post = ((shifted_targets == self.eos_token_id) & shifted_mask).sum().item()
+                    
+                    logger.info(f"  BOS in Input: {bos_count} | EOS in Target (Pre-Mask): {eos_count_pre} | EOS (Post-Mask): {eos_count_post}")
+                    
+                    # [v027] Loss Ablation Diagnostic
+                    # Determine if the decoder is conditioning on the encoder
+                    with torch.no_grad():
+                        # Normal forward pass
+                        preds_normal = self.model(kp, tgt_tokens=dec_input, tgt_padding_mask=tgt_padding_mask, memory_padding_mask=memory_padding_mask)
+                        loss_normal = torch.nn.functional.cross_entropy(preds_normal.transpose(1, 2), shifted_targets, ignore_index=self.pad_token_id)
+                        
+                        # Zeroed forward pass
+                        preds_zeroed = self.model(kp * 0, tgt_tokens=dec_input, tgt_padding_mask=tgt_padding_mask, memory_padding_mask=memory_padding_mask)
+                        loss_zeroed = torch.nn.functional.cross_entropy(preds_zeroed.transpose(1, 2), shifted_targets, ignore_index=self.pad_token_id)
+                        
+                        inc = (loss_zeroed - loss_normal) / (loss_normal + 1e-6) * 100
+                        logger.info(f"--- [Conditioning Diagnostic: Loss Ablation] ---")
+                        logger.info(f"  Normal Loss: {loss_normal.item():.4f}")
+                        logger.info(f"  Zeroed Loss: {loss_zeroed.item():.4f} ({inc:+.2f}% change)")
+
+                        # [v029] Deep-Internal Diagnostics (Step 1 & 2)
+                        mask_pct = (memory_padding_mask.float().mean() * 100).item()
+                        mem_std = kp.std().item()
+                        mem_max = kp.max().item()
+                        
+                        norms = {"self_attn": 0.0, "cross_attn": 0.0, "ffn": 0.0}
+                        found_decoder = False
+                        target_model = getattr(self.model, "model", self.model)
+                        for layer in getattr(target_model, "layers", []):
+                            if hasattr(layer, "get_internal_norms"):
+                                norms = layer.get_internal_norms()
+                                found_decoder = True
+                                break
+                        
+                        logger.info(f"--- [Conditioning Diagnostic: Internal Signal Analysis] ---")
+                        logger.info(f"  Encoder Memory: std={mem_std:.4f}, max={mem_max:.4f}, masked={mask_pct:.1f}%")
+                        if found_decoder:
+                            ratio = norms["cross_attn"] / (norms["self_attn"] + 1e-6)
+                            logger.info(f"  Internal Energy: Self-Attn={norms['self_attn']:.4f}, Cross-Attn={norms['cross_attn']:.4f} (Ratio: {ratio:.4f})")
+                            if ratio < 0.01:
+                                logger.error("🚨 CRITICAL: Cross-Attention signal is 100x weaker than Self-Attention!")
+                        else:
+                            logger.warning("  (Could not find DiagnosticTransformerDecoderLayer to retrieve norms)")
+
+                        if abs(inc) < 1.0:
+                             logger.warning("🚨 CONDITIONING COLLAPSE: Decoder ignores encoder (Loss barely changes with zeroed input)!")
+                        else:
+                             logger.info("✅ Encoder contribution detected (Loss increases with zeroed input).")
+
+                    if eos_count_pre > 0 and eos_count_post == 0:
+                         logger.error("🛑 BUG DETECTED: EOS tokens are being masked out by mistake!")
+                # -----------------------------------------------
+
                 preds = self.model(
                      kp, 
-                     tgt_tokens=seq_targets[:, :-1], 
+                     tgt_tokens=dec_input, 
                      tgt_padding_mask=tgt_padding_mask,
                      memory_padding_mask=memory_padding_mask
                 ) 
                 
                 # CrossEntropyLoss expects (B, C, ...). Preds is (B, T, V)
-                # We transpose to (B, V, T) for loss
                 preds_loss = preds.transpose(1, 2)
-                shifted_targets = seq_targets[:, 1:]
                 
-                loss = self.loss_fn(preds_loss, shifted_targets)
+                # [Stability Orbit] Robust Masking
+                # If PAD == EOS, value-based ignore_index will hide the EOS target.
+                if self.pad_token_id == self.eos_token_id:
+                    # 'none' to get per-token loss
+                    raw_token_loss = torch.nn.functional.cross_entropy(
+                        preds_loss, shifted_targets, 
+                        reduction='none'
+                    )
+                    # Apply explicit mask (shifted_mask is True for tokens to keep)
+                    masked_loss = raw_token_loss * shifted_mask.float()
+                    loss = masked_loss.sum() / (shifted_mask.sum() + 1e-6)
+                else:
+                    # [v040] UNIFIED LOSS: Standardize on self.loss_fn to support label smoothing and ignore_index consistency.
+                    # This fixes the mismatch between training and validation loss calculations.
+                    loss = self.loss_fn(preds_loss, shifted_targets)
             else:
                 # Classification/CTC
                 preds = self.model(kp)
@@ -619,6 +854,9 @@ class DeepLearningRunner:
         elif isinstance(self.loss_fn, nn.CTCLoss):
             self.metric_manager.update(preds, seq_targets)
             
+        if return_preds:
+            # For seq2seq, we want (loss, preds, shifted_targets)
+            return (loss.item() / loss_scale if loss_scale != 1.0 else loss.item()), (preds if task_mode == "seq2seq" else preds), (shifted_targets if task_mode == "seq2seq" else targets)
         return loss.item() / loss_scale if loss_scale != 1.0 else loss.item()
 
     def _eval_batch(self, batch: Dict[str, torch.Tensor], return_preds: bool = False) -> Union[float, Tuple[float, torch.Tensor, torch.Tensor]]:
@@ -656,14 +894,12 @@ class DeepLearningRunner:
              
              # Generative sequence-metric evaluation via Greedy Decoding
              if not getattr(self.model, "training", True) and len(self.metric_manager.metrics) > 0:
-                 bos_index = seq_targets[0, 0].item() # The first token of target is always BOS
-                 eos_index = self.config.get("data", {}).get("blank_index", 0)
-                 
                  greedy_preds = self.model.generate(
                      kp, 
                      max_length=seq_targets.size(1), 
-                     bos_index=bos_index, 
-                     eos_index=eos_index,
+                     bos_index=self.bos_token_id, 
+                     eos_index=self.eos_token_id,
+                     pad_index=self.pad_token_id,
                      memory_padding_mask=memory_padding_mask
                  )
                  # Both greedy_preds and seq_targets start with BOS token, they align directly.
@@ -703,5 +939,5 @@ class DeepLearningRunner:
                 self.metric_manager.update(preds, seq_targets)
             
         if return_preds:
-            return loss.item(), preds, seq_targets
+            return loss.item(), (preds if task_mode == "seq2seq" else preds), (shifted_targets if task_mode == "seq2seq" else targets)
         return loss.item()

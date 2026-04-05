@@ -96,7 +96,7 @@ class ModelBuilder:
                     return x
                     
                 @torch.no_grad()
-                def generate(self, x, max_length=128, bos_index=0, eos_index=0, memory_padding_mask=None):
+                def generate(self, x, max_length=128, bos_index=0, eos_index=0, pad_index=0, memory_padding_mask=None):
                     """Greedy autoregressive decoding with pre-allocated buffers for memory stability."""
                     memory = x
                     decoder_layer = None
@@ -117,8 +117,8 @@ class ModelBuilder:
                     
                     # 2. Setup targets with BOS Token
                     # REUSE OPTIMIZATION: Pre-allocate full TGT buffer to avoid 128 different tensor re-allocations
-                    # which fragments CUDA VRAM and causes the "Epoch 1 Peak Jump".
-                    tgt_buffer = torch.full((batch_size, max_length), 0, dtype=torch.long, device=device)
+                    # [v022] Fill with pad_index instead of hardcoded 0 to avoid BOS/EOS collisions
+                    tgt_buffer = torch.full((batch_size, max_length), pad_index, dtype=torch.long, device=device)
                     tgt_buffer[:, 0] = bos_index
                     
                     finished = torch.zeros(batch_size, dtype=torch.bool, device=device)
@@ -140,8 +140,9 @@ class ModelBuilder:
                             # Greedy Select
                             next_tokens = torch.argmax(logits, dim=-1).squeeze(-1) # (B,)
                             
-                            # Place in fixed buffer
-                            tgt_buffer[:, t] = next_tokens
+                            # [v040] Masked Update: Only update sequences that haven't finished yet.
+                            # This prevents "zombie tokens" (text appearing after <eos>).
+                            tgt_buffer[:, t] = torch.where(finished, pad_index, next_tokens)
                             cur_len += 1
                             
                             # Update finished status
@@ -151,7 +152,7 @@ class ModelBuilder:
                             if finished.all():
                                 break
                                 
-                    return tgt_buffer[:, :cur_len]
+                    return tgt_buffer[:, :t+1] # [v040] Return exactly t+1 tokens (including the <eos> or last token)
                     
             model = AutoRegressiveModelWrapper(model_layers)
             logger.info("Wrapped model in AutoRegressiveModelWrapper for Sequence-to-Sequence support.")

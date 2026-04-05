@@ -97,10 +97,11 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionStartedAt: null,
     voiceFromLang: 'en',
     voiceToLang: 'en',
-<<<<<<< HEAD
     peerConnection: null,
     sseSource: null,
-=======
+    sseController: null,
+    currentGlosses: '',
+    lastGlossesBeforeTranslate: '',
     aslTimer: null,
     aslBusy: false,
     aslLastPrediction: '',
@@ -119,7 +120,6 @@ document.addEventListener('DOMContentLoaded', () => {
     aslSkippedTicks: 0,
     aslBackoffUntil: 0,
     aslLastError: '',
->>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
   };
 
   let dirty = false;
@@ -1038,7 +1038,6 @@ document.addEventListener('DOMContentLoaded', () => {
     abortInFlight();
   }
 
-<<<<<<< HEAD
   async function startAslPipeline() {
     try {
       const ok = await ensureBackendReachable();
@@ -1203,175 +1202,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
     appState.camStream = null;
-=======
-  async function startAslPipeline(keepCamera = false) {
-    if (!keepCamera || !appState.camStream) {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-      appState.camStream = stream;
-      if (videoEl) videoEl.srcObject = stream;
-      if (videoEl) await videoEl.play().catch(() => { });
-    }
-    appState.abort = new AbortController();
-    appState.aslLastPrediction = '';
-    appState.aslLastAt = 0;
-    appState.aslPendingStep = false;
-    appState.aslFrameBuffer = [];
-    appState.aslStats = { sent: 0, completed: 0, droppedBusy: 0, avgLatencyMs: 0, lastFramesPerWindow: 0, apiErrors: 0 };
-    appState.aslSkippedTicks = 0;
-    appState.aslBackoffUntil = 0;
-    appState.aslLastError = '';
-
-    const captureFrameDataUrl = () => {
-      if (!videoEl || videoEl.readyState < 2) return '';
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(160, Math.floor(videoEl.videoWidth || 320));
-      canvas.height = Math.max(120, Math.floor(videoEl.videoHeight || 240));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return '';
-      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL('image/jpeg', 0.65);
-    };
-
-    const sampleFrame = () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      const ts = Date.now();
-      const frame = captureFrameDataUrl();
-      if (!frame) return;
-      appState.aslFrameBuffer.push({ ts, frame });
-      const keepMs = Math.max(4000, getAslWindowMs() * 3);
-      appState.aslFrameBuffer = appState.aslFrameBuffer.filter(x => (ts - x.ts) <= keepMs);
-    };
-
-    const processStep = async () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      const now = Date.now();
-      if (now < appState.aslBackoffUntil) return;
-      const windowMs = getAslWindowMs();
-      const minConf = getAslMinConfidence();
-      let frames = appState.aslFrameBuffer
-        .filter(x => (now - x.ts) <= windowMs)
-        .map(x => x.frame);
-
-      // Cap payload size to keep request latency bounded on CPU.
-      const MAX_FRAMES_PER_WINDOW = 24;
-      if (frames.length > MAX_FRAMES_PER_WINDOW) {
-        const stride = Math.ceil(frames.length / MAX_FRAMES_PER_WINDOW);
-        frames = frames.filter((_, i) => i % stride === 0).slice(-MAX_FRAMES_PER_WINDOW);
-      }
-
-      if (!frames.length) return;
-
-      appState.aslBusy = true;
-      const started = performance.now();
-      appState.aslStats.sent += 1;
-      appState.aslStats.lastFramesPerWindow = frames.length;
-      try {
-        const res = await fetch(`${BACKEND_HTTP_BASE}/api/asl/predict_frames`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          signal: appState.abort?.signal,
-          body: JSON.stringify({ frames, top_k: 3 }),
-        });
-        if (!res.ok) {
-          let detail = `ASL API ${res.status}`;
-          try {
-            const errData = await res.json();
-            if (errData?.detail) detail = String(errData.detail);
-          } catch { }
-          appState.aslStats.apiErrors += 1;
-          appState.aslLastError = detail;
-          if (res.status === 503) {
-            // Prevent hammering while model is unavailable/loading.
-            appState.aslBackoffUntil = Date.now() + 2000;
-          }
-          if (uiStatusText) uiStatusText.textContent = `ASL error: ${detail}`;
-          return;
-        }
-        const data = await res.json();
-        const text = String(data?.prediction || '').trim();
-        const confidence = Number(data?.confidence || 0);
-        console.log(`[ASL API] Predicted: "${text}" with ${(confidence * 100).toFixed(1)}% confidence. Output: `, data.topK);
-        if (!text || confidence < minConf) return;
-
-        const minGap = Math.max(450, Math.floor(windowMs * 0.9));
-        if (text === appState.aslLastPrediction && (now - appState.aslLastAt) < minGap) return;
-        appState.aslLastPrediction = text;
-        appState.aslLastAt = now;
-        await handleFinalTranscript(text);
-      } catch (err) {
-        if (err?.name === 'AbortError') return;
-        // keep ASL mode resilient even when backend is warming up
-        appState.aslStats.apiErrors += 1;
-        appState.aslLastError = 'ASL request failed';
-        appState.aslBackoffUntil = Date.now() + 1200;
-      } finally {
-        const dt = performance.now() - started;
-        appState.aslStats.completed += 1;
-        appState.aslStats.avgLatencyMs =
-          (appState.aslStats.avgLatencyMs * 0.8) + (dt * 0.2);
-        appState.aslBusy = false;
-        if (appState.aslSkippedTicks > 0) {
-          appState.aslStats.droppedBusy += appState.aslSkippedTicks;
-          appState.aslSkippedTicks = 0;
-        }
-        setStatusForState();
-        if (appState.aslPendingStep) {
-          appState.aslPendingStep = false;
-          processStep().catch(() => { });
-        }
-      }
-    };
-
-    let activeApiRequests = 0;
-
-    const tick = async () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      if (activeApiRequests >= 10) {
-        if (uiStatusText) uiStatusText.textContent = "ASL Error: Model overloaded. Restarting stream...";
-        stopAslPipeline(true);
-        setTimeout(() => startAslPipeline(true).catch(() => { }), 1000);
-        return;
-      }
-      activeApiRequests++;
-      try {
-        await processStep();
-      } finally {
-        activeApiRequests--;
-      }
-    };
-
-    const scheduleTick = () => {
-      if (!appState.running || appState.mode !== 'asl' || appState.paused) return;
-      const stepMs = Math.max(200, getAslStepMs());
-      appState.aslTimer = window.setTimeout(() => {
-        scheduleTick(); // immediately queue the next tick exactly on time
-        tick().catch(() => { }); // fire the API request asynchronously
-      }, stepMs);
-    };
-
-    const sampleMs = Math.max(40, Math.floor(getAslWindowMs() / 20)); // Ensure ~20 frames per window independently of step hop
-    appState.aslFrameSampler = window.setInterval(sampleFrame, sampleMs);
-    sampleFrame();
-    tick().catch(() => { });
-    scheduleTick();
-  }
-
-  function stopAslPipeline(keepCamera = false) {
-    if (appState.aslTimer) {
-      clearTimeout(appState.aslTimer);
-      appState.aslTimer = null;
-    }
-    if (appState.aslFrameSampler) {
-      clearInterval(appState.aslFrameSampler);
-      appState.aslFrameSampler = null;
-    }
-    appState.aslFrameBuffer = [];
-    if (!keepCamera) {
-      try { appState.camStream && stopStream(appState.camStream, videoEl); } catch { }
-      appState.camStream = null;
-    }
->>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f
   }
 
   async function switchMode(next) {
