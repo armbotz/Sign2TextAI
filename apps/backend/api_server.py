@@ -76,7 +76,7 @@ import torch
 import uuid
 import requests
 from aiortc import RTCPeerConnection, RTCSessionDescription
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -1374,14 +1374,33 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# --- CORS Configuration ---
+# allow_origins MUST be explicit when allow_credentials=True.
+# regex is a fallback for dynamic ngrok URLs.
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://localhost:5500",
+        "http://[::1]:5500",
+        "https://anomalously-unbrothered-tyron.ngrok-free.dev",
+    ],
     allow_origin_regex="https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*", "ngrok-skip-browser-warning", "Authorization"],
     expose_headers=["*"],
 )
+
+@app.get("/health")
+async def health():
+    """Satisfy health checks from some clients."""
+    return {
+        "status": "ok",
+        "running": pipeline.is_running,
+        "gpu_cached": pipeline.gpu_cached,
+        "mode": "asl_translation",
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1671,6 +1690,30 @@ async def root():
             "POST /reset": "Full reset [R]",
         },
     }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# WS /ws/stt — STT websocket endpoint
+# ─────────────────────────────────────────────────────────────────────
+@app.websocket("/ws/stt")
+async def ws_stt(websocket: WebSocket):
+    """
+    STT websocket endpoint. This backend (v3.1) is for ASL.
+    It does NOT support Google Cloud STT natively.
+    """
+    await websocket.accept()
+    try:
+        await websocket.send_text(json.dumps({
+            "type": "status",
+            "text": "STT Not Supported (ASL Server Edition)"
+        }))
+        while True:
+            await websocket.receive_text()
+    except Exception:
+        pass
+    finally:
+        try: await websocket.close()
+        except: pass
 
 
 # ═════════════════════════════════════════════════════════════════════

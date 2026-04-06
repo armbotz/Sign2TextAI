@@ -44,15 +44,11 @@ google-cloud-speech
 google-cloud-texttospeech
 httpx
 itsdangerous
-<<<<<<< HEAD:apps/backend/requirements.txt
 rtmlib
 aiortc
 aiohttp
 google-generativeai
 python-dotenv
-
-=======
 python-multipart
 PyYAML
 torch
->>>>>>> d2af9830796d042d2c8b9fc07a237d55d9bc6d6f:apps/web/backend/requirements.txt
