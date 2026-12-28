@@ -1,0 +1,54 @@
+# Version control & editor junk
+.git
+.gitignore
+.vscode
+.idea
+.agent
+.github
+
+# Python virtualenvs & caches
+.venv
+apps/.venv
+venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.pytest_cache
+
+# JS / Mobile / Web (not needed inside the Python backend image)
+node_modules
+**/node_modules
+apps/mobile
+android
+apps/web/*.js
+apps/web/*.html
+apps/web/*.css
+apps/web/package*.json
+package*.json
+pnpm-workspace.yaml
+tsconfig.base.json
+app.json
+eas.json
+
+# Secrets & local config (NEVER bake secrets into a Docker image)
+.env
+.env.*
+!.env.example
+configs/*.json
+
+# Heavy data, videos, model weights, and test logs
+data
+*.pt
+*.pth
+*.onnx
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.wav
+*.m4a
+*.csv
+*.zip
+*.ipynb
+docs

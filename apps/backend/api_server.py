@@ -101,11 +101,11 @@ if tools_dir not in sys.path:
 
 import webcam_pro_final as inf
 
-# --- Mocking missing constants ---
-inf.DEFAULT_OLLAMA_URL = "http://localhost:11434"
-inf.DEFAULT_OLLAMA_MODEL = "qwen2.5:3b"
-inf.SENTENCE_REST_FRAMES = 15
-inf.SENTENCE_MIN_SIGNS = 2
+# --- Default constants (env-driven for Docker / prod) ---
+inf.DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+inf.DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+inf.SENTENCE_REST_FRAMES = int(os.getenv("SENTENCE_REST_FRAMES", "15"))
+inf.SENTENCE_MIN_SIGNS = int(os.getenv("SENTENCE_MIN_SIGNS", "2"))
 
 # --- Mocking missing classes ---
 class MockGlossBuffer:
@@ -179,10 +179,15 @@ class OllamaTranslator:
         def _run():
             self.is_translating = True
             prompt = (
-                "You are an expert ASL to English translator. "
-                "Convert the following exact sequence of raw ASL gloss tokens into a natural, "
-                "grammatically correct English sentence. Do not add any preamble. "
-                "Respond ONLY with the final translated English sentence.\n\n"
+                "You are an expert American Sign Language (ASL) to English translator. "
+                "ASL is a visual-spatial language, NOT signed English. "
+                "Translate the following ASL gloss sequence into one natural, fluent English sentence.\n"
+                "Rules:\n"
+                "- Handle Time-Topic-Comment and Object-Subject-Verb (OSV) word order (e.g., 'STORE ME GO' -> 'I am going to the store.').\n"
+                "- Restore omitted English articles (a, an, the) and linking verbs (is, am, are, was, were) when grammatically needed.\n"
+                "- Preserve tense set by temporal markers at the start (e.g., YESTERDAY, TOMORROW, FUTURE).\n"
+                "- Respect any non-manual marker tags if present (e.g., [Q_YN] yes/no question, [Q_WH] wh-question, [NEG] negation).\n"
+                "- Do not add any preamble or explanation. Respond ONLY with the final English sentence.\n\n"
                 f"ASL Glosses: {' '.join(tokens)}"
             )
             
