@@ -31,7 +31,7 @@ services:
       - minio
 
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     container_name: sign2text-minio
     command: server /data --console-address ":9001"
     ports:
