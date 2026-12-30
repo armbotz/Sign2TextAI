@@ -81,9 +81,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from dotenv import load_dotenv
-load_dotenv()
-import google.generativeai as genai
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
 # ─────────────────────────────────────────────────────────────────────
 # Import everything from the inference module — no logic duplication
@@ -150,11 +152,6 @@ class MockSentenceBoundaryDetector:
 
     def reset(self):
         pass
-
-import os
-from dotenv import load_dotenv
-load_dotenv()
-import google.generativeai as genai
 
 class OllamaTranslator:
     """
@@ -1018,6 +1015,12 @@ class InferencePipeline:
 
                 # Load model checkpoint
                 checkpoint = cfg["checkpoint"]
+                if not os.path.isfile(checkpoint):
+                    raise FileNotFoundError(
+                        f"Checkpoint not found: {checkpoint}. "
+                        "Place best_model.pt there, pass --checkpoint <path>, "
+                        "or set CHECKPOINT_PATH."
+                    )
                 logger.info(f"Loading checkpoint: {checkpoint}")
                 print(
                     f"[INFERENCE THREAD] Loading: {checkpoint}",
@@ -1058,10 +1061,17 @@ class InferencePipeline:
                 )
                 from rtmlib import Wholebody
 
+                rtmw_device = cfg["rtmw_device"]
+                if rtmw_device == "cuda" and not _has_ort_cuda():
+                    logger.warning(
+                        "ONNX Runtime CUDAExecutionProvider not available — falling back RTMW to CPU"
+                    )
+                    rtmw_device = "cpu"
+
                 self._wholebody = Wholebody(
                     mode=cfg["rtmw_mode"],
                     backend=cfg["rtmw_backend"],
-                    device=cfg["rtmw_device"],
+                    device=rtmw_device,
                 )
                 logger.info("RTMW ready")
 
@@ -1341,14 +1351,23 @@ class InferencePipeline:
 event_bus = EventBus()
 pipeline = InferencePipeline(event_bus)
 
+def _has_ort_cuda() -> bool:
+    try:
+        import onnxruntime as ort
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except Exception:
+        return False
+
+
 # Default config — can be overridden via CLI args or /start request
+_HAS_ORT_CUDA = _has_ort_cuda()
 _default_config = {
-    "checkpoint": str(inf.DEFAULT_CHECKPOINT),
+    "checkpoint": os.getenv("CHECKPOINT_PATH", str(inf.DEFAULT_CHECKPOINT)),
     "camera_id": "webrtc",
     "conf_threshold": 0.25,
-    "rtmw_mode": "performance",
+    "rtmw_mode": os.getenv("RTMW_MODE", "performance" if _HAS_ORT_CUDA else "balanced"),
     "rtmw_backend": "onnxruntime",
-    "rtmw_device": "cuda",
+    "rtmw_device": os.getenv("RTMW_DEVICE", "cuda" if _HAS_ORT_CUDA else "cpu"),
     "ollama_url": str(inf.DEFAULT_OLLAMA_URL),
     "ollama_model": str(inf.DEFAULT_OLLAMA_MODEL),
     "ollama_timeout": 15.0,
@@ -1757,6 +1776,14 @@ def parse_args():
         help="Disable Ollama translation",
     )
     p.add_argument(
+        "--rtmw_device", default=None,
+        help="Override RTMW device (cuda or cpu)",
+    )
+    p.add_argument(
+        "--rtmw_mode", default=None,
+        help="Override RTMW mode (performance, balanced, lightweight)",
+    )
+    p.add_argument(
         "--auto_start", action="store_true",
         help="Auto-start pipeline on server launch",
     )
@@ -1781,12 +1808,17 @@ def main():
         _default_config["ollama_model"] = args.ollama_model
     if args.disable_translation:
         _default_config["disable_translation"] = True
+    if args.rtmw_device:
+        _default_config["rtmw_device"] = args.rtmw_device
+    if args.rtmw_mode:
+        _default_config["rtmw_mode"] = args.rtmw_mode
 
     print("\n" + "=" * 66)
     print("  ASL REAL-TIME TRANSLATION — FastAPI Server v3.1")
     print("  Restart-safe with model caching")
     print(f"  http://{args.host}:{args.port}")
     print(f"  Checkpoint: {_default_config['checkpoint']}")
+    print(f"  RTMW:       {_default_config['rtmw_device']} ({_default_config['rtmw_mode']})")
     print(f"  Ollama:     {_default_config['ollama_model']}")
     if args.auto_start:
         print("  Auto-start: YES")

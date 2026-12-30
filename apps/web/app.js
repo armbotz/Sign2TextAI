@@ -86,7 +86,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const captions = initCaptions(captionsEl);
 
   const appState = {
-    mode: 'speech',
+    mode: 'asl',
     running: false,
     paused: false,
     micStream: null,

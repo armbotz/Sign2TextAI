@@ -69,8 +69,15 @@ from rtmlib import Wholebody
 #  CONFIG
 # ═══════════════════════════════════════════════════════════════════════════════
 
-DEFAULT_CHECKPOINT = r"G:\PythonProjects\_for_classes\Sign2TextAI\tools\kokos_model_code_checkpoint\checkpoints\popsign_aslcitizen_run1\best_model.pt"
-DEFAULT_COLLECT_DIR = r"G:\PythonProjects\_for_classes\Sign2TextAI\tools\kokos_model_code_checkpoint\data\collected"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CHECKPOINT = os.getenv(
+    "CHECKPOINT_PATH",
+    str(_REPO_ROOT / "tools" / "kokos_model_code_checkpoint" / "checkpoints" / "popsign_aslcitizen_run1" / "best_model.pt"),
+)
+DEFAULT_COLLECT_DIR = os.getenv(
+    "COLLECT_DIR",
+    str(_REPO_ROOT / "tools" / "kokos_model_code_checkpoint" / "data" / "collected"),
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  CONSTANTS
@@ -766,6 +773,13 @@ def main():
     if not os.path.isfile(args.checkpoint):
         print(f"[ERROR] Not found: {args.checkpoint}"); return
     if args.device == "cuda" and not torch.cuda.is_available(): args.device = "cpu"
+    if args.rtmw_device == "cuda":
+        try:
+            import onnxruntime as _ort
+            if "CUDAExecutionProvider" not in _ort.get_available_providers():
+                args.rtmw_device = "cpu"
+        except Exception:
+            args.rtmw_device = "cpu"
     dev = torch.device(args.device)
     if dev.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
