@@ -68,6 +68,7 @@ import traceback
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 import cv2
@@ -79,6 +80,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 try:
@@ -1738,6 +1740,15 @@ async def ws_stt(websocket: WebSocket):
     finally:
         try: await websocket.close()
         except: pass
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Static Web UI (same-origin serving for desktop, tablet & mobile)
+# Mounted last so all API & WebSocket routes take precedence.
+# ─────────────────────────────────────────────────────────────────────
+_WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+if _WEB_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(_WEB_DIR), html=True), name="web")
 
 
 # ═════════════════════════════════════════════════════════════════════

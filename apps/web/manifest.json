@@ -1,0 +1,10 @@
+{
+  "name": "Sign2TextAI — Real-Time ASL Captions",
+  "short_name": "Sign2Text",
+  "description": "Real-time ASL sign language recognition and captioning web app for tablets, phones, and desktops.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0A1931",
+  "theme_color": "#0A1931"
+}

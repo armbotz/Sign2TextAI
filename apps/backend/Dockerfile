@@ -24,8 +24,9 @@ WORKDIR /app
 COPY apps/web/backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 6. Copy backend code and the shared model checkpoint helper referenced by api_server.py
+# 6. Copy backend, static web UI, and model checkpoint helper referenced by api_server.py
 COPY apps/backend/ ./apps/backend/
+COPY apps/web/ ./apps/web/
 COPY tools/kokos_model_code_checkpoint/ ./tools/kokos_model_code_checkpoint/
 
 # 7. Hand ownership to the non-root user and drop root privileges
