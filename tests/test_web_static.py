@@ -36,9 +36,12 @@ def test_api_server_mounts_static_web_after_api_routes():
     src = API_SERVER.read_text(encoding="utf-8")
     assert "from fastapi.staticfiles import StaticFiles" in src
     assert 'app.mount("/", StaticFiles(directory=str(_WEB_DIR), html=True), name="web")' in src
+    # Root JSON handler must live at /api so it does not shadow / serving index.html
+    assert '@app.get("/")' not in src
+    assert '@app.get("/api")' in src
     # Static mount must appear AFTER core API routes so it never shadows them
     mount_pos = src.index('app.mount("/"')
-    for route in ['@app.get("/health")', '@app.get("/status")', '@app.post("/offer")', '@app.get("/stream")']:
+    for route in ['@app.get("/api")', '@app.get("/health")', '@app.get("/status")', '@app.post("/offer")', '@app.get("/stream")']:
         assert route in src
         assert src.index(route) < mount_pos, f"{route} must be registered before static mount"
 

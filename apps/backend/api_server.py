@@ -1694,10 +1694,10 @@ async def full_reset():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# GET / — health check / API info
+# GET /api — API info (root / serves the static web UI)
 # ─────────────────────────────────────────────────────────────────────
-@app.get("/")
-async def root():
+@app.get("/api")
+async def api_info():
     return {
         "service": "ASL Real-Time Translation API",
         "version": "3.1",
