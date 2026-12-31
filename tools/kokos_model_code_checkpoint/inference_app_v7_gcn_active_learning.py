@@ -1236,7 +1236,7 @@ def _parse_ctr_channels(value):
 
 
 def load_ckpt(path, dev, ema=True):
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
     cfg = ck["config"]
     l2i = ck["label2idx"]
 

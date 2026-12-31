@@ -1,6 +1,6 @@
 import torch
 path = r"checkpoints\popsign_aslcitizen_semlex4_gcn_big\best_model.pt"
-ck = torch.load(path, map_location="cpu", weights_only=False)
+ck = torch.load(path, map_location="cpu", weights_only=True)
 print("Keys in checkpoint:")
 for k in ck.keys():
     print(f"  {k}")

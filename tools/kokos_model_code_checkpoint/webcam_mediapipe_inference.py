@@ -781,7 +781,7 @@ def draw_hud(img, sp, motion, fps, conf_lbl, conf_c, raw_lbl, raw_c, raw5,
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def load_ckpt(path, dev, ema=True):
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
     cfg = ck["config"]; l2i = ck["label2idx"]
     m = SignTransformer(
         FLAT_DIM, len(l2i), int(cfg["d_model"]), int(cfg["n_heads"]),
